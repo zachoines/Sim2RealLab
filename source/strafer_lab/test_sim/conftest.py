@@ -21,9 +21,12 @@ simulation_app = app_launcher.app
 def pytest_sessionfinish(session, exitstatus):
     """Clean up Isaac Sim after all tests complete.
 
-    ``simulation_app.close()`` shuts down the Omniverse runtime.  On Windows
-    the PhysX / CUDA teardown can hang indefinitely, so we set a watchdog
-    timer that calls ``os._exit()`` if close does not return in time.
+    ``simulation_app.close()`` shuts down the Omniverse runtime. With fast
+    shutdown, which Isaac Lab enables, Kit ends the process inside ``close``
+    with the status it is given, so the session's status is passed in; the
+    ``os._exit`` below never runs on that path. On Windows the PhysX / CUDA
+    teardown can hang indefinitely, so a watchdog timer calls ``os._exit()``
+    if close does not return in time.
     """
     def _watchdog():
         """Force-kill the process if close() hangs longer than 30 s."""
@@ -34,7 +37,7 @@ def pytest_sessionfinish(session, exitstatus):
     timer.start()
 
     try:
-        simulation_app.close()
+        simulation_app.close(exit_code=exitstatus)
     finally:
         timer.cancel()
         # Even after close() returns, the process sometimes stalls on

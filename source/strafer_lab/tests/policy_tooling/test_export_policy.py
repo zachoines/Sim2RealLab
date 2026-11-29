@@ -155,6 +155,7 @@ def test_metadata_sidecar_records_documented_fields(
         "formats",
         "is_recurrent",
         "trained_period_s",
+        "wheel_frame",
         "git_commit",
         "export_timestamp",
         "onnx_opset",
@@ -168,6 +169,10 @@ def test_metadata_sidecar_records_documented_fields(
     assert payload["policy_variant"] == "NOCAM"
     assert payload["obs_dim"] == PolicyVariant.NOCAM.obs_dim
     assert payload["action_dim"] == 3
+    # the wheel observations' frame, which the node can require: the robot's
+    from strafer_shared.constants import POLICY_WHEEL_FRAME
+
+    assert payload["wheel_frame"] == POLICY_WHEEL_FRAME == "motor"
     assert sorted(payload["formats"]) == ["onnx", "pt"]
     assert payload["is_recurrent"] is False
 

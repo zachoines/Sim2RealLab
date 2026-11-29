@@ -87,6 +87,12 @@ MAX_ANGULAR_VEL = MAX_LINEAR_VEL / K  # ~4.19 rad/s
 
 WHEEL_AXIS_SIGNS = (-1.0, 1.0, -1.0, 1.0)
 
+# The frame a policy's wheel observations are in, recorded in its export sidecar as
+# "wheel_frame". "motor": positive forward on every wheel, as the robot's driver
+# publishes them. A policy whose sidecar records another frame, or none, reads the
+# wheels in a convention the robot does not use.
+POLICY_WHEEL_FRAME = "motor"
+
 # Wheel ordering: index 0=FL, 1=FR, 2=RL, 3=RR
 WHEEL_NAMES = ("front_left", "front_right", "rear_left", "rear_right")
 WHEEL_JOINT_NAMES = ("wheel_1_drive", "wheel_2_drive", "wheel_3_drive", "wheel_4_drive")

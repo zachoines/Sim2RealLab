@@ -245,7 +245,10 @@ def write_metadata_sidecar(
     The Jetson inference node reads this on launch and asserts the
     recorded variant + obs_dim match its configured ``PolicyVariant``.
     Mismatch is fatal at startup -- see the strafer-inference-package
-    brief's cross-brief invariant.
+    brief's cross-brief invariant. It also records ``wheel_frame``, the
+    frame the policy's wheel observations are in
+    (``strafer_shared.constants.POLICY_WHEEL_FRAME``), so a policy trained
+    in another convention can be refused.
 
     Args:
         output_stem: Path stem (no extension, or any extension -- only the
@@ -310,6 +313,8 @@ def write_metadata_sidecar(
     if export_timestamp is None:
         export_timestamp = datetime.now(timezone.utc).isoformat()
 
+    from strafer_shared.constants import POLICY_WHEEL_FRAME
+
     formats_list = list(formats)
     payload: dict = {
         "policy_variant": policy_variant,
@@ -321,6 +326,7 @@ def write_metadata_sidecar(
         "formats": formats_list,
         "is_recurrent": bool(is_recurrent),
         "trained_period_s": trained_period_s,
+        "wheel_frame": POLICY_WHEEL_FRAME,
         "git_commit": git_commit,
         "export_timestamp": export_timestamp,
     }

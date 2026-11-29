@@ -9,12 +9,15 @@ Four forms are fast:
 - the envs whose S decays are indexed at a reset, not each step;
 - the hole fields' AR(1) returns the fresh field at ``hole_rho`` 0.
 
-The plain forms live here, and each case runs both in one process on the same seeded frames. The compared outputs
-are the depth as int32 bits, the invalid mask, the held fields and the generator's state, at both training tiers'
-noise cfgs. The frames carry pixels with no return, pixels at the far clamp and a moving depth edge. Resets of a few
-envs come mid-episode.
+The plain forms live here: the step as it was before the fast forms, verbatim but for its edge distance's name, with
+the plain edge distance and uncached taps. So an edit at any of the step's call sites shows too. Each case runs both
+in one process on the same seeded frames. The compared outputs are the depth as int32 bits, the invalid mask, the
+held fields and the generator's state, at both training tiers' noise cfgs and at two with a held hole field
+(``hole_rho`` 0.3), one of them with grazing memory and a decaying S on the realistic tier. The frames carry pixels
+with no return, pixels at the far clamp and a moving depth edge. Resets of a few envs come mid-episode.
 
-No Kit / GPU (a CUDA device, when present, runs the case as well). Run with the pure-Python lab tests.
+No Kit / GPU. A CUDA device, when present, runs each case as well; without one those cases report as skipped.
+Run with the pure-Python lab tests.
 """
 
 from __future__ import annotations
@@ -27,7 +30,8 @@ import torch.nn.functional as F
 
 from strafer_lab.tasks.navigation import sim_real_cfg as src
 from strafer_lab.tasks.navigation.mdp import d555_noise
-from strafer_lab.tasks.navigation.mdp.d555_noise import D555NoiseCfg, D555NoiseProcess, edge_distance
+from strafer_lab.tasks.navigation.mdp.d555_noise import D555NoiseCfg, D555NoiseProcess, edge_distance, surface_geometry
+from strafer_lab.tasks.navigation.mdp.d555_noise import _RIM_REACH_PX
 from strafer_shared.constants import POLICY_PERIOD_S
 
 SHAPE = (48, 64)  # the coarse grid (4 px) divides it
@@ -35,7 +39,8 @@ N_ENVS = 8
 STEPS = 30
 RESETS = {7: [1, 3], 14: [0], 21: [2, 5, 6]}  # a few envs, mid-episode
 MAX_DEPTH = 6.0
-DEVICES = ["cpu"] + (["cuda"] if torch.cuda.is_available() else [])
+DEVICES = ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(not torch.cuda.is_available(),
+                                                                 reason="no CUDA device"))]
 
 
 def _plain_edge_distance(disparity: torch.Tensor, jump_px: float) -> torch.Tensor:
@@ -46,7 +51,7 @@ def _plain_edge_distance(disparity: torch.Tensor, jump_px: float) -> torch.Tenso
     edge[..., :, :-1] |= jh
     edge[..., 1:, :] |= jv
     edge[..., :-1, :] |= jv
-    reach = d555_noise._RIM_REACH_PX
+    reach = _RIM_REACH_PX
     dist = torch.where(edge, 0.0, float(reach + 1)).to(disparity.dtype)
     grown = edge[:, None].to(disparity.dtype)
     for k in range(1, reach + 1):
@@ -55,21 +60,74 @@ def _plain_edge_distance(disparity: torch.Tensor, jump_px: float) -> torch.Tenso
     return dist
 
 
-def _plain_ar1(prev: torch.Tensor, fresh: torch.Tensor, rho: float) -> torch.Tensor:
-    return rho * prev + math.sqrt(1 - rho * rho) * fresh
-
-
 class _PlainProcess(D555NoiseProcess):
-    """Takes the decaying envs' index each step, as the plain form did."""
+    """The step as it was before the fast forms: the decaying envs indexed each step, the hole fields' AR(1) inline,
+    the plain edge distance."""
 
-    def step(self, depth, fb, max_depth):
-        self._decaying = (self.s_rho < 1.0).nonzero().flatten()
-        return super().step(depth, fb, max_depth)
+    def step(self, depth: torch.Tensor, fb: torch.Tensor, max_depth: float) -> tuple[torch.Tensor, torch.Tensor]:
+        """The noisy depth and the invalid blobs of one ``(N, H, W)`` clean frame; a pixel with no return reads
+        ``max_depth``."""
+        c = self.cfg
+        n = self.num_envs
+        # no return (non-finite, not positive) reads the far clamp, which takes no noise
+        depth = torch.where(torch.isfinite(depth) & (depth > 0), depth, max_depth)
+        disparity, cos_phi, grad, grad_v = surface_geometry(depth, fb, c)
+        cos_c = cos_phi.clamp(c.cos_min, 1.0)
+        grad_c = grad.clamp(0.0, c.grad_max)
+        phase = 2.0 * math.pi * (disparity - torch.floor(disparity))
+        amp_t, amp_s = self.amp_t.reshape(-1, 1, 1), self.amp_s.reshape(-1, 1, 1)
+
+        # T, fresh each step
+        sigma_t = amp_t * c.t_sigma0_px * cos_c ** (-c.t_angle_exponent) * (1.0 + c.t_phase_ripple * torch.cos(phase))
+        t_unit = self._expbox_field(n)
+        if c.t_white_share > 0:
+            t_unit = math.sqrt(1 - c.t_white_share) * t_unit + math.sqrt(c.t_white_share) * self._randn(n, *self.shape)
+        if c.t_tail_alpha > 0:
+            al = c.t_tail_alpha
+            t_unit = t_unit * torch.exp(al * self._smooth_unit(n, c.t_tail_sigma_px) - al * al)
+
+        # S, held; a decaying env's S moves on by its AR(1)
+        decaying = (self.s_rho < 1.0).nonzero().flatten()
+        if len(decaying):
+            rho = self.s_rho[decaying].reshape(-1, 1, 1)
+            fresh = self._exp_field(len(decaying), c.s_length_x_px, c.s_length_y_px)
+            self.s_unit[decaying] = rho * self.s_unit[decaying] + torch.sqrt(1 - rho * rho) * fresh
+        sigma_s = amp_s * torch.clamp(c.s_sigma0_px + c.s_slope_gain * grad_c, max=c.s_sigma_max_px)
+        static = sigma_s * self.s_unit + amp_s * c.s_phase_bias_px * torch.sin(phase)
+
+        noisy = self._quantise(disparity + static + sigma_t * t_unit).clamp(min=1.0 / 32.0)
+        z = fb.reshape(-1, 1, 1) / noisy
+        if c.round_to_mm:
+            z = torch.round(z * 1000.0) / 1000.0
+        z = torch.where(depth >= max_depth, depth, z)  # at or beyond the far clamp the frame reads the clamp
+
+        # invalid blobs: flickering speckle, static grazing dropout, the patch field
+        floor = (grad_v / c.hole_floor_grad_px).clamp(0.0, 1.0)
+        base = c.hole_p_base + (c.hole_p_floor - c.hole_p_base) * floor
+        if c.hole_rim_p0 > 0:
+            e = _plain_edge_distance(disparity, c.hole_edge_jump_px)
+            base = base + torch.where(e <= _RIM_REACH_PX, c.hole_rim_p0 * torch.exp(-e / c.hole_rim_length_px), 0.0)
+        prob = (base + c.hole_p_ref * (c.hole_c_ref / cos_c) ** c.hole_k_graze).clamp(1e-6, c.hole_p_max)
+        # the base share (the surface's, the rim's) flickers in full; the ceiling holds the grazing excess's part
+        p_speckle = torch.minimum(base + c.hole_f_speckle * (prob - base), base.clamp(min=c.hole_p_speckle_max))
+        p_static = (prob - p_speckle).clamp(0.0, 1.0)
+        inf = torch.full_like(prob, float("inf"))
+        thr_speckle = torch.where(p_speckle > 1e-6, torch.special.ndtri(1.0 - p_speckle.clamp(1e-6, 1 - 1e-6)), inf)
+        thr_static = torch.where(p_static > 1e-6, torch.special.ndtri(1.0 - p_static.clamp(1e-6, 1 - 1e-6)), inf)
+        r = c.hole_rho
+        self.hole_long = r * self.hole_long + math.sqrt(1 - r * r) * self._hole_long(n)
+        self.hole_short = r * self.hole_short + math.sqrt(1 - r * r) * self._hole_short(n)
+        field = math.sqrt(1 - c.hole_m_short) * self.hole_long + math.sqrt(c.hole_m_short) * self.hole_short
+        if c.hole_m_static > 0:
+            field = math.sqrt(1 - c.hole_m_static) * field + math.sqrt(c.hole_m_static) * self.hole_static
+        if c.graze_rho < 1.0:
+            g = c.graze_rho
+            self.graze = g * self.graze + math.sqrt(1 - g * g) * self._smooth_unit(n, c.graze_sigma_px)
+        blobs = (field > thr_speckle) | (self.graze > thr_static) | self.patch
+        return z, blobs
 
 
 def _plain(monkeypatch):
-    monkeypatch.setattr(d555_noise, "edge_distance", _plain_edge_distance)
-    monkeypatch.setattr(d555_noise, "_ar1", _plain_ar1)
     monkeypatch.setattr(d555_noise, "_exp_kernel", d555_noise._exp_kernel.__wrapped__)
     monkeypatch.setattr(d555_noise, "_gauss_kernel", d555_noise._gauss_kernel.__wrapped__)
 
@@ -111,17 +169,25 @@ def _run(cls, cfg, device):
     return p, outs, decaying_sets
 
 
-TIERS = {
-    "realistic": src.REAL_ROBOT_CONTRACT,
-    "robust": src.ROBUST_TRAINING_CONTRACT,
+def _tier_noise(contract, **overrides):
+    return D555NoiseCfg(**{**src.get_d555_sensor_params(contract)["noise"], **overrides})
+
+
+CFGS = {
+    "realistic": lambda: _tier_noise(src.REAL_ROBOT_CONTRACT),
+    "robust": lambda: _tier_noise(src.ROBUST_TRAINING_CONTRACT),
+    "robust, held holes": lambda: _tier_noise(src.ROBUST_TRAINING_CONTRACT, hole_rho=0.3),
+    "realistic, held holes and grazing, decaying S": lambda: _tier_noise(
+        src.REAL_ROBOT_CONTRACT, hole_rho=0.3, graze_rho=0.9, s_static_probability=0.4),
 }
 
 
 @pytest.mark.parametrize("device", DEVICES)
-@pytest.mark.parametrize("tier", sorted(TIERS))
-def test_the_fast_step_equals_the_plain_step_bit_for_bit(tier, device, monkeypatch):
-    cfg = D555NoiseCfg(**src.get_d555_sensor_params(TIERS[tier])["noise"])
-    assert cfg.hole_rho == 0  # the AR(1)'s fast form is the one the tiers run
+@pytest.mark.parametrize("variant", sorted(CFGS))
+def test_the_fast_step_equals_the_plain_step_bit_for_bit(variant, device, monkeypatch):
+    cfg = CFGS[variant]()
+    if variant in ("realistic", "robust"):
+        assert cfg.hole_rho == 0  # the AR(1)'s fast form is the one the tiers run
 
     fast, fast_outs, fast_sets = _run(D555NoiseProcess, cfg, device)
     taps = (d555_noise._exp_kernel.cache_info().currsize, d555_noise._gauss_kernel.cache_info().currsize)
@@ -146,7 +212,7 @@ def test_the_fast_step_equals_the_plain_step_bit_for_bit(tier, device, monkeypat
     assert bool(torch.isfinite(z0).all())
     assert bool((z0 == MAX_DEPTH).any()), "no pixel at the far clamp"
     assert any(bool(b.any()) for _, b in fast_outs), "no invalid pixel"
-    if tier == "robust":
+    if cfg.s_static_probability < 1.0:
         assert any(fast_sets) and len({tuple(s) for s in fast_sets}) > 1, "the resets moved no env into or out of decay"
 
 
@@ -166,4 +232,4 @@ def test_the_counted_edge_distance_equals_the_grown_one(device):
         fast, plain = edge_distance(d, 2.0), _plain_edge_distance(d, 2.0)
         assert fast.dtype == plain.dtype == d.dtype
         assert torch.equal(fast, plain)
-    assert int(edge_distance(step.to(device), 2.0).max()) == d555_noise._RIM_REACH_PX + 1
+    assert int(edge_distance(step.to(device), 2.0).max()) == _RIM_REACH_PX + 1

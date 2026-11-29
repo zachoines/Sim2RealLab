@@ -27,7 +27,7 @@ import numpy as np
 import pytest
 import torch
 
-from strafer_shared.constants import MAX_WHEEL_ANGULAR_VEL, POLICY_PERIOD_S, WHEEL_AXIS_SIGNS, WHEEL_JOINT_NAMES
+from strafer_shared.constants import POLICY_PERIOD_S, WHEEL_AXIS_SIGNS, WHEEL_JOINT_NAMES
 from strafer_shared.mecanum_kinematics import (
     encoder_ticks_to_body_velocity,
     twist_to_wheel_velocities,
@@ -69,8 +69,7 @@ class _Asset:
 
 
 def _training(action):
-    """The policy group's encoder field and body velocity for one action, through the real action and obs terms, and
-    the action term's top wheel speed over the robot's."""
+    """The policy group's encoder field and body velocity for one action, through the real action and obs terms."""
     import warp as wp
 
     from strafer_lab.tasks.navigation.mdp import observations as o
@@ -95,7 +94,7 @@ def _training(action):
     policy = cfg.observations.policy
     enc = o.wheel_encoder_velocities(obs_env)[0] * getattr(policy, ENC).scale
     body = o.body_velocity_xy(obs_env)[0] * getattr(policy, BODY).scale
-    return enc.numpy(), body.numpy(), t.max_wheel_angular_vel / MAX_WHEEL_ANGULAR_VEL
+    return enc.numpy(), body.numpy()
 
 
 def _robot(action):
@@ -126,13 +125,10 @@ def _robot(action):
 @pytest.mark.parametrize("motion", sorted(ACTIONS))
 def test_one_action_gives_the_policy_the_same_wheel_fields_in_training_and_on_the_robot(motion):
     action = ACTIONS[motion]
-    t_enc, t_body, ratio = _training(action)
+    t_enc, t_body = _training(action)
     r_enc, r_body = _robot(action)
-    # The action term scales an action by its own top wheel speed, the robot by the motor's rated one; the frame and
-    # signs must agree exactly, so the robot's fields are taken at the term's scale.
-    assert abs(ratio - 1.0) < 1e-4
-    assert np.allclose(t_enc, r_enc * ratio, rtol=0, atol=1e-6), (motion, t_enc, r_enc)
-    assert np.allclose(t_body, r_body * ratio, rtol=0, atol=1e-6), (motion, t_body, r_body)
+    assert np.allclose(t_enc, r_enc, rtol=0, atol=1e-6), (motion, t_enc, r_enc)
+    assert np.allclose(t_body, r_body, rtol=0, atol=1e-6), (motion, t_body, r_body)
     if motion == "forward":  # every wheel rolls forward, and the body velocity is forward
         assert (t_enc > 0).all() and t_body[0] > 0 and abs(t_body[1]) < 1e-6
 

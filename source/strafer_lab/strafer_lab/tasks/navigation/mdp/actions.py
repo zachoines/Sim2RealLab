@@ -16,6 +16,7 @@ import torch
 from isaaclab.managers.action_manager import ActionTerm, ActionTermCfg
 from isaaclab.utils.configclass import configclass
 from isaaclab.utils.buffers import DelayBuffer
+from strafer_shared.constants import MAX_WHEEL_ANGULAR_VEL
 from strafer_shared.mecanum_kinematics import (
     KINEMATIC_MATRIX,
     l1_clamp_twist_batched,
@@ -576,8 +577,8 @@ class MecanumWheelActionCfg(ActionTermCfg):
     motor_rpm: float = 312.0
     """Motor output RPM after gearbox. Default: 312 RPM (5203 @ 19.2:1)."""
     
-    max_wheel_angular_vel: float = 32.67
-    """Maximum wheel angular velocity in rad/s. Default: 312 RPM = 32.67 rad/s."""
+    max_wheel_angular_vel: float = MAX_WHEEL_ANGULAR_VEL
+    """Maximum wheel angular velocity in rad/s. Default: the motor's rated 312 RPM, ``MAX_WHEEL_ANGULAR_VEL``."""
 
     wheel_speed_limit: float | None = None
     """Per-wheel limit in rad/s on the wheel targets after the kinematics. None uses

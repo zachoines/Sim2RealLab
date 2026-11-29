@@ -78,8 +78,11 @@ K = (WHEEL_BASE / 2.0) + (TRACK_WIDTH / 2.0)  # ~0.375 m (lever arm)
 MAX_ANGULAR_VEL = MAX_LINEAR_VEL / K  # ~4.19 rad/s
 
 # =============================================================================
-# Per-Wheel Sign Correction
-# Matches strafer_env_cfg.py wheel_axis_signs for [FL, FR, RL, RR]
+# Per-Wheel Sign Correction, [FL, FR, RL, RR]
+# The sim's USD drive axes point -Y of body_link on the left wheels, so a forward
+# roll is a negative left joint value. The sim multiplies its wheel targets and
+# its wheel readings by these signs, so both are in the motor frame, positive
+# forward on every wheel, as on the robot. The robot needs no sign correction.
 # =============================================================================
 
 WHEEL_AXIS_SIGNS = (-1.0, 1.0, -1.0, 1.0)

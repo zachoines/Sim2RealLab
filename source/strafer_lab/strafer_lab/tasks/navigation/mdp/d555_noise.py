@@ -31,6 +31,7 @@ draw comes from the process's own generator.
 
 from __future__ import annotations
 
+import functools
 import math
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -236,14 +237,19 @@ def _conv_cols(x: torch.Tensor, kernel: torch.Tensor) -> torch.Tensor:
     return _conv_rows(x.transpose(1, 2), kernel).transpose(1, 2)
 
 
+@functools.lru_cache(maxsize=None)
 def _exp_kernel(length: float, device, dtype) -> torch.Tensor:
-    """Taps of a one-sided AR(1) of correlation length ``length`` (exponential correlation), unit output variance."""
+    """Taps of a one-sided AR(1) of correlation length ``length`` (exponential correlation), unit output variance.
+
+    Cached: every length is a cfg value, so the taps are built once per process."""
     r = math.exp(-1.0 / length)
     taps = torch.arange(int(math.ceil(5.0 * length)) + 1, device=device, dtype=dtype)
     return math.sqrt(1.0 - r * r) * r ** taps
 
 
+@functools.lru_cache(maxsize=None)
 def _gauss_kernel(sigma: float, device, dtype) -> torch.Tensor:
+    """Normalised Gaussian taps out to 4 ``sigma``. Cached, as ``_exp_kernel``."""
     radius = int(4.0 * sigma + 0.5)
     taps = torch.arange(-radius, radius + 1, device=device, dtype=dtype)
     k = torch.exp(-0.5 * (taps / sigma) ** 2)
@@ -256,7 +262,10 @@ _RIM_REACH_PX = 16
 
 def edge_distance(disparity: torch.Tensor, jump_px: float) -> torch.Tensor:
     """Chessboard distance, in px, from each pixel of ``(N, H, W)`` disparity to the nearest depth edge: both pixels of
-    a jump above ``jump_px`` between 4-neighbours. Beyond the rim's reach it reads ``_RIM_REACH_PX + 1``."""
+    a jump above ``jump_px`` between 4-neighbours. Beyond the rim's reach it reads ``_RIM_REACH_PX + 1``.
+
+    Each dilation of the edges contains the one before it, so the distance is the reach plus one, less the number of
+    dilations (the 0th to the reach-th) that cover the pixel. The 0/1 masks are exact in half precision."""
     edge = torch.zeros_like(disparity, dtype=torch.bool)
     jh = (disparity[..., :, 1:] - disparity[..., :, :-1]).abs() > jump_px
     jv = (disparity[..., 1:, :] - disparity[..., :-1, :]).abs() > jump_px
@@ -264,12 +273,19 @@ def edge_distance(disparity: torch.Tensor, jump_px: float) -> torch.Tensor:
     edge[..., :, :-1] |= jh
     edge[..., 1:, :] |= jv
     edge[..., :-1, :] |= jv
-    dist = torch.where(edge, 0.0, float(_RIM_REACH_PX + 1)).to(disparity.dtype)
-    grown = edge[:, None].to(disparity.dtype)
-    for k in range(1, _RIM_REACH_PX + 1):
+    grown = edge[:, None].to(torch.float16)
+    covered = grown[:, 0].clone()
+    for _ in range(_RIM_REACH_PX):
         grown = F.max_pool2d(grown, 3, stride=1, padding=1)
-        dist = torch.where((grown[:, 0] > 0) & (dist > k), float(k), dist)
-    return dist
+        covered += grown[:, 0]
+    return (float(_RIM_REACH_PX + 1) - covered).to(disparity.dtype)
+
+
+def _ar1(prev: torch.Tensor, fresh: torch.Tensor, rho: float) -> torch.Tensor:
+    """One AR(1) step at unit variance: ``rho`` · prev + √(1 − rho²) · fresh, which at ``rho`` 0 is ``fresh``."""
+    if rho == 0:
+        return fresh
+    return rho * prev + math.sqrt(1 - rho * rho) * fresh
 
 
 def _unit(x: torch.Tensor) -> torch.Tensor:
@@ -293,6 +309,7 @@ class D555NoiseProcess:
         self.amp_t = torch.ones(num_envs, device=device)
         self.amp_s = torch.ones(num_envs, device=device)
         self.s_rho = torch.ones(num_envs, device=device)
+        self._decaying = torch.zeros(0, dtype=torch.long, device=device)  # the envs whose S decays, set at a reset
         self.s_unit = z()
         self.hole_long, self.hole_short, self.hole_static, self.graze = z(), z(), z(), z()
         self.patch = torch.zeros(num_envs, h, w, dtype=torch.bool, device=device)
@@ -386,6 +403,7 @@ class D555NoiseProcess:
             tau = lo + (hi - lo) * self._rand(n)
             decaying = self._rand(n) >= c.s_static_probability
             self.s_rho[ids] = torch.where(decaying, torch.exp(-self.step_dt / tau), torch.ones_like(tau))
+            self._decaying = (self.s_rho < 1.0).nonzero().flatten()
         self.s_unit[ids] = self._exp_field(n, c.s_length_x_px, c.s_length_y_px)
         self.hole_long[ids] = self._hole_long(n)
         self.hole_short[ids] = self._hole_short(n)
@@ -434,7 +452,7 @@ class D555NoiseProcess:
             t_unit = t_unit * torch.exp(al * self._smooth_unit(n, c.t_tail_sigma_px) - al * al)
 
         # S, held; a decaying env's S moves on by its AR(1)
-        decaying = (self.s_rho < 1.0).nonzero().flatten()
+        decaying = self._decaying
         if len(decaying):
             rho = self.s_rho[decaying].reshape(-1, 1, 1)
             fresh = self._exp_field(len(decaying), c.s_length_x_px, c.s_length_y_px)
@@ -462,8 +480,8 @@ class D555NoiseProcess:
         thr_speckle = torch.where(p_speckle > 1e-6, torch.special.ndtri(1.0 - p_speckle.clamp(1e-6, 1 - 1e-6)), inf)
         thr_static = torch.where(p_static > 1e-6, torch.special.ndtri(1.0 - p_static.clamp(1e-6, 1 - 1e-6)), inf)
         r = c.hole_rho
-        self.hole_long = r * self.hole_long + math.sqrt(1 - r * r) * self._hole_long(n)
-        self.hole_short = r * self.hole_short + math.sqrt(1 - r * r) * self._hole_short(n)
+        self.hole_long = _ar1(self.hole_long, self._hole_long(n), r)
+        self.hole_short = _ar1(self.hole_short, self._hole_short(n), r)
         field = math.sqrt(1 - c.hole_m_short) * self.hole_long + math.sqrt(c.hole_m_short) * self.hole_short
         if c.hole_m_static > 0:
             field = math.sqrt(1 - c.hole_m_static) * field + math.sqrt(c.hole_m_static) * self.hole_static

@@ -1,10 +1,12 @@
 """Pure helpers for the bridge's proprioceptive telemetry.
 
-The parity-critical logic here is the wheel-joint index resolution: the
-inference obs pipeline reconstructs body velocity from wheel-FK, so the
-bridge must emit wheel velocities in the canonical
-:data:`~strafer_shared.constants.WHEEL_JOINT_NAMES` order. That mapping is
-the one thing worth unit-testing without a simulator, so it lives here
+The parity-critical logic here is the wheels' order and frame. The node
+takes its encoder field from the wheel velocities and its body velocity
+from odom, whose twist the robot's driver computes from them. So the bridge
+must emit the wheels in the canonical
+:data:`~strafer_shared.constants.WHEEL_JOINT_NAMES` order and the motor
+frame, and odom's twist as their kinematics. Those mappings are worth
+unit-testing without a simulator, so they live here
 (pure — no ``warp`` / Isaac Sim / ``sensor_msgs`` imports) while the actual
 message construction stays in :mod:`strafer_lab.bridge.async_publisher`
 (Kit-only). Importable in the pxr-free autonomy test suite.
@@ -12,7 +14,10 @@ message construction stays in :mod:`strafer_lab.bridge.async_publisher`
 
 from __future__ import annotations
 
-from strafer_shared.constants import WHEEL_JOINT_NAMES
+import numpy as np
+
+from strafer_shared.constants import WHEEL_AXIS_SIGNS, WHEEL_JOINT_NAMES
+from strafer_shared.mecanum_kinematics import INVERSE_KINEMATIC_MATRIX
 
 
 def resolve_wheel_indices(joint_names) -> list[int]:
@@ -43,3 +48,19 @@ def ordered_wheel_values(indices, values) -> list[float]:
     ``float`` list aligned element-for-element with ``WHEEL_JOINT_NAMES``.
     """
     return [float(values[i]) for i in indices]
+
+
+def motor_frame_wheel_values(indices, values) -> list[float]:
+    """Per-wheel scalars in canonical order and in the motor frame: positive rolls a wheel forward, on every wheel.
+
+    The sim's USD drive axes point -Y of ``body_link`` on the left wheels, so their joint values are negated against
+    the robot's. ``WHEEL_AXIS_SIGNS`` turns them back, as training's encoder terms do, so the bridge publishes what
+    the robot's driver publishes.
+    """
+    return [sign * value for sign, value in zip(WHEEL_AXIS_SIGNS, ordered_wheel_values(indices, values))]
+
+
+def odom_twist_from_wheel_rates(rates) -> tuple[float, float, float]:
+    """``(vx, vy, omega)`` from motor-frame wheel rates in rad/s: their inverse kinematics, the driver's odom twist."""
+    vx, vy, omega = INVERSE_KINEMATIC_MATRIX @ np.asarray(rates, dtype=np.float64)
+    return float(vx), float(vy), float(omega)

@@ -1,7 +1,7 @@
 """Parity tests for the policy observation contract.
 
 The `body_velocity_xy` obs term must mirror the real-robot signal chain
-(USD wheel joint velocity -> mecanum inverse FK -> body twist), matching
+(the wheel rates in the motor frame -> mecanum inverse FK -> body twist), matching
 what the Jetson chassis driver computes for ``/strafer/odom`` from
 ``/strafer/joint_states.velocity``. Historically this term read
 ``robot.data.root_lin_vel_b`` (sim ground truth), which silently diverged
@@ -157,7 +157,7 @@ def test_body_velocity_xy_shares_signal_chain_with_wheel_encoder_velocities() ->
     back from ticks/s to rad/s) reproduces ``body_velocity_xy(env)`` byte-
     identically."""
     body = np.array([0.4, -0.25, 0.15], dtype=np.float64)
-    wheel_rad_s = KINEMATIC_MATRIX @ body
+    wheel_rad_s = (KINEMATIC_MATRIX @ body) * np.asarray(WHEEL_AXIS_SIGNS)  # the joints' rates
     wheel_vels = torch.from_numpy(wheel_rad_s).to(dtype=torch.float64).unsqueeze(0)
 
     env = _make_stub_env(wheel_vels)

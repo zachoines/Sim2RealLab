@@ -119,8 +119,7 @@ def l1_clamp_twist(
 
     Scaling ``(vx, vy)`` by the same factor keeps the commanded
     heading; clipping each axis independently would skew it. omega
-    clamps independently because it routes through a different
-    per-wheel sign-correction pathway.
+    clamps independently, to its own cap.
 
     Scalar form for single-tick callers (deployment-time inference
     node, unit tests). Sim's num_envs-parallel path uses

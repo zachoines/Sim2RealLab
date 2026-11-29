@@ -90,7 +90,7 @@ MOTIONS = {
     "forward": (0.3, 0.0, 0.0),
     "strafe left": (0.0, 0.3, 0.0),
     "turn in place, counter-clockwise": (0.0, 0.0, 0.8),
-    "forward, left and turning": (0.2, -0.1, 0.3),
+    "forward, left and turning": (0.2, 0.1, 0.3),
 }
 
 

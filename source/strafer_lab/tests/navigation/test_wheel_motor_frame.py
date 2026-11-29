@@ -174,7 +174,8 @@ def test_through_the_observation_manager_a_forward_drive_reads_forward_in_both_g
         if group not in ("policy", "critic"):
             setattr(cfg.observations, group, None)
     n, vx = 16, 0.3
-    usd = torch.tensor(KINEMATIC_MATRIX @ np.array([vx, 0.0, 0.0]), dtype=torch.float32) * torch.tensor(WHEEL_AXIS_SIGNS)
+    usd = torch.tensor(KINEMATIC_MATRIX @ np.array([vx, 0.0, 0.0]), dtype=torch.float32)
+    usd = usd * torch.tensor(WHEEL_AXIS_SIGNS)
     joint_vel = torch.zeros(n, 5)
     joint_vel[:, :4] = usd
     robot = types.SimpleNamespace(joint_names=[*WHEEL_JOINT_NAMES, "other"],
@@ -184,17 +185,42 @@ def test_through_the_observation_manager_a_forward_drive_reads_forward_in_both_g
     with torch.random.fork_rng():
         torch.manual_seed(5)
         manager = ObservationManager(cfg.observations, env)
-        names = manager._group_obs_term_names["policy"]
-        widths = [d[-1] for d in manager._group_obs_term_dim["policy"]]
-        starts = dict(zip(names, [sum(widths[:i]) for i in range(len(widths))]))
         manager.reset()
         for _ in range(3):
             out = manager.compute()
-    body = slice(starts[BODY], starts[BODY] + 2)
+
+    def span(group, term, width):
+        names = manager._group_obs_term_names[group]
+        widths = [d[-1] for d in manager._group_obs_term_dim[group]]
+        start = sum(widths[:names.index(term)])
+        return slice(start, start + width)
+
     scale = getattr(cfg.observations.policy, BODY).scale
-    critic = out["critic"][:, body] / scale
+    critic = out["critic"][:, span("critic", BODY, 2)] / getattr(cfg.observations.critic, BODY).scale
     assert torch.allclose(critic, torch.tensor([vx, 0.0]).expand(n, 2), atol=1e-5), critic[0]
-    policy = out["policy"][:, body] / scale
+    policy = out["policy"][:, span("policy", BODY, 2)] / scale
     assert bool((policy[:, 0] > 0.5 * vx).all()), policy[:, 0]  # the tier's noise leaves it forward
-    enc = out["policy"][:, starts[ENC]:starts[ENC] + 4]
+    enc = out["policy"][:, span("policy", ENC, 4)]
     assert bool((enc > 0).all()), enc[0]
+    assert bool((out["critic"][:, span("critic", ENC, 4)] > 0).all())
+
+
+def test_the_encoder_positions_and_deltas_read_the_motor_frame_too():
+    """The two exported encoder terms no group composes take the wheels through the same signs."""
+    import warp as wp
+
+    from strafer_lab.tasks.navigation.mdp import observations as o
+    from strafer_shared.mecanum_kinematics import KINEMATIC_MATRIX
+
+    usd = torch.tensor(KINEMATIC_MATRIX @ np.array([0.3, 0.0, 0.0]), dtype=torch.float32)
+    usd = usd * torch.tensor(WHEEL_AXIS_SIGNS)
+    joints = torch.zeros(1, 5)
+    joints[0, :4] = usd  # a forward roll's joint rates, and its joint angles after 1 s
+    robot = types.SimpleNamespace(joint_names=[*WHEEL_JOINT_NAMES, "other"],
+                                  data=types.SimpleNamespace(joint_vel=wp.from_torch(joints.clone()),
+                                                             joint_pos=wp.from_torch(joints.clone())))
+    env = types.SimpleNamespace(scene={"robot": robot}, step_dt=POLICY_PERIOD_S)
+    assert bool((o.wheel_encoder_positions(env) > 0).all())
+    deltas = o.wheel_encoder_deltas(env, normalize=False)
+    assert bool((deltas > 0).all())
+    assert torch.allclose(deltas, o.wheel_encoder_velocities(env) * POLICY_PERIOD_S)

@@ -215,21 +215,6 @@ def _imu_magnitudes_from_obs(obs_list: list[torch.Tensor]) -> np.ndarray:
     return np.stack(mags, axis=0)  # (n_steps, num_envs)
 
 
-def _body_speed_from_obs(obs_list: list[torch.Tensor]) -> np.ndarray:
-    """Extract body speed (XY magnitude) from obs list.
-
-    Returns:
-        2D array of shape (n_steps, num_envs).
-    """
-    speeds = []
-    for obs in obs_list:
-        bv_norm = obs[:, BODY_VEL_SLICE]  # (num_envs, 2)
-        bv_raw = bv_norm * BODY_VEL_MAX
-        speed = torch.norm(bv_raw, dim=-1)  # (num_envs,)
-        speeds.append(speed.cpu().numpy())
-    return np.stack(speeds, axis=0)  # (n_steps, num_envs)
-
-
 # =====================================================================
 # Tests
 # =====================================================================
@@ -335,99 +320,6 @@ class TestCollisionProprioception:
             f"p={result['p_value']:.4f} (need < {1 - CONFIDENCE_LEVEL})"
         )
 
-    @pytest.mark.xfail(strict=True, reason=(
-        "its premise, collision speed > free speed, held only while the wheels were read in the USD's frame, where a "
-        "forward drive's kinematics read (0, 0); in the motor frame both phases read near the commanded r*omega. "
-        "Replaced by test_body_velocity_xy_reads_the_commanded_wheel_speed_when_stuck"))
-    def test_body_velocity_xy_does_not_drop_on_collision(self, collision_env):
-        """``body_velocity_xy`` must NOT drop to near-zero during collision.
-
-        ``body_velocity_xy`` is the encoder-derived FK observation —
-        the same signal chain ``/strafer/odom`` produces on the real
-        robot via the chassis driver. When the chassis is stuck against
-        a kinematic obstacle but the motors keep commanding full
-        forward, the wheels keep spinning (slip), so encoder-FK
-        reports motion proportional to the wheel angular velocity
-        rather than zero.
-
-        This test pins that behaviour. A future change that silently
-        reverts ``body_velocity_xy`` to a ground-truth body-velocity
-        source (which DOES drop to zero on collision) would be caught here.
-
-        The proprioceptive collision signal the policy CAN use is IMU
-        deceleration — covered by ``test_collision_imu_mean_differs_from_free``
-        in the same class. ``body_velocity_xy`` is deliberately not a
-        collision signal under the deployment contract.
-        """
-        env = collision_env
-        env.reset()
-
-        drive_action = torch.zeros(env.num_envs, 3, device=env.device)
-        drive_action[:, 0] = 1.0
-
-        # --- Free driving baseline: reach cruising speed, then collect ---
-        _move_obstacle_far_away(env)
-        for _ in range(40):
-            env.step(drive_action)
-
-        free_obs = _collect_obs_per_step(env, drive_action, n_steps=30)
-        free_speed = _body_speed_from_obs(free_obs).flatten()
-
-        # --- Collision: drive into obstacle, collect stuck phase ---
-        env.reset()
-        _place_obstacle_in_front(env, distance=0.4)
-        zero_action = torch.zeros(env.num_envs, 3, device=env.device)
-        for _ in range(5):
-            env.step(zero_action)
-
-        # First 15 steps: approach + impact. Last 25 steps: stuck against wall.
-        for _ in range(15):
-            env.step(drive_action)
-
-        collision_obs = _collect_obs_per_step(env, drive_action, n_steps=25)
-        collision_speed = _body_speed_from_obs(collision_obs).flatten()
-
-        # --- Welch's t-test: collision speed >= free speed (one-sided).
-        # Under encoder-FK, stuck wheels still report motion (often slightly
-        # higher than cruise since there is no chassis load fighting the
-        # commanded wheel rate). Pre-contract-cleanup this assertion ran
-        # the OTHER way (free > collision) and the failure mode of THIS
-        # assertion would be "body_velocity_xy stopped tracking wheel
-        # encoders" — which is the regression we want to catch.
-        result = welch_t_test(
-            collision_speed, free_speed, alternative="greater"
-        )
-
-        print(f"\n  body_velocity_xy slip signature on collision (Welch's t-test):")
-        print(f"    Free driving speed:  mean={result['mean_a']:.4f}, std={result['std_a']:.4f} m/s "
-              f"(n={result['n_a']})")
-        print(f"    Collision speed:     mean={result['mean_b']:.4f}, std={result['std_b']:.4f} m/s "
-              f"(n={result['n_b']})")
-        print(f"    t-statistic: {result['t_statistic']:.2f}")
-        print(f"    p-value: {result['p_value']:.2e}")
-        print(f"    Reject null (collision <= free): {result['reject_null']}")
-
-        assert result["reject_null"], (
-            f"body_velocity_xy did NOT remain elevated during collision; "
-            f"this looks like a regression to ground-truth body velocity. "
-            f"Collision speed: {result['mean_a']:.4f} m/s, "
-            f"Free speed: {result['mean_b']:.4f} m/s, "
-            f"p={result['p_value']:.4f} (need < {1 - CONFIDENCE_LEVEL}). "
-            f"Encoder-FK should report wheel-slip motion when the chassis "
-            f"is stuck; see observations.body_velocity_xy docstring."
-        )
-
-        # Absolute floor: even if free vs collision are statistically
-        # indistinguishable for any reason, collision speed must be well
-        # above noise (wheels are commanded to spin and ARE spinning).
-        mean_collision = float(np.mean(collision_speed))
-        assert mean_collision > 0.01, (
-            f"body_velocity_xy collapsed to near-zero during collision "
-            f"(mean={mean_collision:.4f} m/s); encoder-FK signal chain is "
-            f"broken. Expected slip motion proportional to commanded "
-            f"wheel rate."
-        )
-
     def test_body_velocity_xy_reads_the_commanded_wheel_speed_when_stuck(self, collision_env):
         """``body_velocity_xy`` is the wheels' kinematics, so stuck against an obstacle it still reads the commanded
         wheel speed: forward, near r·ω of the command, not the chassis's near-zero speed.
@@ -436,6 +328,9 @@ class TestCollisionProprioception:
         them there against the floor's friction. So in both phases the mean forward body velocity lies between half
         the commanded r·ω and just above it, with little sideways component. A body velocity read from the chassis
         drops to about 0 when stuck; one read with the wrong wheel signs reads about 0 forward in both phases.
+
+        The stuck phase must be stuck: each robot's chassis moves forward at under 0.2 of the commanded speed over
+        it, or the test fails saying which robots got past the obstacle.
         """
         env = collision_env
         env.reset()
@@ -455,7 +350,17 @@ class TestCollisionProprioception:
             env.step(zero_action)
         for _ in range(15):
             env.step(drive_action)
-        stuck_obs = _collect_obs_per_step(env, drive_action, n_steps=25)
+        robot = env.scene["robot"]
+        stuck_obs, chassis_vx = [], []
+        for _ in range(25):
+            obs_dict, _, _, _, _ = env.step(drive_action)
+            stuck_obs.append(obs_dict["policy"].clone())
+            chassis_vx.append(wp.to_torch(robot.data.root_lin_vel_b)[:, 0].clone())
+        chassis_vx = torch.stack(chassis_vx).mean(dim=0)  # (envs,) m/s
+        loose = [(e, round(float(v), 4)) for e, v in enumerate(chassis_vx) if not float(v) < 0.2 * commanded]
+        assert not loose, (
+            f"robots (env, mean chassis vx m/s) {loose} were not held by the obstacle, against a bound of "
+            f"{0.2 * commanded:.4f} m/s: the stuck phase does not test the wheels' kinematics there")
 
         for phase, obs in (("free", free_obs), ("stuck", stuck_obs)):
             bv = torch.stack([o[:, BODY_VEL_SLICE] for o in obs]) * BODY_VEL_MAX  # (steps, envs, 2) m/s

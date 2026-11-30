@@ -16,6 +16,9 @@ held fields and the generator's state, at both training tiers' noise cfgs and at
 (``hole_rho`` 0.3), one of them with grazing memory and a decaying S on the realistic tier. The frames carry pixels
 with no return, pixels at the far clamp and a moving depth edge. Resets of a few envs come mid-episode.
 
+A deliberate change to ``D555NoiseProcess.step`` is mirrored in ``_PlainProcess.step``, which otherwise holds the step
+as it was before the fast forms.
+
 No Kit / GPU. A CUDA device, when present, runs each case as well; without one those cases report as skipped.
 Run with the pure-Python lab tests.
 """

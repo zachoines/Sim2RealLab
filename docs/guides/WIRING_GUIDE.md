@@ -41,7 +41,7 @@ Complete wiring reference for connecting 4x GoBilda 5203 motors to 2x RoboClaw S
 
 ### Simulation-to-Physical Mapping
 
-From [strafer_env_cfg.py:183](../../source/strafer_lab/strafer_lab/tasks/navigation/strafer_env_cfg.py#L183) and [observations.py:42](../../source/strafer_lab/strafer_lab/tasks/navigation/mdp/observations.py#L42):
+From `WHEEL_JOINT_NAMES` and `WHEEL_AXIS_SIGNS` in [strafer_shared/constants.py](../../source/strafer_shared/strafer_shared/constants.py):
 
 | Position | Joint Name | Kinematic Index | RoboClaw | Channel | USD axis sign (sim only) |
 |----------|-----------|----------------|----------|---------|-----------|

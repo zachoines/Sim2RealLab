@@ -23,12 +23,21 @@ from strafer_shared.constants import WHEEL_AXIS_SIGNS, WHEEL_JOINT_NAMES
 pxr = pytest.importorskip("pxr")
 from pxr import Gf, Usd, UsdGeom, UsdPhysics  # noqa: E402
 
-USD = Path(__file__).resolve().parents[4] / "Assets" / "strafer" / "3209-0001-0006-physics.usd"
+
+def _usd():
+    """The robot USD the sim spawns (``STRAFER_CFG``), so a new asset revision is the one checked."""
+    from strafer_lab.assets.strafer import STRAFER_CFG
+
+    return Path(STRAFER_CFG.spawn.usd_path)
+
+
 _AXES = {"X": Gf.Vec3d(1, 0, 0), "Y": Gf.Vec3d(0, 1, 0), "Z": Gf.Vec3d(0, 0, 1)}
 
 
 def _drive_axis_signs():
-    stage = Usd.Stage.Open(str(USD))
+    usd = _usd()
+    assert usd.is_file(), f"the robot USD {usd} is not in this checkout"
+    stage = Usd.Stage.Open(str(usd))
     cache = UsdGeom.XformCache(Usd.TimeCode.Default())
     chassis = [p for p in stage.Traverse() if p.GetName() == "body_link"]
     assert len(chassis) == 1, [str(p.GetPath()) for p in chassis]
@@ -49,7 +58,6 @@ def _drive_axis_signs():
     return signs
 
 
-@pytest.mark.skipif(not USD.is_file(), reason="the robot USD is not in this checkout")
 def test_the_axis_signs_are_the_drive_joints_axes_in_the_robot_usd():
     signs = _drive_axis_signs()
     assert sorted(signs) == sorted(WHEEL_JOINT_NAMES)

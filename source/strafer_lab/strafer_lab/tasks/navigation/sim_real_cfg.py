@@ -154,7 +154,7 @@ class ActuatorModelCfg:
     # Velocity limits
     max_velocity_rad_s: float = MAX_WHEEL_ANGULAR_VEL
     """Maximum motor velocity in rad/s: the GoBilda 5203's rated 312 RPM, ``MAX_WHEEL_ANGULAR_VEL``. It sets the
-    action's scale, so an action of 1.0 means the same wheel speed as on the robot."""
+    action's scale, so an action of 1.0 commands the same wheel speed as the deploy node's."""
 
     wheel_speed_limit_rad_s: float | None = None
     """Per-wheel limit in rad/s on the wheel targets. None uses ``max_velocity_rad_s``,

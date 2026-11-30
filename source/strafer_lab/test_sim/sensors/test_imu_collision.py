@@ -5,9 +5,9 @@
 in IMU observations, and that the encoder-derived body-velocity
 observation correctly reflects wheel-slip behaviour on collision.
 
-The depth camera has a 0.4 m near-field blind zone.  Once an obstacle
-is closer than 0.4 m, the policy must rely on proprioceptive signals
-to detect and react to contact.  IMU acceleration is the load-bearing
+Below the deploy node's 0.4 m near-fill threshold the depth cell reads
+the near fill, so once an obstacle is that close, the policy must rely on
+proprioceptive signals to detect and react to contact.  IMU acceleration is the load-bearing
 signal: motor forces + vibrations produce a high mean IMU magnitude
 under free driving (~40+ m/s²), which drops closer to gravity when the
 body is stuck against an obstacle (~25 m/s²).
@@ -20,9 +20,8 @@ motion rather than dropping to zero.  The test for this field pins
 that behaviour so a future change that silently reverts to a ground-
 truth body-velocity source is caught.
 
-Critic-side privileged observations (``mdp.privileged_ground_truth``)
-still surface ground-truth body velocity to the value function, but
-that signal is by design unavailable to the deployed policy.
+The critic reads the same encoder kinematics, without noise; no group
+composes ``mdp.privileged_ground_truth``.
 
 Usage:
     cd source/strafer_lab
@@ -336,6 +335,10 @@ class TestCollisionProprioception:
             f"p={result['p_value']:.4f} (need < {1 - CONFIDENCE_LEVEL})"
         )
 
+    @pytest.mark.xfail(strict=True, reason=(
+        "its premise, collision speed > free speed, held only while the wheels were read in the USD's frame, where a "
+        "forward drive's kinematics read (0, 0); in the motor frame both phases read near the commanded r*omega. "
+        "Replaced by test_body_velocity_xy_reads_the_commanded_wheel_speed_when_stuck"))
     def test_body_velocity_xy_does_not_drop_on_collision(self, collision_env):
         """``body_velocity_xy`` must NOT drop to near-zero during collision.
 
@@ -424,3 +427,43 @@ class TestCollisionProprioception:
             f"broken. Expected slip motion proportional to commanded "
             f"wheel rate."
         )
+
+    def test_body_velocity_xy_reads_the_commanded_wheel_speed_when_stuck(self, collision_env):
+        """``body_velocity_xy`` is the wheels' kinematics, so stuck against an obstacle it still reads the commanded
+        wheel speed: forward, near r·ω of the command, not the chassis's near-zero speed.
+
+        Under a full forward action the wheels turn at or below their target, free or stuck. The D-only drive holds
+        them there against the floor's friction. So in both phases the mean forward body velocity lies between half
+        the commanded r·ω and just above it, with little sideways component. A body velocity read from the chassis
+        drops to about 0 when stuck; one read with the wrong wheel signs reads about 0 forward in both phases.
+        """
+        env = collision_env
+        env.reset()
+        drive_action = torch.zeros(env.num_envs, 3, device=env.device)
+        drive_action[:, 0] = 1.0
+        commanded = float(env.action_manager.get_term("wheel_velocities")._max_linear_vel)  # r·ω at a full action
+
+        _move_obstacle_far_away(env)
+        for _ in range(40):
+            env.step(drive_action)
+        free_obs = _collect_obs_per_step(env, drive_action, n_steps=30)
+
+        env.reset()
+        _place_obstacle_in_front(env, distance=0.4)
+        zero_action = torch.zeros(env.num_envs, 3, device=env.device)
+        for _ in range(5):
+            env.step(zero_action)
+        for _ in range(15):
+            env.step(drive_action)
+        stuck_obs = _collect_obs_per_step(env, drive_action, n_steps=25)
+
+        for phase, obs in (("free", free_obs), ("stuck", stuck_obs)):
+            bv = torch.stack([o[:, BODY_VEL_SLICE] for o in obs]) * BODY_VEL_MAX  # (steps, envs, 2) m/s
+            vx, vy = float(bv[..., 0].mean()), float(bv[..., 1].abs().mean())
+            print(f"\n  {phase}: body_velocity_xy vx {vx:+.4f} m/s, |vy| {vy:.4f} m/s; "
+                  f"commanded r*omega {commanded:.4f}")
+            assert 0.5 * commanded <= vx <= 1.05 * commanded, (
+                f"{phase}: the forward body velocity {vx:+.4f} m/s is not the wheels' kinematics of the commanded "
+                f"{commanded:.4f} m/s")
+            assert vy < 0.1 * commanded, f"{phase}: a sideways body velocity of {vy:.4f} m/s under a forward drive"
+

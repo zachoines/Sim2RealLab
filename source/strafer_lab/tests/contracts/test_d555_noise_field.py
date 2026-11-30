@@ -135,21 +135,38 @@ def test_the_lattice_rounds_without_bias():
     assert float(err.abs().max()) < 3.0 / 32  # the occupancy moves a disparity by at most two codes and a half
 
 
-def test_the_blobs_take_the_floors_share_none_on_a_wall_and_recur_at_fixed_pixels_with_no_memory():
-    p = _process(t_sigma0_px=0.0, s_sigma0_px=0.0, s_slope_gain=0.0, s_phase_bias_px=0.0)
-    z = _floor(wall=5.0)[..., None]  # the floor, and above it a fronto-parallel wall at 5 m
-    masks = []
-    for _ in range(40):
-        _, v = sensor_frame(z, p)
-        masks.append(~v[0, ..., 0])
-    masks = torch.stack(masks).float()
-    floor = masks[:, 230:360, 120:600]  # floor rows at 0.5-1.8 m, columns clear of the left band
+_BLOB_OFF = dict(t_sigma0_px=0.0, s_sigma0_px=0.0, s_slope_gain=0.0, s_phase_bias_px=0.0)
+# the floor's rows at 0.5-1.8 m, the wall's rows above it, and columns clear of the left band
+_FLOOR_ROWS, _WALL_ROWS, _COLS = slice(230, 360), slice(40, 150), slice(120, 600)
+
+
+def test_the_blobs_take_the_floors_share_and_none_on_a_wall():
+    """The floor's invalid share is the configured one, read over 32 episodes.
+
+    One episode's static map draws blobs correlated over about 12 px, so its share alone spreads by about a third
+    (sd 0.0066 around 0.021), and its seed decides it. Measured over 8 seeds, the mean of 32 episodes has an sd of
+    0.0012, and the band (the floor's share +- 35 %) lies more than 6 sd from it on each side: a false failure under
+    1e-9. More steps do not narrow it: the spread is the episode's.
+    """
+    p = _process(n=32, **_BLOB_OFF)
+    z = _floor(n=32, wall=5.0)[..., None]  # the floor, and above it a fronto-parallel wall at 5 m
+    masks = torch.stack([~sensor_frame(z, p)[1][..., 0] for _ in range(2)]).float()  # (steps, envs, H, W)
+    share = float(masks[:, :, _FLOOR_ROWS, _COLS].mean())
+    assert share == pytest.approx(D555NoiseCfg().hole_p_floor, rel=0.35)
+    assert float(masks[:, :, _WALL_ROWS, _COLS].mean()) == 0.0  # the wall: no vertical disparity gradient, no blobs
+
+
+def test_a_pixels_blob_rate_is_set_per_episode_with_no_memory():
+    """A pixel is invalid again one step later as often as twenty steps later, both well above the share, which
+    independent draws would give.
+
+    One episode over 40 steps. Measured over 20 seeds, the first ratio is at least 21 against the rule's 5, and the
+    two rates differ by at most 0.036 against 0.05; from that spread about 2e-3 of seeds would pass 0.05.
+    """
+    p = _process(**_BLOB_OFF)
+    z = _floor(wall=5.0)[..., None]
+    floor = torch.stack([~sensor_frame(z, p)[1][0, _FLOOR_ROWS, _COLS, 0] for _ in range(40)]).float()
     share = float(floor.mean())
-    assert share == pytest.approx(D555NoiseCfg().hole_p_floor, rel=0.35)  # one episode's static map: a wide band
-    wall = masks[:, 40:150, 120:600]  # the wall: no vertical disparity gradient, no blobs
-    assert float(wall.mean()) == 0.0
-    # a pixel's rate is set per episode: invalid again one step later as often as twenty steps later, both well above
-    # the share, which independent draws would give
     nxt = [float((floor[k:] * floor[:-k]).sum() / floor[:-k].sum()) for k in (1, 20)]
     assert nxt[0] > 5 * share and nxt[0] == pytest.approx(nxt[1], abs=0.05)
 

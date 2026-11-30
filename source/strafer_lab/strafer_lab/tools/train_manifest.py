@@ -65,40 +65,54 @@ def resume_chain(resume: str | Path | None) -> list[dict]:
     checkpoint = Path(resume).expanduser().resolve()
     parent = read_manifest_for_checkpoint(checkpoint)
     leg = {"checkpoint": str(checkpoint), "run_dir": str(checkpoint.parent),
-           "task_id": parent.get("task_id") if parent else None,
-           "wheel_frame": parent.get("wheel_frame") if parent else None}
+           "task_id": parent.get("task_id") if parent else None, "wheel_frame": manifest_wheel_frame(parent)}
     return [leg] + (list(parent.get("resume_chain", [])) if parent else [])
+
+
+def manifest_wheel_frame(manifest: dict | None) -> str | None:
+    """The wheel frame a manifest vouches for: its ``wheel_frame``, where every leg of its resume chain records it.
+
+    None where it records none, or where a leg records none or another: that leg's run wrote no manifest, or one from
+    before the frame was recorded per leg.
+    """
+    frame = manifest.get("wheel_frame") if manifest else None
+    if frame is None or any(leg.get("wheel_frame") != frame for leg in manifest.get("resume_chain") or []):
+        return None
+    return frame
 
 
 def trained_wheel_frame(resume: str | Path | None) -> str | None:
     """The wheel frame a run's weights trained in, over every leg of its resume chain.
 
-    ``POLICY_WHEEL_FRAME`` for a fresh run, and for a resumed one only where the run it resumes records the same frame.
-    None otherwise: that run wrote no manifest, or its manifest records no frame or another. Every run's frame is
-    derived this way, so a leg trained in another or an unknown frame anywhere in the chain leaves every later leg's
-    None, however long it trains on this tree.
+    ``POLICY_WHEEL_FRAME`` for a fresh run, and for a resumed one only where the run it resumes vouches for the same
+    frame over its own chain (``manifest_wheel_frame``). None otherwise. So a leg trained in another or an unknown frame
+    anywhere in the chain leaves every later leg's None, however long it trains on this tree. The frame holds only
+    through the checkpoint's own run directory, where its manifest is: a copied checkpoint resumes with none.
     """
     if not resume:
         return POLICY_WHEEL_FRAME
-    parent = read_manifest_for_checkpoint(resume)
-    return POLICY_WHEEL_FRAME if parent and parent.get("wheel_frame") == POLICY_WHEEL_FRAME else None
+    source = manifest_wheel_frame(read_manifest_for_checkpoint(resume))
+    return POLICY_WHEEL_FRAME if source == POLICY_WHEEL_FRAME else None
 
 
 def unknown_wheel_frame_reason(manifest: dict | None) -> str | None:
-    """Why a run gives no wheel frame, from its manifest; None where the manifest records one."""
+    """Why a run gives no wheel frame, from its manifest; None where the manifest vouches for one.
+
+    For a resumed run, names the earliest leg of its chain that gives no frame (or another), where the gap began.
+    """
     if manifest is None:
         return "the run wrote no manifest"
     if "wheel_frame" not in manifest:
         return "the run's manifest predates the wheel-frame record"
-    if manifest["wheel_frame"] is not None:
+    if manifest_wheel_frame(manifest) is not None:
         return None
-    chain = manifest.get("resume_chain") or []
-    if not chain:
-        return "the run's manifest records none"
-    leg = chain[0]
-    source = ("wrote no manifest" if leg.get("task_id") is None
-              else f"records wheel frame {leg.get('wheel_frame')!r}")
-    return f"the run resumed {leg['checkpoint']}, whose run {source}"
+    for leg in reversed(manifest.get("resume_chain") or []):
+        frame = leg.get("wheel_frame")
+        if frame != POLICY_WHEEL_FRAME:
+            source = ("wrote no manifest" if leg.get("task_id") is None
+                      else "records no wheel frame" if frame is None else f"records wheel frame {frame!r}")
+            return f"its resume chain reaches {leg['checkpoint']}, whose run {source}"
+    return "the run's manifest records none"
 
 
 def warn_if_wheel_frame_unknown(manifest: dict) -> str | None:

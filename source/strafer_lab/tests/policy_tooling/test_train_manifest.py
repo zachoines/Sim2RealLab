@@ -19,7 +19,9 @@ from strafer_lab.tools.train_manifest import (
     MANIFEST_NAME,
     build_train_manifest,
     code_revision,
+    manifest_wheel_frame,
     read_manifest_for_checkpoint,
+    unknown_wheel_frame_reason,
     warn_if_wheel_frame_unknown,
     write_train_manifest,
 )
@@ -181,6 +183,8 @@ def test_a_leg_in_an_unknown_frame_two_levels_up_leaves_every_later_leg_without_
     mid = _leg(tmp_path, "run_mid", ROBUST, resume=old)
     top = _leg(tmp_path, "run_top", ROBUST, resume=mid)
     assert (_frame(mid), _frame(top)) == (None, None)
+    reason = unknown_wheel_frame_reason(read_manifest_for_checkpoint(top))  # where the gap began, not the newest leg
+    assert str(old.resolve()) in reason and str(mid.resolve()) not in reason
 
 
 def test_a_run_whose_frame_is_unknown_warns_at_its_start(tmp_path, capsys):
@@ -188,7 +192,7 @@ def test_a_run_whose_frame_is_unknown_warns_at_its_start(tmp_path, capsys):
     note = warn_if_wheel_frame_unknown(read_manifest_for_checkpoint(_leg(tmp_path, "run_new", ROBUST, resume=old)))
     out = capsys.readouterr().out
     assert note and note in out and "Wheel frame: unknown" in note and str(old.resolve()) in note
-    assert "records wheel frame None" in note and "carries no wheel_frame" in note
+    assert "whose run records no wheel frame" in note and "carries no wheel_frame" in note
     assert warn_if_wheel_frame_unknown(read_manifest_for_checkpoint(_leg(tmp_path, "run_a", ROBUST))) is None
     assert capsys.readouterr().out == ""
     train = Path(__file__).resolve().parents[2] / "scripts" / "train_strafer_navigation.py"
@@ -202,8 +206,8 @@ def test_the_export_says_why_a_frame_is_unknown(tmp_path, capsys):
     (tmp_path / "run_bare").mkdir()
     bare = tmp_path / "run_bare" / "model_50.pt"
     bare.write_bytes(b"")
-    for manifest, reason in ((read_manifest_for_checkpoint(resumed), f"the run resumed {old.resolve()}, whose run "
-                                                                      "records wheel frame None"),
+    for manifest, reason in ((read_manifest_for_checkpoint(resumed), f"its resume chain reaches {old.resolve()}, "
+                                                                      "whose run records no wheel frame"),
                              (read_manifest_for_checkpoint(_leg(tmp_path, "run_from_bare", ROBUST, resume=bare)),
                               "whose run wrote no manifest"),
                              (read_manifest_for_checkpoint(old), "the run's manifest predates the wheel-frame record"),
@@ -211,3 +215,31 @@ def test_the_export_says_why_a_frame_is_unknown(tmp_path, capsys):
         assert export_policy.training_wheel_frame(manifest) is None
         out = capsys.readouterr().out
         assert "Wheel frame: unknown" in out and reason in out and "the sidecar carries no wheel_frame" in out
+
+
+def test_a_manifest_vouches_for_its_frame_only_where_every_leg_records_it(tmp_path, capsys):
+    """A resumed run's manifest that records "motor" while its legs record no frame (as the manifest's first form did)
+    vouches for none, and neither does a run resumed from it."""
+    export_policy = pytest.importorskip("export_policy")
+    (tmp_path / "run_bare").mkdir()
+    bare = tmp_path / "run_bare" / "model_50.pt"
+    bare.write_bytes(b"")
+    first_form = _leg(tmp_path, "run_first_form", ROBUST, resume=bare)
+    manifest = json.loads((first_form.parent / MANIFEST_NAME).read_text())
+    manifest["wheel_frame"] = POLICY_WHEEL_FRAME
+    for leg in manifest["resume_chain"]:
+        del leg["wheel_frame"]
+    write_train_manifest(first_form.parent, manifest)
+
+    assert manifest_wheel_frame(read_manifest_for_checkpoint(first_form)) is None
+    assert export_policy.training_wheel_frame(read_manifest_for_checkpoint(first_form)) is None
+    assert f"its resume chain reaches {bare.resolve()}, whose run wrote no manifest" in capsys.readouterr().out
+    later = read_manifest_for_checkpoint(_leg(tmp_path, "run_later", ROBUST, resume=first_form))
+    assert later["wheel_frame"] is None and later["resume_chain"][0]["wheel_frame"] is None
+    assert manifest_wheel_frame(later) is None
+    # a fresh run's manifest, with no chain, vouches for its frame; one leg in another frame anywhere does not
+    fresh = read_manifest_for_checkpoint(_leg(tmp_path, "run_fresh", ROBUST))
+    assert manifest_wheel_frame(fresh) == POLICY_WHEEL_FRAME
+    other = dict(fresh, resume_chain=[{"checkpoint": "c", "run_dir": "d", "task_id": ROBUST, "wheel_frame": "usd"}])
+    assert manifest_wheel_frame(other) is None
+

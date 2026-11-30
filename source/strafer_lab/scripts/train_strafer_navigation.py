@@ -12,7 +12,9 @@ Video recording (overhead view):
     --video_interval 2000  Steps between recordings (default: 2000)
 
 Each run directory (``<log_dir>/run_<timestamp>``) gets ``train_manifest.json`` before the first iteration: the
-task ID, the git SHA and a dirty flag, the seed, env count and iterations, the command line and the resume chain.
+task ID, the git SHA and a dirty flag, the seed, env count and iterations, the wheel frame the weights trained in,
+the command line and the resume chain. A resume keeps the wheel frame only from a checkpoint in its own run directory,
+beside its manifest: a copied checkpoint resumes with none.
 
 Usage:
     $ISAACLAB -p source/strafer_lab/scripts/train_strafer_navigation.py --num_envs 512

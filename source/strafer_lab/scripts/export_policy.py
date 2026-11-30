@@ -367,9 +367,9 @@ def training_wheel_frame(run_manifest: dict | None) -> str | None:
     The manifest derives it over the whole resume chain, so a checkpoint with a leg in another or an unknown frame
     gives None. Logs which, and why for a None, since a None leaves ``wheel_frame`` out of the sidecar.
     """
-    from strafer_lab.tools.train_manifest import unknown_wheel_frame_reason
+    from strafer_lab.tools.train_manifest import manifest_wheel_frame, unknown_wheel_frame_reason
 
-    frame = run_manifest.get("wheel_frame") if run_manifest else None
+    frame = manifest_wheel_frame(run_manifest)
     if frame is None:
         print(f"[WARN] Wheel frame: unknown, {unknown_wheel_frame_reason(run_manifest)}, so the sidecar carries no "
               "wheel_frame")

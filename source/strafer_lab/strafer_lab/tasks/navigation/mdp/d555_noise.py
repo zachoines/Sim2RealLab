@@ -91,13 +91,13 @@ class D555NoiseCfg:
     s_sigma0_px: float = 0.022
     """S's amplitude on a surface with no disparity gradient, in px."""
 
-    s_slope_gain: float = 0.64
+    s_slope_gain: float = 0.58
     """S's growth with the disparity gradient, px per (px per px)."""
 
     s_sigma_max_px: float = 0.60
     """S's amplitude ceiling, in px."""
 
-    s_length_x_px: float = 30.4
+    s_length_x_px: float = 42.0
     """S's exponential correlation length along the rows, in px."""
 
     s_length_y_px: float = 4.25

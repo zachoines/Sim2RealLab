@@ -291,11 +291,12 @@ def write_metadata_sidecar(
             whose tasks may differ, are in that manifest's ``resume_chain``.
             Recorded as ``null`` where the run wrote no manifest: absent and
             explicit rather than guessed.
-        wheel_frame: The frame the training run read the wheels in, from its
-            manifest (``strafer_shared.constants.POLICY_WHEEL_FRAME`` when it
-            was recorded). Left out of the sidecar when None, as for every run
-            from before the manifest recorded it, so a node that requires it
-            refuses a policy trained in an unknown convention.
+        wheel_frame: The frame the checkpoint's weights trained in, from its
+            run's manifest (``strafer_shared.constants.POLICY_WHEEL_FRAME``
+            where every leg of its resume chain recorded it). Left out of the
+            sidecar when None, as for every run from before the manifest
+            recorded it and every run resumed from one, so a node that
+            requires it refuses a policy trained in an unknown convention.
         training_manifest: The manifest ``training_env_id`` was read from,
             or ``None`` (recorded as ``null``). Recorded by its file name,
             which sits in ``source_checkpoint``'s run directory, so the
@@ -361,13 +362,16 @@ def write_metadata_sidecar(
 
 
 def training_wheel_frame(run_manifest: dict | None) -> str | None:
-    """The frame the checkpoint's training run read the wheels in, from its manifest; None where it recorded none.
+    """The wheel frame the checkpoint's weights trained in, from its run's manifest; None where it records none.
 
-    Logs which, since a None leaves ``wheel_frame`` out of the sidecar.
+    The manifest derives it over the whole resume chain, so a checkpoint with a leg in another or an unknown frame
+    gives None. Logs which, and why for a None, since a None leaves ``wheel_frame`` out of the sidecar.
     """
+    from strafer_lab.tools.train_manifest import unknown_wheel_frame_reason
+
     frame = run_manifest.get("wheel_frame") if run_manifest else None
     if frame is None:
-        print("[WARN] Wheel frame: unknown, the training run's manifest records none, so the sidecar carries no "
+        print(f"[WARN] Wheel frame: unknown, {unknown_wheel_frame_reason(run_manifest)}, so the sidecar carries no "
               "wheel_frame")
     else:
         print(f"[INFO] Wheel frame: {frame} (from the training run's manifest)")

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import subprocess
+from pathlib import Path
 
 import pytest
 
@@ -19,8 +20,11 @@ from strafer_lab.tools.train_manifest import (
     build_train_manifest,
     code_revision,
     read_manifest_for_checkpoint,
+    warn_if_wheel_frame_unknown,
     write_train_manifest,
 )
+
+ROBUST = "Isaac-Strafer-Nav-RLDepth-Subgoal-Robust-v0"
 
 
 def _git_repo(path):
@@ -70,7 +74,8 @@ def test_a_leg_without_a_manifest_ends_the_chain_with_its_task_unrecorded(tmp_pa
     old.write_bytes(b"")
     leg = _leg(tmp_path, "run_new", "Isaac-Strafer-Nav-RLDepth-Subgoal-Robust-v0", resume=old)
     chain = read_manifest_for_checkpoint(leg)["resume_chain"]
-    assert chain == [{"checkpoint": str(old.resolve()), "run_dir": str(old.parent.resolve()), "task_id": None}]
+    assert chain == [{"checkpoint": str(old.resolve()), "run_dir": str(old.parent.resolve()), "task_id": None,
+                      "wheel_frame": None}]
     assert read_manifest_for_checkpoint(old) is None
 
 
@@ -134,3 +139,75 @@ def test_the_export_takes_the_wheel_frame_from_the_training_run_and_omits_it_whe
     assert "wheel_frame" not in unknown
     assert export_policy.training_wheel_frame(None) is None  # a run with no manifest at all
 
+
+def _pre_record_leg(tmp_path, name):
+    """A run from before the manifest recorded the wheel frame: its manifest has no ``wheel_frame``."""
+    ckpt = _leg(tmp_path, name, ROBUST)
+    manifest = json.loads((ckpt.parent / MANIFEST_NAME).read_text())
+    del manifest["wheel_frame"]
+    write_train_manifest(ckpt.parent, manifest)
+    return ckpt
+
+
+def _frame(ckpt):
+    return read_manifest_for_checkpoint(ckpt)["wheel_frame"]
+
+
+def test_a_run_resumed_from_a_run_without_a_manifest_has_no_wheel_frame(tmp_path):
+    (tmp_path / "run_bare").mkdir()
+    bare = tmp_path / "run_bare" / "model_50.pt"
+    bare.write_bytes(b"")
+    assert _frame(_leg(tmp_path, "run_new", ROBUST, resume=bare)) is None
+
+
+def test_a_run_resumed_from_a_run_that_records_no_frame_has_none(tmp_path):
+    old = _pre_record_leg(tmp_path, "run_old")
+    leg = _leg(tmp_path, "run_new", ROBUST, resume=old)
+    assert _frame(leg) is None
+    assert read_manifest_for_checkpoint(leg)["resume_chain"][0]["wheel_frame"] is None  # the leg records its own
+
+
+def test_a_chain_trained_in_the_motor_frame_on_every_leg_keeps_it(tmp_path):
+    first = _leg(tmp_path, "run_a", ROBUST)
+    second = _leg(tmp_path, "run_b", ROBUST, resume=first)
+    third = _leg(tmp_path, "run_c", ROBUST, resume=second)
+    assert [_frame(c) for c in (first, second, third)] == [POLICY_WHEEL_FRAME] * 3 == ["motor"] * 3
+    assert [leg["wheel_frame"] for leg in read_manifest_for_checkpoint(third)["resume_chain"]] == ["motor"] * 2
+
+
+def test_a_leg_in_an_unknown_frame_two_levels_up_leaves_every_later_leg_without_one(tmp_path):
+    """Fine-tuning on this tree does not make a policy whose early legs trained in another frame a motor-frame one."""
+    old = _pre_record_leg(tmp_path, "run_old")
+    mid = _leg(tmp_path, "run_mid", ROBUST, resume=old)
+    top = _leg(tmp_path, "run_top", ROBUST, resume=mid)
+    assert (_frame(mid), _frame(top)) == (None, None)
+
+
+def test_a_run_whose_frame_is_unknown_warns_at_its_start(tmp_path, capsys):
+    old = _pre_record_leg(tmp_path, "run_old")
+    note = warn_if_wheel_frame_unknown(read_manifest_for_checkpoint(_leg(tmp_path, "run_new", ROBUST, resume=old)))
+    out = capsys.readouterr().out
+    assert note and note in out and "Wheel frame: unknown" in note and str(old.resolve()) in note
+    assert "records wheel frame None" in note and "carries no wheel_frame" in note
+    assert warn_if_wheel_frame_unknown(read_manifest_for_checkpoint(_leg(tmp_path, "run_a", ROBUST))) is None
+    assert capsys.readouterr().out == ""
+    train = Path(__file__).resolve().parents[2] / "scripts" / "train_strafer_navigation.py"
+    assert "warn_if_wheel_frame_unknown(manifest)" in train.read_text()  # the training script prints it
+
+
+def test_the_export_says_why_a_frame_is_unknown(tmp_path, capsys):
+    export_policy = pytest.importorskip("export_policy")
+    old = _pre_record_leg(tmp_path, "run_old")
+    resumed = _leg(tmp_path, "run_new", ROBUST, resume=old)
+    (tmp_path / "run_bare").mkdir()
+    bare = tmp_path / "run_bare" / "model_50.pt"
+    bare.write_bytes(b"")
+    for manifest, reason in ((read_manifest_for_checkpoint(resumed), f"the run resumed {old.resolve()}, whose run "
+                                                                      "records wheel frame None"),
+                             (read_manifest_for_checkpoint(_leg(tmp_path, "run_from_bare", ROBUST, resume=bare)),
+                              "whose run wrote no manifest"),
+                             (read_manifest_for_checkpoint(old), "the run's manifest predates the wheel-frame record"),
+                             (None, "the run wrote no manifest")):
+        assert export_policy.training_wheel_frame(manifest) is None
+        out = capsys.readouterr().out
+        assert "Wheel frame: unknown" in out and reason in out and "the sidecar carries no wheel_frame" in out

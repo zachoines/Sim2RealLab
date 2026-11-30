@@ -88,10 +88,11 @@ MAX_ANGULAR_VEL = MAX_LINEAR_VEL / K  # ~4.19 rad/s
 WHEEL_AXIS_SIGNS = (-1.0, 1.0, -1.0, 1.0)
 
 # The frame a policy's wheel observations are in, recorded in the training run's
-# manifest as "wheel_frame" and copied from it into the export sidecar. "motor":
-# positive forward on every wheel, as the robot's driver publishes them. A policy
-# whose sidecar records another frame, or none, was trained in a convention the
-# robot does not use, or in one that was not recorded.
+# manifest as "wheel_frame" (where every leg of its resume chain trained in it)
+# and copied from it into the export sidecar. "motor": positive forward on every
+# wheel, as the robot's driver publishes them. A policy whose sidecar records
+# another frame, or none, was trained in a convention the robot does not use, or
+# in one that was not recorded, on at least one leg.
 POLICY_WHEEL_FRAME = "motor"
 
 # Wheel ordering: index 0=FL, 1=FR, 2=RL, 3=RR

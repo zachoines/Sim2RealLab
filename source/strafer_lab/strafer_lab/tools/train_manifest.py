@@ -2,9 +2,10 @@
 
 ``train_strafer_navigation.py`` writes ``<log_dir>/train_manifest.json`` before its first iteration. It records the
 task ID, the code's git SHA and whether the tree had uncommitted changes, the seed, the env count, the iteration
-budget, the frame the run's wheel observations are in, the command line, and the resume chain. The chain is the checkpoint a resumed run continued from, followed by
-that run's own chain, so a multi-leg run names every leg back to its first. ``export_policy.py`` reads the manifest of
-the run a checkpoint belongs to and records its task and wheel frame in the sidecar.
+budget, the wheel frame the run's weights trained in, the command line, and the resume chain. The chain is the
+checkpoint a resumed run continued from, followed by that run's own chain, so a multi-leg run names every leg back to
+its first. ``export_policy.py`` reads the manifest of the run a checkpoint belongs to and records its task and wheel
+frame in the sidecar.
 
 Pure Python: importable without Isaac Sim.
 """
@@ -64,8 +65,50 @@ def resume_chain(resume: str | Path | None) -> list[dict]:
     checkpoint = Path(resume).expanduser().resolve()
     parent = read_manifest_for_checkpoint(checkpoint)
     leg = {"checkpoint": str(checkpoint), "run_dir": str(checkpoint.parent),
-           "task_id": parent.get("task_id") if parent else None}
+           "task_id": parent.get("task_id") if parent else None,
+           "wheel_frame": parent.get("wheel_frame") if parent else None}
     return [leg] + (list(parent.get("resume_chain", [])) if parent else [])
+
+
+def trained_wheel_frame(resume: str | Path | None) -> str | None:
+    """The wheel frame a run's weights trained in, over every leg of its resume chain.
+
+    ``POLICY_WHEEL_FRAME`` for a fresh run, and for a resumed one only where the run it resumes records the same frame.
+    None otherwise: that run wrote no manifest, or its manifest records no frame or another. Every run's frame is
+    derived this way, so a leg trained in another or an unknown frame anywhere in the chain leaves every later leg's
+    None, however long it trains on this tree.
+    """
+    if not resume:
+        return POLICY_WHEEL_FRAME
+    parent = read_manifest_for_checkpoint(resume)
+    return POLICY_WHEEL_FRAME if parent and parent.get("wheel_frame") == POLICY_WHEEL_FRAME else None
+
+
+def unknown_wheel_frame_reason(manifest: dict | None) -> str | None:
+    """Why a run gives no wheel frame, from its manifest; None where the manifest records one."""
+    if manifest is None:
+        return "the run wrote no manifest"
+    if "wheel_frame" not in manifest:
+        return "the run's manifest predates the wheel-frame record"
+    if manifest["wheel_frame"] is not None:
+        return None
+    chain = manifest.get("resume_chain") or []
+    if not chain:
+        return "the run's manifest records none"
+    leg = chain[0]
+    source = ("wrote no manifest" if leg.get("task_id") is None
+              else f"records wheel frame {leg.get('wheel_frame')!r}")
+    return f"the run resumed {leg['checkpoint']}, whose run {source}"
+
+
+def warn_if_wheel_frame_unknown(manifest: dict) -> str | None:
+    """At a run's start: print, and return, the warning that its weights' wheel frame is unknown, if it is."""
+    reason = unknown_wheel_frame_reason(manifest)
+    if reason is None:
+        return None
+    note = f"[WARN] Wheel frame: unknown, {reason}. An export of this run carries no wheel_frame."
+    print(note)
+    return note
 
 
 def build_train_manifest(*, task_id: str, seed: int, num_envs: int, max_iterations: int,
@@ -83,7 +126,7 @@ def build_train_manifest(*, task_id: str, seed: int, num_envs: int, max_iteratio
         "num_envs": int(num_envs),
         "max_iterations": int(max_iterations),
         "num_steps_per_env": None if num_steps_per_env is None else int(num_steps_per_env),
-        "wheel_frame": POLICY_WHEEL_FRAME,
+        "wheel_frame": trained_wheel_frame(resume),
         "resume": None if not resume else str(Path(resume).expanduser().resolve()),
         "resume_chain": resume_chain(resume),
         "argv": list(argv) if argv is not None else None,

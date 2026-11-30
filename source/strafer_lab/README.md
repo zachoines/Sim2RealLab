@@ -125,7 +125,7 @@ runnable scripts under `scripts/`, importable modules under
 
 | Path | Purpose | Runtime |
 |---|---|---|
-| `scripts/train_strafer_navigation.py` | PPO training wrapper with video capture, resume, headless. Writes `train_manifest.json` into the run directory at its start: the task ID, the git SHA and a dirty flag, the seed, env count and iterations, the wheel frame, the command line, and the resume chain back to the first leg | IsaacLab |
+| `scripts/train_strafer_navigation.py` | PPO training wrapper with video capture, resume, headless. Writes `train_manifest.json` into the run directory at its start: the task ID, the git SHA and a dirty flag, the seed, env count and iterations, the wheel frame the weights trained in (none where any earlier leg records none), the command line, and the resume chain back to the first leg | IsaacLab |
 | `scripts/play_strafer_navigation.py` | Inference rollout from a checkpoint *or* an exported `.pt` (via `--policy`) — headed in the Kit viewport or headless with MP4 capture | IsaacLab |
 | `scripts/eval_cadence_emulation.py` | Closed-loop evaluation of a checkpoint under an emulated inference cadence — per-env schedules of held ticks (no inference, previous action re-issued, recurrent state frozen) and duplicate-depth ticks, scored on completion, along-track progress, and signed direction offset. Several profiles per session; `--profile measured` replays a temporal profile out of an inference-node observation dump | IsaacLab |
 | `scripts/test_strafer_env.py` | Motion-pattern smoke test (forward / strafe / rotate / circle / figure8) | IsaacLab |

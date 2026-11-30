@@ -2,9 +2,9 @@
 
 ``train_strafer_navigation.py`` writes ``<log_dir>/train_manifest.json`` before its first iteration. It records the
 task ID, the code's git SHA and whether the tree had uncommitted changes, the seed, the env count, the iteration
-budget, the command line, and the resume chain. The chain is the checkpoint a resumed run continued from, followed by
+budget, the frame the run's wheel observations are in, the command line, and the resume chain. The chain is the checkpoint a resumed run continued from, followed by
 that run's own chain, so a multi-leg run names every leg back to its first. ``export_policy.py`` reads the manifest of
-the run a checkpoint belongs to and records its task as the sidecar's training env.
+the run a checkpoint belongs to and records its task and wheel frame in the sidecar.
 
 Pure Python: importable without Isaac Sim.
 """
@@ -15,6 +15,8 @@ import json
 import subprocess
 from datetime import datetime, timezone
 from pathlib import Path
+
+from strafer_shared.constants import POLICY_WHEEL_FRAME
 
 MANIFEST_NAME = "train_manifest.json"
 SCHEMA_VERSION = 1
@@ -81,6 +83,7 @@ def build_train_manifest(*, task_id: str, seed: int, num_envs: int, max_iteratio
         "num_envs": int(num_envs),
         "max_iterations": int(max_iterations),
         "num_steps_per_env": None if num_steps_per_env is None else int(num_steps_per_env),
+        "wheel_frame": POLICY_WHEEL_FRAME,
         "resume": None if not resume else str(Path(resume).expanduser().resolve()),
         "resume_chain": resume_chain(resume),
         "argv": list(argv) if argv is not None else None,

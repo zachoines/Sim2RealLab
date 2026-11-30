@@ -13,7 +13,7 @@ import subprocess
 
 import pytest
 
-from strafer_shared.constants import POLICY_PERIOD_S
+from strafer_shared.constants import POLICY_PERIOD_S, POLICY_WHEEL_FRAME
 from strafer_lab.tools.train_manifest import (
     MANIFEST_NAME,
     build_train_manifest,
@@ -52,6 +52,7 @@ def test_the_manifest_records_the_run_at_its_start(tmp_path):
     assert m["resume"] is None and m["resume_chain"] == []
     assert m["argv"][-1] == "Isaac-Strafer-Nav-RLDepth-Subgoal-Robust-v0" and m["schema_version"] == 1
     assert {"git_sha", "git_dirty", "started_at"} <= set(m)
+    assert m["wheel_frame"] == POLICY_WHEEL_FRAME == "motor"  # the frame this run's wheel observations are in
 
 
 def test_the_resume_chain_names_every_leg_back_to_the_first(tmp_path):
@@ -103,3 +104,33 @@ def test_the_export_sidecar_carries_the_training_env_beside_the_export_env(tmp_p
     assert payload["training_manifest"] == MANIFEST_NAME  # the file beside the checkpoint, no host path
     bare = json.loads(export_policy.write_metadata_sidecar(tmp_path / "out" / "bare", **common).read_text())
     assert bare["training_env_id"] is None and bare["training_manifest"] is None  # absent, and said so
+
+
+def test_the_export_takes_the_wheel_frame_from_the_training_run_and_omits_it_when_unrecorded(tmp_path, capsys):
+    """A sidecar's wheel frame is the training run's, never the exporting tree's: a run whose manifest records none
+    (every run before it was recorded) exports with no wheel_frame, and the export says so."""
+    export_policy = pytest.importorskip("export_policy")
+    ckpt = _leg(tmp_path, "run_a", "Isaac-Strafer-Nav-RLDepth-Subgoal-Robust-v0")
+    legacy = tmp_path / "run_legacy"
+    old = json.loads((ckpt.parent / MANIFEST_NAME).read_text())
+    del old["wheel_frame"]
+    write_train_manifest(legacy, old)
+    (legacy / "model_999.pt").write_bytes(b"")
+    common = dict(policy_variant="DEPTH_SUBGOAL", obs_dim=3619, action_dim=3, env_id="E", training_preset="P",
+                  formats=["pt"], is_recurrent=True, trained_period_s=POLICY_PERIOD_S, git_commit="x",
+                  export_timestamp="t")
+
+    frame = export_policy.training_wheel_frame(read_manifest_for_checkpoint(ckpt))
+    assert frame == POLICY_WHEEL_FRAME and "Wheel frame: motor" in capsys.readouterr().out
+    recorded = json.loads(export_policy.write_metadata_sidecar(tmp_path / "out" / "recorded", source_checkpoint=ckpt,
+                                                               wheel_frame=frame, **common).read_text())
+    assert recorded["wheel_frame"] == "motor"
+
+    frame = export_policy.training_wheel_frame(read_manifest_for_checkpoint(legacy / "model_999.pt"))
+    assert frame is None and "Wheel frame: unknown" in capsys.readouterr().out
+    unknown = json.loads(export_policy.write_metadata_sidecar(tmp_path / "out" / "unknown",
+                                                              source_checkpoint=legacy / "model_999.pt",
+                                                              wheel_frame=frame, **common).read_text())
+    assert "wheel_frame" not in unknown
+    assert export_policy.training_wheel_frame(None) is None  # a run with no manifest at all
+

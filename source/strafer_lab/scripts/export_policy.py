@@ -242,16 +242,14 @@ def write_metadata_sidecar(
     export_timestamp: str | None = None,
     training_env_id: str | None = None,
     training_manifest: str | Path | None = None,
+    wheel_frame: str | None = None,
 ) -> Path:
     """Write the ``<output_stem>.json`` sidecar describing the export.
 
     The Jetson inference node reads this on launch and asserts the
     recorded variant + obs_dim match its configured ``PolicyVariant``.
     Mismatch is fatal at startup -- see the strafer-inference-package
-    brief's cross-brief invariant. It also records ``wheel_frame``, the
-    frame the policy's wheel observations are in
-    (``strafer_shared.constants.POLICY_WHEEL_FRAME``), so a policy trained
-    in another convention can be refused.
+    brief's cross-brief invariant.
 
     Args:
         output_stem: Path stem (no extension, or any extension -- only the
@@ -293,6 +291,11 @@ def write_metadata_sidecar(
             whose tasks may differ, are in that manifest's ``resume_chain``.
             Recorded as ``null`` where the run wrote no manifest: absent and
             explicit rather than guessed.
+        wheel_frame: The frame the training run read the wheels in, from its
+            manifest (``strafer_shared.constants.POLICY_WHEEL_FRAME`` when it
+            was recorded). Left out of the sidecar when None, as for every run
+            from before the manifest recorded it, so a node that requires it
+            refuses a policy trained in an unknown convention.
         training_manifest: The manifest ``training_env_id`` was read from,
             or ``None`` (recorded as ``null``). Recorded by its file name,
             which sits in ``source_checkpoint``'s run directory, so the
@@ -327,8 +330,6 @@ def write_metadata_sidecar(
     if export_timestamp is None:
         export_timestamp = datetime.now(timezone.utc).isoformat()
 
-    from strafer_shared.constants import POLICY_WHEEL_FRAME
-
     formats_list = list(formats)
     payload: dict = {
         "policy_variant": policy_variant,
@@ -340,12 +341,13 @@ def write_metadata_sidecar(
         "formats": formats_list,
         "is_recurrent": bool(is_recurrent),
         "trained_period_s": trained_period_s,
-        "wheel_frame": POLICY_WHEEL_FRAME,
         "git_commit": git_commit,
         "export_timestamp": export_timestamp,
         "training_env_id": training_env_id,
         "training_manifest": None if training_manifest is None else Path(training_manifest).name,
     }
+    if wheel_frame is not None:
+        payload["wheel_frame"] = wheel_frame
     if "onnx" in formats_list:
         payload["onnx_opset"] = onnx_opset if onnx_opset is not None else _DEFAULT_ONNX_OPSET
     if tensorrt_engine_path is not None:
@@ -356,6 +358,20 @@ def write_metadata_sidecar(
     sidecar_path.parent.mkdir(parents=True, exist_ok=True)
     sidecar_path.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n")
     return sidecar_path
+
+
+def training_wheel_frame(run_manifest: dict | None) -> str | None:
+    """The frame the checkpoint's training run read the wheels in, from its manifest; None where it recorded none.
+
+    Logs which, since a None leaves ``wheel_frame`` out of the sidecar.
+    """
+    frame = run_manifest.get("wheel_frame") if run_manifest else None
+    if frame is None:
+        print("[WARN] Wheel frame: unknown, the training run's manifest records none, so the sidecar carries no "
+              "wheel_frame")
+    else:
+        print(f"[INFO] Wheel frame: {frame} (from the training run's manifest)")
+    return frame
 
 
 def read_metadata_sidecar(model_path: str | Path) -> dict:
@@ -636,6 +652,7 @@ def main() -> None:
     run_manifest = read_manifest_for_checkpoint(checkpoint_path)
     training_env_id = run_manifest.get("task_id") if run_manifest else None
     training_manifest = checkpoint_path.resolve().parent / MANIFEST_NAME if run_manifest else None
+    wheel_frame = training_wheel_frame(run_manifest)
     print(f"[INFO] Export env: {args.env}; training env: "
           + (f"{training_env_id} (from {training_manifest})" if run_manifest else "not recorded (the run has no manifest)"))
 
@@ -771,6 +788,7 @@ def main() -> None:
             tensorrt_version=args.tensorrt_version,
             training_env_id=training_env_id,
             training_manifest=training_manifest,
+            wheel_frame=wheel_frame,
         )
         print(f"[INFO] Wrote sidecar: {sidecar_path}")
         print("[INFO] Export complete.")

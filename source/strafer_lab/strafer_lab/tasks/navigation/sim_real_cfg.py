@@ -38,6 +38,7 @@ from strafer_shared.constants import (
     MAX_WHEEL_ANGULAR_VEL,
     OBS_TIMEOUT_S,
     POLICY_PERIOD_S,
+    SUBGOAL_REPLAN_PERIOD_S,
 )
 
 # Import custom noise models that generate independent per-environment noise
@@ -498,10 +499,8 @@ class LocalizationDriftCfg:
     the subgoal generator's legacy ``rolling`` anchoring does (selectable at deploy; the shipped ``mission`` anchoring
     keeps one path per goal and replaces it only on admission). Off by default: the path is planned once at reset."""
 
-    replan_period_s: float = 0.5
-    """The replan period in seconds. It mirrors the subgoal generator node's
-    ``replan_period_s`` in strafer_inference (``subgoal_generator_node.py``
-    and ``config/subgoal_generator.yaml``)."""
+    replan_period_s: float = SUBGOAL_REPLAN_PERIOD_S
+    """The replan period in seconds: the subgoal generator node's, which reads the same constant."""
 
 
 # =============================================================================

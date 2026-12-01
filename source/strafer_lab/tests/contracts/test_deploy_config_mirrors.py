@@ -25,6 +25,7 @@ INFERENCE = Path(__file__).resolve().parents[3] / "strafer_ros" / "strafer_infer
 MIRRORS = [
     ("inference_node.py", "inference.yaml", "obs_timeout_s", "OBS_TIMEOUT_S"),
     ("inference_node.py", "inference.yaml", "depth_timeout_s", "DEPTH_TIMEOUT_S"),
+    ("subgoal_generator_node.py", "subgoal_generator.yaml", "replan_period_s", "SUBGOAL_REPLAN_PERIOD_S"),
 ]
 
 

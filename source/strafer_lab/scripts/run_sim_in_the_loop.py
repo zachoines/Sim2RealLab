@@ -498,19 +498,19 @@ def _parse_args() -> argparse.Namespace:
              "ends (1, 2 or 4 for the tiers); others raise at build. "
              "For sim-in-the-loop we want high wall-clock "
              "publish rate, not sim-time compression. Decimation=1 runs "
-             "one physics tick per env.step, which on DGX Spark gets the "
-             "perception env to ~29 steps/s vs ~8 at the training default.",
+             "one physics tick per env.step, so each step costs less wall "
+             "time; how much less depends on the platform.",
     )
     parser.add_argument(
         "--render-interval",
         type=int,
         default=1,
         help="Override env_cfg.sim.render_interval (physics ticks per render). "
-             "Default 1 (render every tick): on DGX Spark, env.step is "
-             "render-paced, and lower render_interval means higher tick rate "
-             "(counterintuitive but measured — per-render wall time grows "
-             "with render_interval, so fewer-but-slower renders is a net loss). "
-             "Training defaults to 4 and is untouched.",
+             "Default 1 (render every tick). Where env.step is render-paced, "
+             "a lower render_interval can give a higher tick rate, because "
+             "the wall time of one render can grow with render_interval; "
+             "measure on the platform at hand. Training defaults to 4 and is "
+             "untouched.",
     )
     parser.add_argument(
         "--no-camera-bridge",
@@ -713,10 +713,12 @@ def _apply_sim_in_the_loop_overrides(
       layering boundary. Training keeps its terminations — the RL wrapper
       never runs this path, and the cfg classes are untouched.
     - **Override physics decimation.** RL training runs with
-      ``decimation=4``, a 33 ms env-step; the motor lag, the acceleration limit and the
-      command delay and hold are in seconds. Bridge mode needs high wall-clock
-      publish rate, not sim-time compression; running at ``decimation=1``
-      cuts wall-time per step by ~3×.
+      ``decimation=4``, one policy period (``POLICY_PERIOD_S``) per env-step;
+      the motor lag, the acceleration limit and the command delay and hold are
+      in seconds. Bridge mode needs a high wall-clock publish rate, not
+      sim-time compression: ``decimation=1`` runs one physics tick per
+      env-step, so each step costs less wall time. How much less depends on
+      the platform.
     """
     reset_term = getattr(env_cfg.events, "reset_robot", None)
     if reset_term is not None and getattr(reset_term, "params", None):

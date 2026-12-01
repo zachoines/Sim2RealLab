@@ -25,7 +25,12 @@ from isaaclab.utils.math import (
 
 from isaaclab.managers import ManagerTermBase
 
+from strafer_shared.constants import MECANUM_ROLLERS_PER_WHEEL, WHEEL_JOINT_NAMES
+
 from .subgoal_drift import SubgoalDriftProcess
+
+# The robot's roller covers: one per roller on each wheel
+_ROBOT_COVERS = MECANUM_ROLLERS_PER_WHEEL * len(WHEEL_JOINT_NAMES)
 
 logger = logging.getLogger(__name__)
 
@@ -215,7 +220,7 @@ class randomize_wheel_grip(ManagerTermBase):
         if self._mode == "band" and self._chassis_range is None:
             raise ValueError("chassis_mode 'band' needs chassis_friction_range")
         self._cover_pattern = p.get("cover_pattern", "roller_cover")
-        self._expected_covers = int(p.get("expected_covers", 40))
+        self._expected_covers = int(p.get("expected_covers", _ROBOT_COVERS))
         self._cover_rows = None
 
     def _resolve_covers(self, robot, num_shapes: int, device) -> torch.Tensor:
@@ -243,7 +248,8 @@ class randomize_wheel_grip(ManagerTermBase):
 
     def __call__(self, env: ManagerBasedEnv, env_ids: torch.Tensor, grip_range, floor_friction: float = 0.5,
                  dynamic_ratio: float = 0.9, chassis_mode: str = "same", chassis_friction: float = 0.5,
-                 chassis_friction_range=None, cover_pattern: str = "roller_cover", expected_covers: int = 40) -> None:
+                 chassis_friction_range=None, cover_pattern: str = "roller_cover",
+                 expected_covers: int = _ROBOT_COVERS) -> None:
         if len(env_ids) == 0:
             return
         robot = env.scene["robot"]

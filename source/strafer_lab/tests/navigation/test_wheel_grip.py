@@ -19,7 +19,11 @@ from types import SimpleNamespace
 import pytest
 import torch
 
-NUM_ENVS, NUM_SHAPES, NUM_COVERS = 8, 57, 40
+from strafer_shared.constants import MECANUM_ROLLERS_PER_WHEEL, WHEEL_JOINT_NAMES
+
+NUM_WHEELS = len(WHEEL_JOINT_NAMES)
+NUM_COVERS = MECANUM_ROLLERS_PER_WHEEL * NUM_WHEELS
+NUM_ENVS, NUM_SHAPES = 8, NUM_COVERS + 17
 FLOOR = 0.5
 
 
@@ -49,8 +53,8 @@ class _SimView:
 def _links(covers=NUM_COVERS):
     """The USD's link layout: covers and axles (no shape) per wheel, then the chassis's 17 shapes."""
     links = []
-    for w in range(4):
-        for r in range(10):
+    for w in range(NUM_WHEELS):
+        for r in range(MECANUM_ROLLERS_PER_WHEEL):
             links.append(f"/Robot/wheel_{w}/node_606_XXXX_0096_roller_axle__{w}__{r}")
             if len([l for l in links if "cover" in l]) < covers:
                 links.append(f"/Robot/wheel_{w}/node_606_XXXX_0096_roller_cover__{w}__{r}")

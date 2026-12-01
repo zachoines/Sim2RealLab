@@ -32,7 +32,12 @@ from __future__ import annotations
 from isaaclab.utils.configclass import configclass
 from isaaclab.utils.noise import GaussianNoiseCfg
 
-from strafer_shared.constants import DEPTH_NEARFIELD_FILL, MAX_WHEEL_ANGULAR_VEL, POLICY_PERIOD_S
+from strafer_shared.constants import (
+    DEPTH_NEARFIELD_FILL,
+    MAX_WHEEL_ANGULAR_VEL,
+    POLICY_PERIOD_S,
+    SUBGOAL_REPLAN_PERIOD_S,
+)
 
 # Import custom noise models that generate independent per-environment noise
 from strafer_lab.tasks.navigation.mdp.noise_models import (
@@ -459,10 +464,8 @@ class LocalizationDriftCfg:
     the subgoal generator's legacy ``rolling`` anchoring does (selectable at deploy; the shipped ``mission`` anchoring
     keeps one path per goal and replaces it only on admission). Off by default: the path is planned once at reset."""
 
-    replan_period_s: float = 0.5
-    """The replan period in seconds. It mirrors the subgoal generator node's
-    ``replan_period_s`` in strafer_inference (``subgoal_generator_node.py``
-    and ``config/subgoal_generator.yaml``)."""
+    replan_period_s: float = SUBGOAL_REPLAN_PERIOD_S
+    """The replan period in seconds: the subgoal generator node's, which reads the same constant."""
 
 
 # =============================================================================

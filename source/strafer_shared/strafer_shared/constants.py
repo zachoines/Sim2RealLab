@@ -196,6 +196,11 @@ MAP_RESOLUTION = 0.05  # meters per cell — shared by RTAB-Map grid and Nav2 co
 # drift between the two lanes.
 SUBGOAL_LOOKAHEAD_M = 1.0
 
+# The subgoal generator node's replan period (replan_period_s): how often it requests a fresh path while the
+# inference node's goal telemetry is fresh. The sim's replanning, when enabled, re-roots its path on the same
+# period, so both read it here.
+SUBGOAL_REPLAN_PERIOD_S = 0.5
+
 # Goal-arrival radius shared across the same planner-follows seam: the
 # subgoal-tracking training env counts the path complete once the robot dwells
 # (parks) within this radius of the goal, and the deployed navigate_to_pose

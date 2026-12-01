@@ -99,10 +99,12 @@ from sensor_msgs.msg import Image, Imu, JointState
 
 from strafer_shared.constants import (
     DEPTH_HEIGHT,
+    DEPTH_TIMEOUT_S,
     DEPTH_WIDTH,
     GOAL_ARRIVAL_RADIUS_M,
     NAV_ANGULAR_VEL,
     NAV_LINEAR_VEL,
+    OBS_TIMEOUT_S,
     PERCEPTION_HEIGHT,
     PERCEPTION_WIDTH,
     POLICY_MISSION_TIMEOUT_S,
@@ -211,8 +213,8 @@ class InferenceNode(Node):
         self.declare_parameter("map_frame", "map")
         self.declare_parameter("base_frame", "base_link")
         self.declare_parameter("tf_max_age_s", 0.5)
-        self.declare_parameter("obs_timeout_s", 0.2)
-        self.declare_parameter("depth_timeout_s", 0.5)
+        self.declare_parameter("obs_timeout_s", OBS_TIMEOUT_S)
+        self.declare_parameter("depth_timeout_s", DEPTH_TIMEOUT_S)
         self.declare_parameter("path_timeout_s", 1.0)
         self.declare_parameter("vel_cap_linear_m_s", _DEFAULT_VEL_CAP_LINEAR)
         self.declare_parameter("vel_cap_angular_rad_s", _DEFAULT_VEL_CAP_ANGULAR)

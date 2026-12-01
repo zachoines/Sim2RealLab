@@ -25,6 +25,7 @@ import warp as wp
 # XYZW quaternion component indices (Isaac Lab 3.0 convention)
 QX, QY, QZ, QW = 0, 1, 2, 3
 
+from strafer_shared.constants import MECANUM_ROLLERS_PER_WHEEL, WHEEL_JOINT_NAMES
 from strafer_lab.tasks.navigation.mdp.events import (
     reset_robot_state,
     randomize_wheel_grip,
@@ -204,12 +205,13 @@ def test_randomize_wheel_grip_empty_env_ids(env):
     _grip(env, empty_ids, (0.3, 1.2))
 
 
-def test_randomize_wheel_grip_resolves_the_forty_roller_covers(env):
-    """On the robot asset the covers are 40 shapes, and outside "same" the chassis rows take their own value."""
+def test_randomize_wheel_grip_resolves_the_robots_roller_covers(env):
+    """On the robot asset the covers are one shape per roller on each wheel, and outside "same" the chassis rows take
+    their own value."""
     env.reset()
     env_ids = torch.arange(env.num_envs, device=env.device)
     term = _grip(env, env_ids, (0.6, 1.2), chassis_mode="fixed", chassis_friction=0.45)
-    assert len(term._cover_rows) == 40
+    assert len(term._cover_rows) == MECANUM_ROLLERS_PER_WHEEL * len(WHEEL_JOINT_NAMES)
     materials = wp.to_torch(env.scene["robot"].root_view.get_material_properties())
     rows = term._cover_rows.to(materials.device)
     is_cover = torch.zeros(materials.shape[1], dtype=torch.bool, device=materials.device)

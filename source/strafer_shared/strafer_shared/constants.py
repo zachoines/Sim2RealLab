@@ -16,6 +16,8 @@ import math
 # Axles protrude 15.2mm from frame; wheels are 38mm wide (96mm diameter)
 WHEEL_RADIUS = 0.048  # meters (96mm diameter mecanum wheel)
 WHEEL_WIDTH = 0.038  # meters (38mm mecanum wheel width)
+# Rollers on each mecanum wheel, one roller-cover link each in the robot USD; a chassis with another wheel changes it.
+MECANUM_ROLLERS_PER_WHEEL = 10
 WHEEL_BASE = 0.336  # front-to-rear axle distance (meters, center-to-center)
 TRACK_WIDTH = 0.4132  # left-to-right axle distance (meters, center-to-center)
 

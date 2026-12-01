@@ -984,14 +984,14 @@ ANCHORS = {
     "actions.py#L254": "_max_delta_per_step", "actions.py#L395": "torch.expm1(",
     "actions.py#L304": "def _draw_speed_scale",
     "actions.py#L451": "l1_clamp_twist_batched(", "actions.py#L572": "max_wheel_angular_vel",
-    "events.py#L495": "def randomize_motor_strength", "events.py#L546": "def randomize_d555_mount_offset",
-    "events.py#L422": "def randomize_subgoal_drift", "events.py#L176": "class randomize_wheel_grip(",
-    "events.py#L360": "def randomize_mass", "events.py#L684": "def reset_robot_proc_room",
+    "events.py#L501": "def randomize_motor_strength", "events.py#L552": "def randomize_d555_mount_offset",
+    "events.py#L428": "def randomize_subgoal_drift", "events.py#L181": "class randomize_wheel_grip(",
+    "events.py#L366": "def randomize_mass", "events.py#L690": "def reset_robot_proc_room",
     "noise_models.py#L187": "class IMUNoiseModel(", "noise_models.py#L353": "class EncoderNoiseModel(",
     "noise_models.py#L479": "class DepthNoiseModel(",
     "observations.py#L45": "def reduce_depth_to_policy_grid", "d555_cfg.py#L145": "focal_length=",
     "composed_env_cfg.py#L576": "num_rerenders_on_reset = 1", "planner.py#L251": "def perturb_waypoints(",
-    "proc_room.py#L990": "def generate_proc_room", "sim_real_cfg.py#L749": "IDEAL_SIM_CONTRACT",
+    "proc_room.py#L990": "def generate_proc_room", "sim_real_cfg.py#L752": "IDEAL_SIM_CONTRACT",
 }
 
 

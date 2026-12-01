@@ -237,11 +237,13 @@ class RealismCfg:
     deploy stack that reads its own drifting TF, so a sim drift on top would
     both double-count and corrupt the sim-vs-deploy parity reference.
 
-    ``depth_sensor`` opts a variant out of the D555's sensor function on the
-    policy depth term (its stereo validity and its noise). It belongs off where
-    nothing reads the policy observation as an input: the bridge variants
-    publish the clean render to the deploy stack, so the function would run at
-    every env step for a term no one reads.
+    ``depth_sensor`` opts a variant out of the D555's sensor function on its
+    own policy depth term (its stereo validity and its noise). It does not
+    change what a sim-in-the-loop bridge publishes: the bridge publishes the
+    perception camera's raw render whatever this field says, so a deploy stack
+    fed by the bridge sees no D555 effects either way. The bridge variants turn
+    it off only because nothing reads their policy term, so the function would
+    run at every env step for nothing.
     """
 
     level: str = "real"

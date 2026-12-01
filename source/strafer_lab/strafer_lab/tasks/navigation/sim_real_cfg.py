@@ -33,8 +33,15 @@ from isaaclab.utils.configclass import configclass
 from isaaclab.utils.noise import GaussianNoiseCfg
 
 from strafer_shared.constants import (
-    D555_MEASURED_FX_PX, D555_MIN_DEPTH_M, D555_RENDER_FAR_CLIP_M, DEPTH_NEARFIELD_FILL, MAX_WHEEL_ANGULAR_VEL,
+    D555_MEASURED_FX_PX,
+    D555_MIN_DEPTH_M,
+    D555_RENDER_FAR_CLIP_M,
+    DEPTH_NEARFIELD_FILL,
+    DEPTH_TIMEOUT_S,
+    MAX_WHEEL_ANGULAR_VEL,
+    OBS_TIMEOUT_S,
     POLICY_PERIOD_S,
+    SUBGOAL_REPLAN_PERIOD_S,
 )
 
 from strafer_lab.tasks.navigation.mdp.d555_sensor import STEREO_MARGIN_PX, STEREO_OCCLUSION_TOL_PX
@@ -456,17 +463,17 @@ class SensorFailureCfg:
     outage_length_s_range: tuple[float, float] = (0.1, 1.0)
     """Outage length band [min, max], in seconds. Design."""
 
-    imu_timeout_s: float = 0.2
-    """The node's staleness timeout for the IMU, in seconds. It mirrors the inference node's ``obs_timeout_s`` in
-    strafer_inference (``inference_node.py`` and ``config/inference.yaml``)."""
+    imu_timeout_s: float = OBS_TIMEOUT_S
+    """The node's staleness timeout for the IMU, in seconds: the inference node's ``obs_timeout_s``, which reads the
+    same constant."""
 
-    driver_timeout_s: float = 0.2
-    """The node's staleness timeout for the joint states and odom, in seconds. It mirrors the inference node's
-    ``obs_timeout_s`` in strafer_inference (``inference_node.py`` and ``config/inference.yaml``)."""
+    driver_timeout_s: float = OBS_TIMEOUT_S
+    """The node's staleness timeout for the joint states and odom, in seconds: the inference node's ``obs_timeout_s``,
+    which reads the same constant."""
 
-    depth_timeout_s: float = 0.5
-    """The node's staleness timeout for the depth, in seconds. It mirrors the inference node's ``depth_timeout_s`` in
-    strafer_inference (``inference_node.py`` and ``config/inference.yaml``)."""
+    depth_timeout_s: float = DEPTH_TIMEOUT_S
+    """The node's staleness timeout for the depth, in seconds: the inference node's ``depth_timeout_s``, which reads
+    the same constant."""
 
 
 # =============================================================================
@@ -545,10 +552,8 @@ class LocalizationDriftCfg:
     the subgoal generator's legacy ``rolling`` anchoring does (selectable at deploy; the shipped ``mission`` anchoring
     keeps one path per goal and replaces it only on admission). Off by default: the path is planned once at reset."""
 
-    replan_period_s: float = 0.5
-    """The replan period in seconds. It mirrors the subgoal generator node's
-    ``replan_period_s`` in strafer_inference (``subgoal_generator_node.py``
-    and ``config/subgoal_generator.yaml``)."""
+    replan_period_s: float = SUBGOAL_REPLAN_PERIOD_S
+    """The replan period in seconds: the subgoal generator node's, which reads the same constant."""
 
 
 # =============================================================================

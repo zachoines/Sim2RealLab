@@ -50,6 +50,7 @@ plumbing against a tiny dummy actor.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import numbers
 import subprocess
@@ -276,7 +277,10 @@ def write_metadata_sidecar(
             trained at rather than at whatever the deploy-side constant
             says when the node starts. Must be finite and positive.
         onnx_opset: ONNX opset version (set when ``"onnx"`` is in
-            ``formats``).
+            ``formats``). With it the sidecar records ``model_sha256``, the
+            sha256 of ``<stem>.onnx`` as written, so a node can check at load
+            that the model beside the sidecar is the one exported; an ONNX
+            format with no file there to hash raises.
         tensorrt_engine_path: Optional path to a pre-built ``.engine``
             shipped alongside (avoids the ~30 s first-call build cost on
             Jetson).
@@ -351,6 +355,7 @@ def write_metadata_sidecar(
         payload["wheel_frame"] = wheel_frame
     if "onnx" in formats_list:
         payload["onnx_opset"] = onnx_opset if onnx_opset is not None else _DEFAULT_ONNX_OPSET
+        payload["model_sha256"] = file_sha256(stem.with_suffix(".onnx"))
     if tensorrt_engine_path is not None:
         payload["tensorrt_engine_path"] = str(tensorrt_engine_path)
     if tensorrt_version is not None:
@@ -359,6 +364,18 @@ def write_metadata_sidecar(
     sidecar_path.parent.mkdir(parents=True, exist_ok=True)
     sidecar_path.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n")
     return sidecar_path
+
+
+def file_sha256(path: str | Path) -> str:
+    """The sha256 of a file's bytes, hex. Raises where the file is not there."""
+    path = Path(path)
+    if not path.is_file():
+        raise FileNotFoundError(f"{path} is not there to hash")
+    digest = hashlib.sha256()
+    with path.open("rb") as fh:
+        for block in iter(lambda: fh.read(1 << 20), b""):
+            digest.update(block)
+    return digest.hexdigest()
 
 
 def training_wheel_frame(run_manifest: dict | None) -> str | None:

@@ -40,6 +40,19 @@ CLI examples (DGX, under the Isaac Sim conda env)::
         --variant NOCAM \\
         --formats pt,onnx
 
+A run directory without a ``train_manifest.json`` (one trained before the
+manifest was written) exports with ``training_env_id`` null. Its task can be
+recovered in two steps:
+
+1. its training stdout, where an operator captured it (the training script
+   writes no stdout log itself; captures such as ``logs/rsl_rl/**/*_stdout.log``
+   are git-ignored, so they stay on the machine that trained): the header
+   prints ``Environment: <task id>``, and later ``Logging to: <run dir>``;
+2. failing that, the machine's Kit log whose command line names the run's
+   ``--log_dir``, and whose file-name time (local) is the latest before the run
+   directory's. The gap is Kit's boot plus the env build, seconds to minutes.
+   The log's line stamps are UTC.
+
 The pure-Python helpers (``export_torchscript``, ``export_onnx``,
 ``write_metadata_sidecar``, ``read_metadata_sidecar``) are importable from
 this script without launching Isaac Sim, so unit tests in
@@ -675,7 +688,8 @@ def main() -> None:
     training_manifest = checkpoint_path.resolve().parent / MANIFEST_NAME if run_manifest else None
     wheel_frame = training_wheel_frame(run_manifest)
     print(f"[INFO] Export env: {args.env}; training env: "
-          + (f"{training_env_id} (from {training_manifest})" if run_manifest else "not recorded (the run has no manifest)"))
+          + (f"{training_env_id} (from {training_manifest})" if run_manifest
+             else "not recorded (the run has no manifest; this script's docstring says how to recover its task)"))
 
     if _should_enable_cameras(args.variant, args.num_envs):
         args.enable_cameras = True

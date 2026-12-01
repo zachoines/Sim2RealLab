@@ -158,6 +158,7 @@ def test_metadata_sidecar_records_documented_fields(
         "git_commit",
         "export_timestamp",
         "onnx_opset",
+        "model_sha256",
     }
     missing = expected_keys - payload.keys()
     assert not missing, f"sidecar is missing required fields: {sorted(missing)}"
@@ -168,8 +169,14 @@ def test_metadata_sidecar_records_documented_fields(
     assert payload["policy_variant"] == "NOCAM"
     assert payload["obs_dim"] == PolicyVariant.NOCAM.obs_dim
     assert payload["action_dim"] == 3
+    # the wheel frame is the training run's, given from its manifest; none was given here
+    assert "wheel_frame" not in payload
     assert sorted(payload["formats"]) == ["onnx", "pt"]
     assert payload["is_recurrent"] is False
+    # the ONNX file's own hash, which the node can check at load
+    import hashlib
+
+    assert payload["model_sha256"] == hashlib.sha256(output_stem.with_suffix(".onnx").read_bytes()).hexdigest()
 
 
 def test_metadata_obs_dim_matches_variant() -> None:
@@ -258,6 +265,7 @@ def test_subgoal_sidecar_label_flows_through(tmp_path: Path) -> None:
     silent-mislabel gap without a Kit boot.
     """
     output_stem = tmp_path / "tiny_nocam_subgoal"
+    output_stem.with_suffix(".onnx").write_bytes(b"a stand-in for the exported model")
     sidecar_path = export_policy.write_metadata_sidecar(
         output_stem,
         policy_variant="NOCAM_SUBGOAL",
@@ -888,3 +896,22 @@ def test_defm_encoder_forward_unscales_before_preprocess() -> None:
         captured["x"],
         torch.full_like(captured["x"], 0.5 / DEPTH_SCALE),  # = 3.0 m
     )
+
+
+def test_the_sidecar_hashes_the_onnx_export_and_refuses_one_that_is_not_there(tmp_path) -> None:
+    """``model_sha256`` is the sha256 of ``<stem>.onnx`` as written; a TorchScript-only export records none, and an
+    ONNX format with no file to hash raises rather than writing a sidecar a node could not check."""
+    import hashlib
+
+    common = dict(policy_variant="NOCAM", obs_dim=PolicyVariant.NOCAM.obs_dim, action_dim=3, env_id="E",
+                  training_preset="P", source_checkpoint="c.pt", is_recurrent=False, trained_period_s=1.0 / 30.0,
+                  git_commit="x", export_timestamp="t")
+    stem = tmp_path / "model"
+    stem.with_suffix(".onnx").write_bytes(b"\x08\x07model bytes")
+    payload = json.loads(export_policy.write_metadata_sidecar(stem, formats=["onnx"], **common).read_text())
+    assert payload["model_sha256"] == hashlib.sha256(b"\x08\x07model bytes").hexdigest()
+    pt_only = export_policy.write_metadata_sidecar(tmp_path / "pt_only", formats=["pt"], **common)
+    assert "model_sha256" not in json.loads(pt_only.read_text())
+    with pytest.raises(FileNotFoundError):
+        export_policy.write_metadata_sidecar(tmp_path / "missing", formats=["onnx"], **common)
+

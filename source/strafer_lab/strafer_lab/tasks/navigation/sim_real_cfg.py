@@ -32,7 +32,13 @@ from __future__ import annotations
 from isaaclab.utils.configclass import configclass
 from isaaclab.utils.noise import GaussianNoiseCfg
 
-from strafer_shared.constants import DEPTH_NEARFIELD_FILL, MAX_WHEEL_ANGULAR_VEL, POLICY_PERIOD_S
+from strafer_shared.constants import (
+    DEPTH_NEARFIELD_FILL,
+    DEPTH_TIMEOUT_S,
+    MAX_WHEEL_ANGULAR_VEL,
+    OBS_TIMEOUT_S,
+    POLICY_PERIOD_S,
+)
 
 # Import custom noise models that generate independent per-environment noise
 from strafer_lab.tasks.navigation.mdp.noise_models import (
@@ -403,17 +409,17 @@ class SensorFailureCfg:
     outage_length_s_range: tuple[float, float] = (0.1, 1.0)
     """Outage length band [min, max], in seconds. Design."""
 
-    imu_timeout_s: float = 0.2
-    """The node's staleness timeout for the IMU, in seconds. It mirrors the inference node's ``obs_timeout_s`` in
-    strafer_inference (``inference_node.py`` and ``config/inference.yaml``)."""
+    imu_timeout_s: float = OBS_TIMEOUT_S
+    """The node's staleness timeout for the IMU, in seconds: the inference node's ``obs_timeout_s``, which reads the
+    same constant."""
 
-    driver_timeout_s: float = 0.2
-    """The node's staleness timeout for the joint states and odom, in seconds. It mirrors the inference node's
-    ``obs_timeout_s`` in strafer_inference (``inference_node.py`` and ``config/inference.yaml``)."""
+    driver_timeout_s: float = OBS_TIMEOUT_S
+    """The node's staleness timeout for the joint states and odom, in seconds: the inference node's ``obs_timeout_s``,
+    which reads the same constant."""
 
-    depth_timeout_s: float = 0.5
-    """The node's staleness timeout for the depth, in seconds. It mirrors the inference node's ``depth_timeout_s`` in
-    strafer_inference (``inference_node.py`` and ``config/inference.yaml``)."""
+    depth_timeout_s: float = DEPTH_TIMEOUT_S
+    """The node's staleness timeout for the depth, in seconds: the inference node's ``depth_timeout_s``, which reads
+    the same constant."""
 
 
 # =============================================================================

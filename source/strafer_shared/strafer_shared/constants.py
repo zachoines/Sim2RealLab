@@ -215,6 +215,12 @@ GOAL_ARRIVAL_RADIUS_M = 0.30
 # cannot drift.
 POLICY_MISSION_TIMEOUT_S = 60.0
 
+# The inference node's staleness timeouts, in seconds: past them a source counts as stale and the node stops the
+# robot. OBS_TIMEOUT_S is the IMU's, the joint states' and odom's (obs_timeout_s), DEPTH_TIMEOUT_S the depth's
+# (depth_timeout_s). The sim's stale-source stop reads the same values.
+OBS_TIMEOUT_S = 0.2
+DEPTH_TIMEOUT_S = 0.5
+
 # Autonomous navigation velocity scaling (fraction of hardware max).
 # Hardware max is ~1.57 m/s / ~4.10 rad/s — too fast for indoor autonomy.
 NAV_VEL_SCALE = 0.5  # forward/strafe: 50% of MAX_LINEAR_VEL (~0.78 m/s)

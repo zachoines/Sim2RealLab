@@ -247,9 +247,9 @@ def _usd_mass():
 
 
 def _friction_run(t):
-    """randomize_friction on a stand-in robot whose shapes carry the physics materials their USD resolves (the sim's
-    default where none resolves, as PhysX applies it); returns the dynamic / static ratio it writes, and the number of
-    shapes it writes, after checking it writes every one within the draw's range."""
+    """The friction event (the wheel-grip term) on a stand-in robot whose shapes carry the physics materials their USD
+    resolves (the sim's default where none resolves, as PhysX applies it); returns the dynamic / static ratio it
+    writes, and the number of shapes it writes, after checking it writes every one within the covers' range."""
     import warp as wp
 
     from strafer_lab.tasks.navigation.mdp import events
@@ -261,14 +261,21 @@ def _friction_run(t):
     written = {}
     view = SimpleNamespace(get_material_properties=lambda: table.clone(),
                            set_material_properties=lambda m, ids: written.setdefault("m", wp.to_torch(m).clone()))
-    env = SimpleNamespace(scene={"robot": SimpleNamespace(root_view=view)})
-    events.randomize_friction(env, torch.arange(8), **params)
+    env = SimpleNamespace(scene={"robot": SimpleNamespace(root_view=view)}, num_envs=8, device="cpu")
+    term = events.randomize_wheel_grip(SimpleNamespace(params=params), env)
+    term(env, torch.arange(8), **params)
     out = written["m"]
-    lo, hi = params["friction_range"]
-    assert bool(((out[..., 0] >= lo) & (out[..., 0] <= hi)).all())  # every shape takes the draw
+    lo, hi = _cover_band(params)
+    assert bool(((out[..., 0] >= lo - 1e-6) & (out[..., 0] <= hi + 1e-6)).all())  # every shape takes the draw
     ratio = out[..., 1] / out[..., 0]
     assert float(ratio.max() - ratio.min()) < 1e-6
     return float(ratio.mean()), out.shape[1]
+
+
+def _cover_band(params):
+    """The roller covers' static band the term writes: 2 grip - floor, PhysX averaging the two materials."""
+    lo, hi = params["grip_range"]
+    return 2 * lo - params["floor_friction"], 2 * hi - params["floor_friction"]
 
 
 def _signature_default(func, name):
@@ -298,7 +305,11 @@ def row(label, basis_words):
 def _():
     def cell(t):
         a = _act(t)
-        return OFF if a.max_delay_steps == 0 else [a.min_delay_steps, a.max_delay_steps]
+        assert not a.delay_redraw_on_reset and tuple(a.substep_delay_range_s) == (0.0, 0.0), t  # the row: both off
+        if a.delay_range_s[1] == 0:
+            return OFF
+        lo, hi = a.delay_range_s
+        return [1000 * lo, 1000 * hi, lo / _step_dt(t), hi / _step_dt(t)]
     return {**_tiers(cell), "models": [], "basis": []}
 
 
@@ -306,7 +317,7 @@ def _():
 def _():
     def cell(t):
         a = _act(t)
-        return OFF if a.hold_fraction_range[1] == 0 else [*a.hold_fraction_range, *a.hold_run_range]
+        return OFF if a.hold_fraction_range[1] == 0 else [*a.hold_fraction_range, *(1000 * s for s in a.hold_run_range_s)]
     return {**_tiers(cell), "models": [], "basis": []}
 
 
@@ -318,6 +329,7 @@ def _():
             return OFF
         band = _trained_band(t)
         assert all(abs(b - f) < 1e-3 * f for b, f in zip(band, a.max_acceleration_range)), (t, band)  # field = trained
+        assert math.isinf(a.accel_falloff_speed), t  # flat in the wheel's speed
         return list(band)
     nominal = _act("real").max_acceleration_rad_s2
     assert _act("robust").max_acceleration_rad_s2 == nominal
@@ -327,8 +339,9 @@ def _():
 
 
 def _lag(t):
-    alpha, dt = _term(t)[0]._motor_alpha, _step_dt(t)
-    return -dt / math.log(1.0 - alpha), dt * (1.0 - alpha) / alpha
+    """The 63 % rise time of each env's lag, from the built term's alpha: -dt / ln(1 - alpha)."""
+    alpha, dt = _term(t)[0]._motor_alpha.double().flatten(), _step_dt(t)
+    return [float(-dt / math.log(1.0 - a)) for a in alpha]
 
 
 @row("Motor lag", {"unknown"})
@@ -337,11 +350,13 @@ def _():
         a = _act(t)
         if not a.enable_motor_dynamics:
             return OFF
+        rise = _lag(t)
+        band = a.motor_time_constant_range
+        assert band is None or band[0] == band[1] == a.motor_time_constant, (t, band)  # the band at the nominal
+        assert all(math.isclose(r, a.motor_time_constant, rel_tol=1e-6) for r in rise), (t, rise)  # field = rise time
         lead = [100.0 * (1.0 - math.exp(-1.0))] if t == "real" else []
-        return lead + [_lag(t)[0], a.motor_time_constant]
-    backward = [_lag(t)[1] for t in ("real", "robust")]
-    assert all(math.isclose(b, _act(t).motor_time_constant) for b, t in zip(backward, ("real", "robust"))), backward
-    return {**_tiers(cell), "models": [], "basis": backward}
+        return lead + [rise[0]]
+    return {**_tiers(cell), "models": [], "basis": []}
 
 
 @row("Command envelope", {"design"})
@@ -367,10 +382,15 @@ def _():
 
 @row("Wheel speed and torque", {"datasheet"})
 def _():
+    from strafer_shared import constants as k
+
     def cell(t):
         drive = _c(t).scene.robot.actuators["wheel_drives"]
         assert type(drive).__name__ == "ImplicitActuatorCfg"  # a velocity drive with a flat effort cap
-        return [_act(t).max_wheel_angular_vel, drive.effort_limit_sim]
+        limit, a = _term(t)[0]._wheel_speed_limit, _act(t)
+        rated = a.max_wheel_angular_vel if a.wheel_speed_limit is None else k.MAX_WHEEL_ANGULAR_VEL
+        assert limit == rated, (t, limit)  # the per-wheel limit at the rated speed; unset, at the action scale
+        return [limit, drive.effort_limit_sim]
     drive = _c("ideal").scene.robot.actuators["wheel_drives"]
     rpm = _act("ideal").max_wheel_angular_vel * 60.0 / (2.0 * math.pi)
     return {**_tiers(cell), "models": [rpm, drive.damping], "basis": []}
@@ -428,10 +448,15 @@ def _():
         if e is None:
             return OFF
         assert e.enable_quantization
+        assert e.reported_speed_lag_s == 0.0, t  # the row says the lag is off
+        body = _noise(t, "body_velocity_xy")
+        assert type(body).__name__ == "BodyVelocityNoiseModelCfg", t  # the body velocity is this reading's kinematics
+        terms = list(vars(_c(t).observations.policy))
+        assert terms.index(ENC) < terms.index("body_velocity_xy"), t  # built after the encoder model it reads
         if t == "real":
-            return [e.velocity_noise_std, e.max_velocity, e.missed_tick_prob, e.extra_tick_prob]
+            return [e.velocity_noise_std, e.max_velocity]
         assert e.max_velocity == _noise("real", ENC).max_velocity
-        return [e.velocity_noise_std, e.missed_tick_prob, e.extra_tick_prob]
+        return [e.velocity_noise_std]
     return {**_tiers(cell), "models": [], "basis": []}
 
 
@@ -553,11 +578,14 @@ def _():
         p = _event(t, "randomize_subgoal_drift")
         if p is None:
             return OFF
-        assert p["jump_rate_hz"] == 0.0  # the row describes no jumps
-        return [*p["gain_range"], p["position_rms_m"], p["heading_sigma_deg"], p["tau_s"]]
+        assert _event(t, "randomize_tf_age") is None, t  # the row: the TF-age delay built, off
+        return [*p["gain_range"], p["position_rms_m"], p["heading_sigma_deg"], p["tau_s"],
+                p["jump_rate_hz"], *p["jump_position_range_m"], *p["jump_heading_range_deg"]]
     for name, cfg in _composed().items():  # "on the goal-objective IDs it moves the goal"
         if name.startswith("StraferNavCfg_RL") and cfg.objective.kind == "goal":
             assert getattr(cfg.events, "randomize_subgoal_drift", None) is not None, name
+        if cfg.objective.kind == "subgoal":
+            assert cfg.commands.goal_command.replan_period_s is None, name  # the row: the replan built, off
     return {**_tiers(cell), "models": [], "basis": []}
 
 
@@ -582,14 +610,16 @@ def _():
         p = _event(t, "randomize_friction")
         if p is None:
             return OFF
+        assert p["chassis_mode"] == "same", t  # the row: the chassis takes the covers' value
         ratio, drawn = _friction_run(t)
         floor = _floor_static(t)
-        lo, hi = p["friction_range"]
-        grip = [(lo + floor) / 2.0, (hi + floor) / 2.0]  # PhysX averages the two materials' coefficients
+        assert p["floor_friction"] == floor, t  # the term draws against the scene's floor
+        grip = list(p["grip_range"])
+        cover = list(_cover_band(p))  # PhysX averages the two materials' coefficients
         if t == "real":
             covers = sum(authored for _, authored in _usd_shapes())
-            return [lo, hi, ratio, drawn, covers, floor, *grip]
-        return [lo, hi, *grip]
+            return [*grip, floor, *cover, ratio, drawn, covers]
+        return [*grip, *cover]
     # The covers author a rubber material that resolves as no physics material, so where no draw runs (the ideal
     # tier) every shape keeps the sim's default. A cover whose material resolved would change that grip.
     assert not [r for r, _ in _usd_shapes() if r is not None], "a collision shape now resolves a physics material"
@@ -715,7 +745,7 @@ def _full_forward(term, scale):
 
 
 def test_the_envelope_scales_both_caps_where_the_row_says_so():
-    stages_off = dict(min_delay_steps=0, max_delay_steps=0, hold_fraction_range=(0.0, 0.0),
+    stages_off = dict(delay_range_s=(0.0, 0.0), hold_fraction_range=(0.0, 0.0),
                       enable_motor_dynamics=False, max_acceleration_rad_s2=math.inf,
                       max_acceleration_range=(math.inf, math.inf))
     for t in TIERS:
@@ -732,7 +762,7 @@ def test_with_every_documented_stage_off_the_term_is_the_clamp_and_the_kinematic
     """A stage with no row would show here: the term with delay, hold, envelope, acceleration limit and lag off."""
     from strafer_lab.tasks.navigation.mdp.actions import l1_clamp_twist_batched
 
-    term = _term(t, num_envs=64, min_delay_steps=0, max_delay_steps=0, hold_fraction_range=(0.0, 0.0),
+    term = _term(t, num_envs=64, delay_range_s=(0.0, 0.0), hold_fraction_range=(0.0, 0.0),
                  speed_scale_range=None, enable_motor_dynamics=False, max_acceleration_rad_s2=math.inf,
                  max_acceleration_range=(math.inf, math.inf))[0]
     gen = torch.Generator().manual_seed(7)
@@ -743,7 +773,7 @@ def test_with_every_documented_stage_off_the_term_is_the_clamp_and_the_kinematic
                                       vel_cap_linear_m_s=term._max_linear_vel,
                                       vel_cap_angular_rad_s=term._max_angular_vel)
         wheels = (body @ term._kinematic_matrix.T * term._wheel_axis_signs).clamp(
-            -term._max_wheel_angular_vel, term._max_wheel_angular_vel)[:, term._joint_reorder]
+            -term._wheel_speed_limit, term._wheel_speed_limit)[:, term._joint_reorder]
         assert torch.allclose(term.processed_actions, wheels, atol=1e-6), t
 
 
@@ -751,7 +781,7 @@ EVENT_ROWS = {
     "randomize_difficulty": "Room", "generate_room": "Room", "reset_robot": "Spawn and goal",
     "randomize_friction": "Friction", "randomize_mass": "Mass", "randomize_motor_strength": "Motor strength",
     "randomize_d555_mount": "Mount misalignment", "jitter_d555_camera_prim": "Mount misalignment",
-    "randomize_subgoal_drift": "Subgoal-frame drift",
+    "randomize_subgoal_drift": "Subgoal-frame drift", "randomize_tf_age": "Subgoal-frame drift",
 }
 
 
@@ -773,8 +803,10 @@ ACTION_FIELDS = {
     "joint_names": STRUCTURAL, "wheel_axis_signs": STRUCTURAL, "wheel_radius": "Twist clamp",
     "wheel_base": "Twist clamp", "track_width": "Twist clamp", "motor_rpm": STRUCTURAL,
     "max_wheel_angular_vel": "Wheel speed and torque", "enable_motor_dynamics": "Motor lag",
-    "motor_time_constant": "Motor lag", "min_delay_steps": "Command delay", "max_delay_steps": "Command delay",
-    "hold_fraction_range": "Command hold", "hold_run_range": "Command hold", "speed_scale_range": "Command envelope",
+    "motor_time_constant": "Motor lag", "motor_time_constant_range": "Motor lag",
+    "wheel_speed_limit": "Wheel speed and torque", "accel_falloff_speed": "Acceleration limit",
+    "delay_range_s": "Command delay", "delay_redraw_on_reset": "Command delay", "substep_delay_range_s": "Command delay",
+    "hold_fraction_range": "Command hold", "hold_run_range_s": "Command hold", "speed_scale_range": "Command envelope",
     "max_acceleration_rad_s2": "Acceleration limit", "max_acceleration_range": "Acceleration limit",
 }
 
@@ -801,13 +833,16 @@ NOISE_FIELDS = {
         "output_size": STRUCTURAL, "control_frequency_hz": "IMU noise", "accel_noise_std": "IMU noise",
         "accel_bias_range": "IMU noise", "accel_bias_drift_rate": "IMU noise", "gyro_noise_std": "IMU noise",
         "gyro_bias_range": "IMU noise", "gyro_bias_drift_rate": "IMU noise",
-        "stuck_probability": "Sensor dropouts", "latency_steps": "IMU and encoder latency"},
+        "stuck_probability": "Sensor dropouts", "latency_steps": "IMU and encoder latency",
+        "latency_steps_range": "IMU and encoder latency"},
     "EncoderNoiseModelCfg": {
         "class_type": CHECKED, "func": STRUCTURAL, "noise_cfg": STRUCTURAL, "output_size": STRUCTURAL,
-        "enable_quantization": "Wheel encoder noise", "ticks_per_radian": NOT_APPLIED,
+        "enable_quantization": "Wheel encoder noise",
+        "reported_speed_form": "Wheel encoder noise", "reported_speed_lag_s": "Wheel encoder noise",
         "velocity_noise_std": "Wheel encoder noise", "max_velocity": "Wheel encoder noise",
-        "missed_tick_prob": "Wheel encoder noise", "extra_tick_prob": "Wheel encoder noise",
+        "control_frequency_hz": "Wheel encoder noise",
         "stuck_probability": "Sensor dropouts", "latency_steps": "IMU and encoder latency"},
+    "BodyVelocityNoiseModelCfg": {"class_type": CHECKED, "func": STRUCTURAL, "noise_cfg": STRUCTURAL},
     "DepthNoiseModelCfg": {
         "class_type": CHECKED, "func": STRUCTURAL, "noise_cfg": STRUCTURAL, "baseline_m": "Depth disparity noise",
         "focal_length_px": "Depth disparity noise", "disparity_noise_px": "Depth disparity noise",
@@ -820,8 +855,10 @@ NOISE_FIELDS = {
         "latency_steps": "Depth latency", "latency_steps_range": "Depth latency"},
 }
 NOISY_TERMS = {ACC: "IMUNoiseModelCfg", GYR: "IMUNoiseModelCfg", ENC: "EncoderNoiseModelCfg",
+               "body_velocity_xy": "BodyVelocityNoiseModelCfg",
                DEPTH: "DepthNoiseModelCfg"}
 NOISE_MODELS = {"IMUNoiseModelCfg": "IMUNoiseModel", "EncoderNoiseModelCfg": "EncoderNoiseModel",
+                "BodyVelocityNoiseModelCfg": "BodyVelocityNoiseModel",
                 "DepthNoiseModelCfg": "DepthNoiseModel"}
 SENSOR_TYPES = {ACC: "accel", GYR: "gyro"}
 
@@ -862,7 +899,8 @@ COMMAND_FIELDS = {
     "multi_goal": STRUCTURAL, "goal_reach_threshold": STRUCTURAL, "goal_reach_cooldown_s": STRUCTURAL,
     "spawn_points_xy": STRUCTURAL, "goal_sphere_visualizer_cfg": STRUCTURAL, "goal_heading_visualizer_cfg": STRUCTURAL,
     "goal_range": "Spawn and goal", "lookahead_m": "Path and lookahead",
-    "lookahead_randomization_m": "Path and lookahead", "max_goal_attempts": STRUCTURAL, "path_spacing_m": STRUCTURAL,
+    "lookahead_randomization_m": "Path and lookahead", "replan_period_s": "Subgoal-frame drift",
+    "max_goal_attempts": STRUCTURAL, "path_spacing_m": STRUCTURAL,
     "waypoint_noise_std_m": "Path and lookahead", "dwell_radius_m": STRUCTURAL, "dwell_speed_max_m_s": STRUCTURAL,
     "dwell_steps": STRUCTURAL, "max_path_points": STRUCTURAL, "subgoal_sphere_visualizer_cfg": STRUCTURAL,
     "subgoal_heading_visualizer_cfg": STRUCTURAL, "path_points_visualizer_cfg": STRUCTURAL,
@@ -906,7 +944,7 @@ def test_every_noise_field_is_documented():
                 assert noise.too_close_fill == "near", name
 
 
-DECLARED_NOT_APPLIED = {"EncoderNoiseCfg.velocity_quantization_ticks_per_step"}
+DECLARED_NOT_APPLIED = set()
 RGB_NOT_APPLIED = "RGBCameraNoiseCfg."  # "Not applied on any tier: RGB noise (no registered ID observes RGB)"
 
 
@@ -942,18 +980,18 @@ def test_the_fields_nothing_reads_are_the_modules_declared_list():
 
 
 ANCHORS = {
-    "actions.py#L199": "torch.randint", "actions.py#L215": "HoldProcess(", "actions.py#L238": "_max_delta_per_step",
-    "actions.py#L186": "_motor_alpha", "actions.py#L273": "_draw_speed_scale",
-    "actions.py#L369": "l1_clamp_twist_batched(", "actions.py#L463": "max_wheel_angular_vel",
-    "events.py#L401": "def randomize_motor_strength", "events.py#L452": "def randomize_d555_mount_offset",
-    "events.py#L354": "def randomize_subgoal_drift", "events.py#L170": "def randomize_friction",
-    "events.py#L305": "def randomize_mass", "events.py#L569": "def reset_robot_proc_room",
-    "noise_models.py#L182": "class IMUNoiseModel(", "noise_models.py#L342": "class EncoderNoiseModel(",
-    "noise_models.py#L476": "class DepthNoiseModel(",
+    "actions.py#L220": "self._delay_env_steps = torch.randint(", "actions.py#L231": "HoldProcess(",
+    "actions.py#L254": "_max_delta_per_step", "actions.py#L395": "torch.expm1(",
+    "actions.py#L304": "def _draw_speed_scale",
+    "actions.py#L458": "l1_clamp_twist_batched(", "actions.py#L579": "max_wheel_angular_vel",
+    "events.py#L533": "def randomize_motor_strength", "events.py#L584": "def randomize_d555_mount_offset",
+    "events.py#L429": "def randomize_subgoal_drift", "events.py#L182": "class randomize_wheel_grip(",
+    "events.py#L367": "def randomize_mass", "events.py#L722": "def reset_robot_proc_room",
+    "noise_models.py#L188": "class IMUNoiseModel(", "noise_models.py#L360": "class EncoderNoiseModel(",
+    "noise_models.py#L492": "class DepthNoiseModel(",
     "observations.py#L45": "def reduce_depth_to_policy_grid", "d555_cfg.py#L145": "focal_length=",
-    "composed_env_cfg.py#L572": "num_rerenders_on_reset = 1", "commands.py#L668": "perturb_waypoints(",
-    "proc_room.py#L990": "def generate_proc_room", "sim_real_cfg.py#L676": "IDEAL_SIM_CONTRACT",
-    "sim_real_cfg.py#L213": "velocity_quantization_ticks_per_step",
+    "composed_env_cfg.py#L576": "num_rerenders_on_reset = 1", "planner.py#L251": "def perturb_waypoints(",
+    "proc_room.py#L990": "def generate_proc_room", "sim_real_cfg.py#L787": "IDEAL_SIM_CONTRACT",
 }
 
 

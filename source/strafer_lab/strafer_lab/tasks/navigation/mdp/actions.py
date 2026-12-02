@@ -2,7 +2,7 @@
 
 Includes sim-to-real transfer features:
 - Motor dynamics (first-order response)
-- Command latency (delay buffer)
+- Command latency (delay buffer, and a sub-step part in apply_actions)
 - Velocity smoothing
 """
 
@@ -121,6 +121,10 @@ class MecanumWheelAction(ActionTerm):
         # Motor limits (5203 Yellow Jacket 19.2:1 + 1:1 miter gears)
         # 312 RPM = 312 * 2π / 60 = 32.67 rad/s max wheel angular velocity
         self._max_wheel_angular_vel = cfg.max_wheel_angular_vel  # rad/s
+        # The per-wheel limit on the targets; it moves apart from the action scale and the caps
+        self._wheel_speed_limit = (
+            cfg.max_wheel_angular_vel if cfg.wheel_speed_limit is None else cfg.wheel_speed_limit
+        )
         
         # Derived velocity limits
         # Max linear velocity = wheel_radius * max_angular_vel
@@ -180,34 +184,46 @@ class MecanumWheelAction(ActionTerm):
         # Motor dynamics (first-order low-pass filter)
         self._enable_motor_dynamics = cfg.enable_motor_dynamics
         if self._enable_motor_dynamics:
-            # Low-pass filter coefficient: alpha = dt / (tau + dt), with dt the
-            # control step: the filter advances once per process_actions call
-            control_dt = env.step_dt
-            self._motor_alpha = control_dt / (cfg.motor_time_constant + control_dt)
+            # alpha = 1 - exp(-dt / tau) per env, dt the control step: the filter advances once per
+            # process_actions call and a step reaches 63.2 % of its target after tau at any step
+            self._motor_dt = env.step_dt
+            band = cfg.motor_time_constant_range
+            self._tau_range = tuple(band) if band is not None and band[0] < band[1] else None
+            self._motor_alpha = torch.empty(env.num_envs, 1, device=env.device)
+            self._motor_keep = torch.empty(env.num_envs, 1, device=env.device)
+            self._set_motor_tau(torch.full((env.num_envs,), cfg.motor_time_constant, dtype=torch.float64))
             self._smoothed_wheel_vels = torch.zeros(env.num_envs, 4, device=env.device)
         
-        # Command delay buffer
-        self._enable_command_delay = cfg.max_delay_steps > 0
+        # Command delay, in seconds: whole env steps in the delay buffer, the part under one env step held at the
+        # start of each step's sub-steps. Converted here; the same at a decimation whose env step divides its ends.
+        self._decimation = max(1, int(round(env.step_dt / env.physics_dt)))
+        self._delay_steps_range = _whole_units(cfg.delay_range_s, env.step_dt, "delay_range_s", "env step",
+                                               "substep_delay_range_s")
+        self._substep_ticks_range = _whole_units(cfg.substep_delay_range_s, env.physics_dt, "substep_delay_range_s",
+                                                 "physics tick", None)
+        self._redraw_delay = cfg.delay_redraw_on_reset
+        delay_lo, delay_hi = self._delay_steps_range
+        tick_hi = self._substep_ticks_range[1]
+        history = delay_hi + tick_hi // self._decimation
+        self._enable_command_delay = history > 0
+        self._enable_substep_delay = tick_hi > 0
+        self._delay_env_steps = torch.full((env.num_envs,), delay_hi, dtype=torch.int, device=env.device)
+        self._substep_ticks = torch.zeros(env.num_envs, dtype=torch.int, device=env.device)
         if self._enable_command_delay:
             self._action_delay_buffer = DelayBuffer(
-                history_length=cfg.max_delay_steps,
+                history_length=history,
                 batch_size=env.num_envs,
                 device=env.device,
             )
             # Set random delay per environment
-            if cfg.min_delay_steps < cfg.max_delay_steps:
-                time_lags = torch.randint(
-                    low=cfg.min_delay_steps,
-                    high=cfg.max_delay_steps + 1,
+            if delay_lo < delay_hi:
+                self._delay_env_steps = torch.randint(
+                    low=delay_lo,
+                    high=delay_hi + 1,
                     size=(env.num_envs,),
                     dtype=torch.int,
                     device=env.device,
                 )
-            else:
-                time_lags = torch.full(
-                    (env.num_envs,), cfg.max_delay_steps, dtype=torch.int, device=env.device
-                )
-            self._action_delay_buffer.set_time_lag(time_lags)
 
         # Command holds: no new command this control step, so the chassis keeps
         # executing the last one it received. Distinct from the delay buffer
@@ -216,7 +232,7 @@ class MecanumWheelAction(ActionTerm):
             env.num_envs,
             env.device,
             hold_fraction_range=cfg.hold_fraction_range,
-            hold_run_range=cfg.hold_run_range,
+            hold_run_range=tuple(round(s / env.step_dt, 9) for s in cfg.hold_run_range_s),
         )
         if self._hold.enabled:
             self._held_command = torch.zeros(env.num_envs, 4, device=env.device)
@@ -237,6 +253,12 @@ class MecanumWheelAction(ActionTerm):
             # Shape (num_envs, 1) for broadcasting with (num_envs, 4) wheel vels
             self._max_delta_per_step = (accel_per_env * env.step_dt).unsqueeze(-1)
             self._prev_wheel_vels = torch.zeros(env.num_envs, 4, device=env.device)
+            # Speed fall-off of the limit: a(w) = a0 (1 - |w| / w_nl); inf leaves it flat
+            self._accel_falloff_speed = cfg.accel_falloff_speed
+
+        # Per-env time-constant draw, after the draws above so a band leaves their order alone
+        if self._enable_motor_dynamics and self._tau_range is not None:
+            self._set_motor_tau(self._draw_tau(env.num_envs, env.device))
         
         # ============================================================
         # Command envelope (per-env scale on both caps, clamp only)
@@ -253,6 +275,14 @@ class MecanumWheelAction(ActionTerm):
             self._speed_scale = torch.ones(env.num_envs, device=env.device)
             self._draw_speed_scale(None)
 
+        # The delay's sub-step part, drawn after every draw above so a band leaves their order alone
+        if self._enable_substep_delay:
+            self._draw_substep(None)
+            self._applied = torch.zeros(env.num_envs, 4, device=env.device)
+            self._prev_applied = torch.zeros(env.num_envs, 4, device=env.device)
+            self._substep = 0
+        self._set_delay_lag(None)
+
         # Log configuration
         print(f"[MecanumWheelAction] Initialized with:")
         print(f"  Wheel radius: {self._wheel_radius*1000:.1f} mm")
@@ -265,8 +295,9 @@ class MecanumWheelAction(ActionTerm):
         print(f"  Joint reorder (kinematic->USD): {self._joint_reorder.tolist()}")
         print(f"  Wheel axis signs (FL,FR,RL,RR): {self._wheel_axis_signs.tolist()}")
         print(f"  Motor dynamics: {self._enable_motor_dynamics} (tau={cfg.motor_time_constant}s)")
-        print(f"  Command delay: {self._enable_command_delay} (steps={cfg.min_delay_steps}-{cfg.max_delay_steps})")
-        print(f"  Command hold: {self._hold.enabled} (fraction={cfg.hold_fraction_range}, run={cfg.hold_run_range})")
+        print(f"  Command delay: {self._enable_command_delay} (band={cfg.delay_range_s} s, sub-step band="
+              f"{cfg.substep_delay_range_s} s, redrawn at reset: {self._redraw_delay})")
+        print(f"  Command hold: {self._hold.enabled} (fraction={cfg.hold_fraction_range}, run={cfg.hold_run_range_s} s)")
         print(f"  Slew rate limit: {self._enable_slew_rate} (max_accel={cfg.max_acceleration_rad_s2} rad/s², range={cfg.max_acceleration_range})")
         print(f"  Command envelope: {self._speed_scale_range is not None} (scale range={self._speed_scale_range})")
 
@@ -315,6 +346,57 @@ class MecanumWheelAction(ActionTerm):
                 new_accel = lo + (hi - lo) * torch.rand(n, device=self._prev_wheel_vels.device)
                 self._max_delta_per_step[env_ids] = (new_accel * self._control_dt).unsqueeze(-1)
 
+        # Redraw the per-env time constant
+        if self._enable_motor_dynamics and self._tau_range is not None:
+            n = self._motor_alpha.shape[0] if all_envs else env_ids.shape[0]
+            self._set_motor_tau(self._draw_tau(n, self._motor_alpha.device), None if all_envs else env_ids)
+
+        # The delay's redraw and its sub-step part, the reset's last draws
+        ids = None if all_envs else env_ids
+        redraw = self._redraw_delay and self._enable_command_delay and self._delay_steps_range[0] < self._delay_steps_range[1]
+        if redraw:
+            self._draw_delay(ids)
+        if self._enable_substep_delay:
+            self._draw_substep(ids)
+            self._applied[env_ids] = 0.0
+        if redraw or self._enable_substep_delay:
+            self._set_delay_lag(ids)
+
+    def _draw_delay(self, env_ids: torch.Tensor | None) -> None:
+        lo, hi = self._delay_steps_range
+        n = self._delay_env_steps.shape[0] if env_ids is None else env_ids.shape[0]
+        draw = torch.randint(lo, hi + 1, (n,), dtype=torch.int, device=self._delay_env_steps.device)
+        self._delay_env_steps[slice(None) if env_ids is None else env_ids] = draw
+
+    def _draw_substep(self, env_ids: torch.Tensor | None) -> None:
+        lo, hi = self._substep_ticks_range
+        n = self._substep_ticks.shape[0] if env_ids is None else env_ids.shape[0]
+        draw = torch.randint(lo, hi + 1, (n,), dtype=torch.int, device=self._substep_ticks.device)
+        self._substep_ticks[slice(None) if env_ids is None else env_ids] = draw
+
+    def _set_delay_lag(self, env_ids: torch.Tensor | None) -> None:
+        """The buffer's lag in whole env steps: the drawn delay plus the sub-step part's whole steps (at decimation 1
+        every tick is a step, so the sub-step part carries into the buffer and the delay keeps its seconds)."""
+        if not self._enable_command_delay:
+            return
+        lag = self._delay_env_steps + self._substep_ticks // self._decimation
+        if env_ids is None:
+            self._action_delay_buffer.set_time_lag(lag)
+        else:
+            self._action_delay_buffer.set_time_lag(lag[env_ids], env_ids)
+
+    def _draw_tau(self, n: int, device) -> torch.Tensor:
+        lo, hi = self._tau_range
+        return lo + (hi - lo) * torch.rand(n, device=device).double()
+
+    def _set_motor_tau(self, tau: torch.Tensor, env_ids: torch.Tensor | None = None) -> None:
+        """Set alpha = 1 - exp(-dt / tau) and its complement for the given envs, computed in double."""
+        tau = tau.double().cpu()
+        alpha = -torch.expm1(-self._motor_dt / tau)
+        rows = slice(None) if env_ids is None else env_ids
+        self._motor_alpha[rows] = alpha.to(self._motor_alpha.dtype).to(self._motor_alpha.device).unsqueeze(-1)
+        self._motor_keep[rows] = (1.0 - alpha).to(self._motor_keep.dtype).to(self._motor_keep.device).unsqueeze(-1)
+
     @property
     def action_dim(self) -> int:
         """Dimension of the action space: [vx, vy, omega]."""
@@ -345,7 +427,14 @@ class MecanumWheelAction(ActionTerm):
         """
         # Store raw actions
         self._raw_actions = actions.clone()
-        
+
+        # The node's stale-source stop: while a sensor is stale past its timeout the commanded twist is zero, and the
+        # wheels come to rest through the plant below as the robot's do
+        outage = getattr(self._env, "_sensor_outages", None)
+        if outage is not None:
+            outage.advance()
+            actions = torch.where(outage.stopped.unsqueeze(-1), torch.zeros_like(actions), actions)
+
         # Clamp to valid range
         clamped_actions = torch.clamp(actions, -1.0, 1.0)
 
@@ -378,10 +467,8 @@ class MecanumWheelAction(ActionTerm):
         # Apply per-wheel sign correction (joint axis direction)
         wheel_vels_kinematic = wheel_vels_kinematic * self._wheel_axis_signs
         
-        # Clamp wheel velocities to motor limits
-        wheel_vels = torch.clamp(wheel_vels_kinematic, 
-                                  -self._max_wheel_angular_vel, 
-                                  self._max_wheel_angular_vel)
+        # Clamp wheel velocities to the per-wheel limit
+        wheel_vels = torch.clamp(wheel_vels_kinematic, -self._wheel_speed_limit, self._wheel_speed_limit)
         
         # Reorder from kinematic order to USD joint order
         wheel_vels = wheel_vels[:, self._joint_reorder]
@@ -403,23 +490,52 @@ class MecanumWheelAction(ActionTerm):
         # 2. Slew rate limiting (max acceleration)
         if self._enable_slew_rate:
             delta = wheel_vels - self._prev_wheel_vels
-            delta = torch.clamp(delta, -self._max_delta_per_step, self._max_delta_per_step)
+            max_delta = self._max_delta_per_step
+            if self._accel_falloff_speed < float('inf'):
+                speed_share = self._prev_wheel_vels.abs() / self._accel_falloff_speed
+                max_delta = max_delta * torch.clamp(1.0 - speed_share, min=0.0)
+            delta = torch.clamp(delta, -max_delta, max_delta)
             wheel_vels = self._prev_wheel_vels + delta
             self._prev_wheel_vels = wheel_vels.clone()
         
         # 3. Motor dynamics (first-order low-pass filter)
         if self._enable_motor_dynamics:
             self._smoothed_wheel_vels = (
-                self._motor_alpha * wheel_vels + 
-                (1 - self._motor_alpha) * self._smoothed_wheel_vels
+                self._motor_alpha * wheel_vels +
+                self._motor_keep * self._smoothed_wheel_vels
             )
             wheel_vels = self._smoothed_wheel_vels
         
         self._processed_actions = wheel_vels
+        if self._enable_substep_delay:
+            self._prev_applied = self._applied.clone()
+            self._substep = 0
 
     def apply_actions(self):
-        """Apply wheel velocity targets to the robot."""
-        self._asset.set_joint_velocity_target(self._processed_actions, joint_ids=self._joint_ids)
+        """Apply wheel velocity targets to the robot. With a sub-step delay, an env keeps the previous step's target for
+        the first k of this step's physics sub-steps, k its drawn ticks less the whole steps the buffer carries."""
+        target = self._processed_actions
+        if self._enable_substep_delay:
+            held = (self._substep < self._substep_ticks % self._decimation).unsqueeze(-1)
+            target = torch.where(held, self._prev_applied, target)
+            self._applied = target
+            self._substep += 1
+        self._asset.set_joint_velocity_target(target, joint_ids=self._joint_ids)
+
+
+def _whole_units(band_s, unit_s: float, name: str, unit: str, remainder_field: str | None) -> tuple[int, int]:
+    """A band in seconds as whole units (env steps or physics ticks), ends within 1e-6 of a unit."""
+    lo, hi = sorted(float(x) for x in band_s)
+    if lo < 0.0:
+        raise ValueError(f"{name} {band_s} is negative")
+    units = []
+    for end in (lo, hi):
+        n = end / unit_s
+        if abs(n - round(n)) > 1e-6:
+            where = f"; the part under one {unit} goes in {remainder_field}" if remainder_field else ""
+            raise ValueError(f"{name} end {end} s is not a whole {unit} ({unit_s} s){where}")
+        units.append(int(round(n)))
+    return units[0], units[1]
 
 
 @configclass
@@ -462,6 +578,11 @@ class MecanumWheelActionCfg(ActionTermCfg):
     
     max_wheel_angular_vel: float = 32.67
     """Maximum wheel angular velocity in rad/s. Default: 312 RPM = 32.67 rad/s."""
+
+    wheel_speed_limit: float | None = None
+    """Per-wheel limit in rad/s on the wheel targets after the kinematics. None uses
+    ``max_wheel_angular_vel``, which also sets the action scale and the twist caps;
+    this field moves the limit alone."""
     
     # ============================================================
     # Sim-to-Real: Motor dynamics
@@ -471,20 +592,35 @@ class MecanumWheelActionCfg(ActionTermCfg):
     """Enable first-order motor response model. Default: False (ideal response)."""
     
     motor_time_constant: float = 0.2
-    """Time constant in seconds of the first-order wheel lag, which advances once
-    per control step (alpha = dt / (tau + dt), dt the control step). Default:
-    0.2 s."""
+    """Time constant in seconds of the first-order wheel lag: a step reaches 63.2 % of
+    its target after it, at any control step (alpha = 1 - exp(-dt / tau) per control
+    step, dt the control step). Default: 0.2 s."""
+
+    motor_time_constant_range: tuple[float, float] | None = None
+    """Per-env band [min, max] for the time constant, drawn at each reset. None, or
+    min == max, fixes it at ``motor_time_constant``."""
     
     # ============================================================
     # Sim-to-Real: Command latency
     # ============================================================
     
-    min_delay_steps: int = 0
-    """Minimum command delay in control steps. Default: 0."""
-    
-    max_delay_steps: int = 0
-    """Maximum command delay in control steps. One delay per env, drawn when the
-    term is built. Default: 0 (no delay)."""
+    delay_range_s: tuple[float, float] = (0.0, 0.0)
+    """Command delay band [min, max] in seconds. Converted to whole env steps when the
+    term is built (each end must be one, within 1e-6 of a step) and drawn per env
+    uniformly over them; the part under one env step is ``substep_delay_range_s``.
+    In seconds, so the delay means the same at a decimation whose env step divides the
+    band's ends (1, 2 or 4 for the tiers). Default: (0, 0), none."""
+
+    delay_redraw_on_reset: bool = False
+    """Redraw each env's delay at its resets, after the reset's other draws. Default:
+    False (one delay per env, drawn when the term is built)."""
+
+    substep_delay_range_s: tuple[float, float] = (0.0, 0.0)
+    """The delay's part under one env step, a band [min, max] in seconds converted to
+    physics ticks (each end within 1e-6 of a tick), drawn per env when the term is built
+    and at each reset, after the reset's other draws. An env keeps the previous step's
+    wheel target for that many of the step's physics sub-steps; ticks of a whole env step
+    or more go into the delay buffer. Default: (0, 0), none."""
 
     # ============================================================
     # Sim-to-Real: Command holds
@@ -495,9 +631,9 @@ class MecanumWheelActionCfg(ActionTermCfg):
     arrives and the previous one is re-executed, sampled at reset. A max of 0
     leaves the hold process inert."""
 
-    hold_run_range: tuple[float, float] = (1.0, 1.0)
-    """Per-env mean hold-run length [min, max] in control steps, sampled at
-    reset."""
+    hold_run_range_s: tuple[float, float] = (0.0, 0.0)
+    """Per-env mean hold-run length [min, max] in seconds, sampled at reset, converted
+    to env steps when the term is built; a run shorter than one env step is one."""
 
     # ============================================================
     # Command envelope
@@ -522,3 +658,8 @@ class MecanumWheelActionCfg(ActionTermCfg):
     max_acceleration_range: tuple[float, float] = (float('inf'), float('inf'))
     """Range for per-env randomization of max acceleration [min, max] rad/s².
     A design spread: the motor controllers run from a regulated 12 V supply."""
+
+    accel_falloff_speed: float = float('inf')
+    """Wheel speed in rad/s at which the acceleration limit falls to zero, linearly in
+    the wheel's speed (a(w) = a0 (1 - |w| / accel_falloff_speed)); it acts only where
+    the limit is set. Default: inf (no fall-off)."""

@@ -316,6 +316,19 @@ def imu_angular_velocity(
     return ang_vel
 
 
+def _mount_lever_arm(env: ManagerBasedEnv, omega: torch.Tensor, translation: torch.Tensor) -> torch.Tensor:
+    """alpha x dr + omega x (omega x dr): the acceleration a housing moved by dr adds, in the body frame (the IMU's
+    frame is the body's), alpha the chassis body's angular acceleration and omega the IMU's rate."""
+    robot = env.scene["robot"]
+    index = getattr(env, "_d555_body_index", None)
+    if index is None:
+        index = robot.find_bodies("body_link")[0][0]
+        env._d555_body_index = index
+    quat = wp.to_torch(robot.data.body_quat_w)[:, index]
+    alpha = quat_apply_inverse(quat, wp.to_torch(robot.data.body_ang_acc_w)[:, index])
+    return torch.linalg.cross(alpha, translation) + torch.linalg.cross(omega, torch.linalg.cross(omega, translation))
+
+
 def imu_linear_acceleration(
     env: ManagerBasedEnv,
     sensor_cfg: SceneEntityCfg,
@@ -329,7 +342,10 @@ def imu_linear_acceleration(
 
     If ``env._d555_mount_quat`` exists (set by :func:`randomize_d555_mount_offset`),
     the reading is rotated into the slightly-misaligned mount frame, simulating
-    imperfect physical mounting of the D555 housing.
+    imperfect physical mounting of the D555 housing. If the offset also drew a
+    translation dr of the housing (``env._d555_mount_translation``), the reading
+    gains its lever arm, alpha x dr + omega x (omega x dr), with the chassis
+    body's angular acceleration and the sensor's rate, before that rotation.
 
     Note: Returns RAW values in m/s². Normalization should be handled via
     the ObservationTermCfg.scale parameter so that noise is applied to
@@ -344,6 +360,11 @@ def imu_linear_acceleration(
     """
     sensor: Imu = env.scene.sensors[sensor_cfg.name]
     lin_acc = wp.to_torch(sensor.data.lin_acc_b).clone()
+
+    # The housing's drawn translation from its nominal position adds its lever arm
+    translation = getattr(env, "_d555_mount_translation", None)
+    if translation is not None:
+        lin_acc = lin_acc + _mount_lever_arm(env, wp.to_torch(sensor.data.ang_vel_b), translation)
 
     # Apply D555 mount offset (if randomized)
     if hasattr(env, "_d555_mount_quat"):
@@ -409,8 +430,20 @@ def _drift_offsets(env: ManagerBasedEnv) -> torch.Tensor | None:
     return process.advance_to(env.common_step_counter)
 
 
-def _referent_body_xy(env: ManagerBasedEnv, command_name: str) -> torch.Tensor:
-    """True referent offset (x, y) in the robot's local frame, in metres.
+def _robot_pose(env: ManagerBasedEnv, perceived: bool) -> tuple[torch.Tensor, torch.Tensor]:
+    """The base pose (position, XYZW quaternion) a goal-shaped term projects the goal with: the live pose, or, for a
+    perceived term with the TF-age process on (``env._tf_age``), the pose its age in control steps old."""
+    robot = env.scene["robot"]
+    pos_w = wp.to_torch(robot.data.root_pos_w)
+    quat_w = wp.to_torch(robot.data.root_quat_w)  # (x, y, z, w) — XYZW (Isaac Lab 3.0)
+    process = getattr(env, "_tf_age", None)
+    if perceived and process is not None and process.enabled:
+        return process.observe(env.common_step_counter, pos_w, quat_w)
+    return pos_w, quat_w
+
+
+def _referent_body_xy(env: ManagerBasedEnv, command_name: str, perceived: bool = False) -> torch.Tensor:
+    """Referent offset (x, y) in the robot's local frame, in metres; perceived, through the aged base pose.
 
     Uses a full quaternion inverse rotation (matching TF2 on the real robot)
     rather than a yaw-only 2D rotation.  The world-frame displacement vector
@@ -420,9 +453,8 @@ def _referent_body_xy(env: ManagerBasedEnv, command_name: str) -> torch.Tensor:
     command = env.command_manager.get_command(command_name)
     goal_pos_w = command[:, :2]
 
-    robot = env.scene["robot"]
-    robot_pos_w = wp.to_torch(robot.data.root_pos_w)[:, :2]
-    robot_quat_w = wp.to_torch(robot.data.root_quat_w)  # (x, y, z, w) — XYZW (Isaac Lab 3.0)
+    robot_pos_w, robot_quat_w = _robot_pose(env, perceived)
+    robot_pos_w = robot_pos_w[:, :2]
 
     # World-frame displacement lifted to 3-D (z=0)
     rel_w = torch.zeros(robot_pos_w.shape[0], 3, device=robot_pos_w.device)
@@ -452,7 +484,7 @@ def goal_position_relative(
     Returns:
         Relative goal position (x, y) in robot's local frame. Shape: (num_envs, 2)
     """
-    rel_local = _referent_body_xy(env, command_name)
+    rel_local = _referent_body_xy(env, command_name, perceived)
     offsets = _drift_offsets(env) if perceived else None
     if offsets is None:
         return rel_local
@@ -479,14 +511,13 @@ def goal_distance(
         # projection otherwise. Taking the drifted range off the same vector
         # the offset and bearing come from matters more than that residual,
         # which is why the branch is skipped entirely at zero drift.
-        drifted = drift_referent(_referent_body_xy(env, command_name), offsets)
+        drifted = drift_referent(_referent_body_xy(env, command_name, perceived), offsets)
         return torch.norm(drifted, dim=-1, keepdim=True)
 
     command = env.command_manager.get_command(command_name)
     goal_pos_w = command[:, :2]
 
-    robot = env.scene["robot"]
-    robot_pos_w = wp.to_torch(robot.data.root_pos_w)[:, :2]
+    robot_pos_w = _robot_pose(env, perceived)[0][:, :2]
 
     distance = torch.norm(goal_pos_w - robot_pos_w, dim=-1, keepdim=True)
     return distance
@@ -516,8 +547,7 @@ def goal_heading_relative(
     command = env.command_manager.get_command(command_name)
     desired_heading = command[:, 2]
 
-    robot = env.scene["robot"]
-    robot_quat = wp.to_torch(robot.data.root_quat_w)
+    robot_quat = _robot_pose(env, perceived)[1]
     x, y, z, w = robot_quat[:, QX], robot_quat[:, QY], robot_quat[:, QZ], robot_quat[:, QW]
     robot_yaw = torch.atan2(2.0 * (w * z + x * y), 1.0 - 2.0 * (y * y + z * z))
 
@@ -553,15 +583,14 @@ def goal_heading_to_goal(
     """
     offsets = _drift_offsets(env) if perceived else None
     if offsets is not None:
-        drifted = drift_referent(_referent_body_xy(env, command_name), offsets)
+        drifted = drift_referent(_referent_body_xy(env, command_name, perceived), offsets)
         return torch.atan2(drifted[:, 1], drifted[:, 0]).unsqueeze(-1)
 
     command = env.command_manager.get_command(command_name)
     goal_pos_w = command[:, :2]
 
-    robot = env.scene["robot"]
-    robot_pos_w = wp.to_torch(robot.data.root_pos_w)[:, :2]
-    robot_quat = wp.to_torch(robot.data.root_quat_w)
+    robot_pos_w, robot_quat = _robot_pose(env, perceived)
+    robot_pos_w = robot_pos_w[:, :2]
     x, y, z, w = robot_quat[:, QX], robot_quat[:, QY], robot_quat[:, QZ], robot_quat[:, QW]
     robot_yaw = torch.atan2(2.0 * (w * z + x * y), 1.0 - 2.0 * (y * y + z * z))
 
@@ -587,16 +616,10 @@ def body_velocity_xy(env: ManagerBasedEnv) -> torch.Tensor:
     biased toward sim ground truth.
 
     Encoder noise: this function returns the clean FK of the raw joint
-    velocity tensor. The ``wheel_encoder_velocities`` policy obs term
-    applies its ``noise=`` (an ``EncoderNoiseModel``) via Isaac Lab's
-    obs-manager AFTER the function returns, so that noise sample does
-    NOT propagate into ``body_velocity_xy``. The two policy-side terms
-    therefore see independent encoder noise channels even though both
-    are derived from the same upstream joint velocities. On the real
-    robot encoder noise and odom noise are the SAME physical noise
-    (one signal chain); closing that gap requires a per-tick noised-
-    ticks cache plus a policy/critic obs-function split, tracked as a
-    separate follow-up.
+    velocity tensor, which the critic reads. On the policy side its
+    ``noise=`` is a ``BodyVelocityNoiseModel``, which replaces it with the
+    FK of the encoder term's noised reading of the same control step, so
+    the two terms carry one noise chain, as on the robot.
 
     Args:
         env: The environment instance.

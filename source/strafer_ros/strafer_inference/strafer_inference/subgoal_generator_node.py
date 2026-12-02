@@ -64,7 +64,7 @@ from rclpy.qos import (
     ReliabilityPolicy,
 )
 
-from strafer_shared.constants import SUBGOAL_LOOKAHEAD_M
+from strafer_shared.constants import SUBGOAL_LOOKAHEAD_M, SUBGOAL_REPLAN_PERIOD_S
 
 from .generator import (
     ADMIT_ROLLING,
@@ -139,7 +139,7 @@ class SubgoalGeneratorNode(Node):
         # Replan ownership: while the inference node's active-goal telemetry
         # is fresh, request ComputePathToPose on this cadence. Must stay
         # below path_timeout_s or the plan goes stale between replans.
-        self.declare_parameter("replan_period_s", 0.5)
+        self.declare_parameter("replan_period_s", SUBGOAL_REPLAN_PERIOD_S)
         self.declare_parameter(
             "active_goal_topic", "/strafer_inference/active_goal"
         )

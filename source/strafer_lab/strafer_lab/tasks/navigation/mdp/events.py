@@ -23,7 +23,16 @@ from isaaclab.utils.math import (
     quat_mul,
 )
 
+from isaaclab.managers import ManagerTermBase
+
+from strafer_shared.constants import MECANUM_ROLLERS_PER_WHEEL, WHEEL_JOINT_NAMES
+
 from .subgoal_drift import SubgoalDriftProcess
+from .tf_age import TfAgeProcess
+from .sensor_outage import OutageProcess
+
+# The robot's roller covers: one per roller on each wheel
+_ROBOT_COVERS = MECANUM_ROLLERS_PER_WHEEL * len(WHEEL_JOINT_NAMES)
 
 logger = logging.getLogger(__name__)
 
@@ -167,90 +176,114 @@ def reset_robot_state_on_floor(
     robot.write_joint_velocity_to_sim_index(velocity=joint_vel, env_ids=env_ids)
 
 
-def randomize_friction(
-    env: ManagerBasedEnv,
-    env_ids: torch.Tensor,
-    friction_range: tuple[float, float],
-    roller_friction_threshold: float = 0.9,
-) -> None:
-    """Randomize floor-contact friction for domain randomization.
+GRIP_CHASSIS_MODES = ("same", "fixed", "band")
 
-    Modifies the physics material properties of the robot's non-roller
-    contact surfaces to simulate varying floor conditions (carpet, tile,
-    polished concrete, etc.).
 
-    Roller cover shapes are **preserved** at their USD-baked rubber
-    friction values (static ~1.0).  This is detected automatically on
-    first call: any shape whose initial static friction >= ``roller_friction_threshold``
-    is treated as a rubber roller and excluded from randomization.
+class randomize_wheel_grip(ManagerTermBase):
+    """Randomize the wheel-floor grip on the roller covers, from an effective-grip band.
 
-    Args:
-        env: The environment instance.
-        env_ids: Indices of environments to randomize.
-        friction_range: (min, max) friction coefficient range.
-            Typical values: (0.3, 1.2) for indoor surfaces.
-        roller_friction_threshold: Shapes with initial static friction
-            at or above this value are treated as rubber rollers and
-            excluded from randomization.  Default 0.9.
+    One draw per reset env sets the effective static grip between the roller covers and the floor, mu_eff, uniform in
+    ``grip_range``. Under PhysX's default ``average`` combine the contact's static friction is the mean of the two
+    materials', so the covers take 2 mu_eff - ``floor_friction`` (the floor's own static friction) and their dynamic
+    friction ``dynamic_ratio`` times that; restitution is left as it is. The roller covers are the only floor contact
+    on a level floor.
+
+    The chassis's shapes set its friction against walls and furniture:
+    - ``chassis_mode="same"``: every robot shape takes the covers' value, one write per env;
+    - ``"fixed"``: the chassis shapes take ``chassis_friction``;
+    - ``"band"``: they take their own draw in ``chassis_friction_range``, after the covers' draw.
+    Outside "same" the covers are the shapes of the links whose name holds ``cover_pattern``, resolved at the first
+    call from the view's per-link shape counts and required to number ``expected_covers``.
+
+    The average combine can represent mu_eff only from ``floor_friction / 2`` up (a cover coefficient below 0 is not
+    valid), so a band reaching lower fails when the term is built; another combine mode on the covers' material, or a
+    floor value set per scene, is then the fallback. A band at a point draws nothing.
     """
-    if len(env_ids) == 0:
-        return
 
-    robot = env.scene["robot"]
+    def __init__(self, cfg, env: ManagerBasedEnv):
+        super().__init__(cfg, env)
+        p = cfg.params
+        self._floor = float(p.get("floor_friction", 0.5))
+        lo, hi = sorted(float(x) for x in p["grip_range"])
+        if lo < self._floor / 2.0:
+            raise ValueError(
+                f"grip_range {p['grip_range']} reaches below floor_friction / 2 = {self._floor / 2.0}, which PhysX's "
+                "average combine cannot represent against this floor; use another combine mode on the roller covers' "
+                "material ('min' or 'multiply'), or a floor value set per scene")
+        # The covers' static band, rounded to 12 places so 2 mu - floor gives the band's decimal ends exactly
+        # (2 × 0.55 − 0.5 is 0.6000000000000001 unrounded)
+        self._cover_range = (round(2.0 * lo - self._floor, 12), round(2.0 * hi - self._floor, 12))
+        self._ratio = float(p.get("dynamic_ratio", 0.9))
+        self._mode = p.get("chassis_mode", "same")
+        if self._mode not in GRIP_CHASSIS_MODES:
+            raise ValueError(f"chassis_mode {self._mode!r} is not one of {GRIP_CHASSIS_MODES}")
+        self._chassis_friction = float(p.get("chassis_friction", 0.5))
+        self._chassis_range = p.get("chassis_friction_range")
+        if self._mode == "band" and self._chassis_range is None:
+            raise ValueError("chassis_mode 'band' needs chassis_friction_range")
+        self._cover_pattern = p.get("cover_pattern", "roller_cover")
+        self._expected_covers = int(p.get("expected_covers", _ROBOT_COVERS))
+        self._cover_rows = None
 
-    # Get current material properties from PhysX view
-    # Shape: (num_envs, max_num_shapes, 3) where 3 = [static, dynamic, restitution]
-    materials = robot.root_view.get_material_properties()
-    # materials may be a warp array — convert to torch for slicing
-    if not isinstance(materials, torch.Tensor):
-        materials = wp.to_torch(materials)
-    materials_device = materials.device
-    env_ids_device = env_ids.to(materials_device)
+    def _resolve_covers(self, robot, num_shapes: int, device) -> torch.Tensor:
+        """The covers' rows in the material table: the shapes of the links whose name holds the pattern, the per-link
+        shape counts read as Isaac Lab's material term reads them."""
+        view = robot.root_view
+        counts = [robot._physics_sim_view.create_rigid_body_view(path).max_shapes for path in view.link_paths[0]]
+        if sum(counts) != num_shapes:
+            raise RuntimeError(f"the links hold {sum(counts)} shapes, the material table {num_shapes}")
+        rows, start = [], 0
+        for path, count in zip(view.link_paths[0], counts):
+            if self._cover_pattern in path.rsplit("/", 1)[-1]:
+                rows.extend(range(start, start + count))
+            start += count
+        if len(rows) != self._expected_covers:
+            raise RuntimeError(f"{len(rows)} roller-cover shapes resolved, {self._expected_covers} expected")
+        return torch.tensor(rows, dtype=torch.long, device=device)
 
-    # On first call, cache initial materials and build a boolean mask of
-    # roller shapes (high friction from USD rubber material) to preserve.
-    if not hasattr(env, "_roller_shape_mask"):
-        env._initial_robot_materials = materials.clone()
-        # Use env 0 as reference — all envs start with identical USD materials
-        env._roller_shape_mask = materials[0, :, 0] >= roller_friction_threshold
-        n_roller = int(env._roller_shape_mask.sum().item())
-        n_total = materials.shape[1]
-        if n_roller > 0:
-            print(f"[randomize_friction] Preserving {n_roller}/{n_total} "
-                  f"roller shapes (rubber, μs≥{roller_friction_threshold})")
+    @staticmethod
+    def _draw(n: int, band, device) -> torch.Tensor | float:
+        lo, hi = band
+        if lo == hi:
+            return lo
+        return torch.rand(n, device=device) * (hi - lo) + lo
 
-    # Sample random friction values for each environment being reset
-    num_resets = len(env_ids)
-    friction_values = (
-        torch.rand(num_resets, device=materials_device)
-        * (friction_range[1] - friction_range[0])
-        + friction_range[0]
-    )
-
-    # Apply friction to all shapes, then restore rollers
-    num_shapes = materials.shape[1]
-    friction_expanded = friction_values.unsqueeze(1).expand(-1, num_shapes)
-
-    materials[env_ids_device, :, 0] = friction_expanded          # Static friction
-    materials[env_ids_device, :, 1] = friction_expanded * 0.9    # Dynamic friction
-
-    # Restore roller shapes to their original rubber friction
-    roller_mask = env._roller_shape_mask
-    if roller_mask.any():
-        ref = env._initial_robot_materials[0]  # (num_shapes, 3)
-        roller_idx = roller_mask.nonzero(as_tuple=False).squeeze(-1)  # (n_rollers,)
-        # ref_vals: (n_rollers, 3) -> broadcast to (num_resets, n_rollers, 3)
-        ref_vals = ref[roller_idx].unsqueeze(0).expand(num_resets, -1, -1)
-        env_sel = env_ids_device.unsqueeze(1).expand(-1, roller_idx.shape[0])
-        shape_sel = roller_idx.unsqueeze(0).expand(num_resets, -1)
-        materials[env_sel, shape_sel] = ref_vals
-
-    # Apply the modified materials back to simulation
-    # root_view methods expect warp arrays on develop branch — convert back
-    # Index tensor must be on CPU (device -1)
-    materials_wp = wp.from_torch(materials)
-    env_ids_cpu = env_ids.cpu().int()
-    robot.root_view.set_material_properties(materials_wp, wp.from_torch(env_ids_cpu))
+    def __call__(self, env: ManagerBasedEnv, env_ids: torch.Tensor, grip_range, floor_friction: float = 0.5,
+                 dynamic_ratio: float = 0.9, chassis_mode: str = "same", chassis_friction: float = 0.5,
+                 chassis_friction_range=None, cover_pattern: str = "roller_cover",
+                 expected_covers: int = _ROBOT_COVERS) -> None:
+        if len(env_ids) == 0:
+            return
+        robot = env.scene["robot"]
+        materials = robot.root_view.get_material_properties()
+        # materials may be a warp array — convert to torch for slicing
+        if not isinstance(materials, torch.Tensor):
+            materials = wp.to_torch(materials)
+        device = materials.device
+        ids = env_ids.to(device)
+        num_shapes = materials.shape[1]
+        n = len(env_ids)
+        cover = self._draw(n, self._cover_range, device)
+        cover = cover if isinstance(cover, torch.Tensor) else torch.full((n,), cover, device=device)
+        if self._mode == "same":
+            static = cover.unsqueeze(1).expand(-1, num_shapes)
+            materials[ids, :, 0] = static
+            materials[ids, :, 1] = static * self._ratio
+        else:
+            if self._cover_rows is None:
+                self._cover_rows = self._resolve_covers(robot, num_shapes, device)
+            if self._mode == "fixed":
+                chassis = torch.full((n,), self._chassis_friction, device=device)
+            else:
+                chassis = self._draw(n, self._chassis_range, device)
+                chassis = chassis if isinstance(chassis, torch.Tensor) else torch.full((n,), chassis, device=device)
+            is_cover = torch.zeros(num_shapes, dtype=torch.bool, device=device)
+            is_cover[self._cover_rows] = True
+            static = torch.where(is_cover.unsqueeze(0), cover.unsqueeze(1), chassis.unsqueeze(1))
+            materials[ids, :, 0] = static
+            materials[ids, :, 1] = static * self._ratio
+        # Index tensor must be on CPU (device -1)
+        robot.root_view.set_material_properties(wp.from_torch(materials), wp.from_torch(env_ids.cpu().int()))
 
 
 def randomize_obstacles(
@@ -338,7 +371,10 @@ def randomize_mass(
 ) -> None:
     """Randomize robot base mass for domain randomization.
 
-    Simulates mass variation from battery charge, added payloads, etc.
+    A design spread on the robot's mass; not measured. One factor per reset env
+    scales every body's mass and its inertia tensor together (a uniform-density
+    body's inertia scales with its mass), from the masses and inertias the first
+    call reads, so a payload added at startup is in both.
 
     Args:
         env: The environment instance.
@@ -379,29 +415,15 @@ def randomize_mass(
     env_ids_cpu = env_ids_dev.cpu().int()
     robot.root_view.set_masses(masses_wp, wp.from_torch(env_ids_cpu))
 
-
-def randomize_goal_noise(
-    env: ManagerBasedEnv,
-    env_ids: torch.Tensor,
-    command_name: str,
-    noise_std: float = 0.25,
-) -> None:
-    """Add Gaussian noise to goal positions (simulates VLM localization error).
-
-    Args:
-        env: The environment instance.
-        env_ids: Indices of environments to apply noise to.
-        command_name: Name of the command term to perturb.
-        noise_std: Standard deviation of position noise in meters.
-    """
-    if len(env_ids) == 0:
-        return
-
-    command_term = env.command_manager.get_term(command_name)
-    device = env.device
-
-    noise = torch.randn(len(env_ids), 2, device=device) * noise_std
-    command_term._goal[env_ids, :2] += noise
+    # The inertia tensors scale with the same factor
+    inertias = robot.root_view.get_inertias()
+    if not isinstance(inertias, torch.Tensor):
+        inertias = wp.to_torch(inertias)
+    inertias_dev = env_ids.to(inertias.device)
+    if not hasattr(env, "_default_body_inertias"):
+        env._default_body_inertias = inertias.clone()
+    inertias[inertias_dev] = env._default_body_inertias[inertias_dev] * scales.to(inertias.device)[:, None, None]
+    robot.root_view.set_inertias(wp.from_torch(inertias), wp.from_torch(env_ids_cpu))
 
 
 def randomize_subgoal_drift(
@@ -427,7 +449,7 @@ def randomize_subgoal_drift(
         env_ids: Indices of environments to re-anchor.
         position_rms_m: RMS displacement of the 2-D offset at gain 1, in metres.
         heading_sigma_deg: Stationary heading sigma at gain 1, in degrees.
-        gain_range: Per-env multiplier band on both magnitudes.
+        gain_range: Per-env multiplier band on the wander's two magnitudes.
         tau_s: Correlation time of the wander, in seconds.
         jump_rate_hz: Poisson rate of loop-closure snaps.
         jump_position_range_m: Snap displacement band, in metres.
@@ -451,6 +473,63 @@ def randomize_subgoal_drift(
     process.reset(env_ids)
 
 
+
+def randomize_tf_age(
+    env: ManagerBasedEnv,
+    env_ids: torch.Tensor,
+    age_steps_range: tuple[int, int],
+    interval_steps: int,
+) -> None:
+    """Forget the reset envs' base-pose history and redraw the age of the pose the goal is projected with.
+
+    The process is created on the first call and lives on the env, as the referent's drift does, so the goal-shaped
+    observation terms read one aged pose. Its draws come after the other reset events' draws (the term sits after the
+    drift's).
+
+    Args:
+        env: The environment instance.
+        env_ids: Indices of environments to reset.
+        age_steps_range: Per-env age band [min, max] in control steps.
+        interval_steps: Control steps between redraws of every env's age.
+    """
+    process = getattr(env, "_tf_age", None)
+    if process is None:
+        process = TfAgeProcess(env.num_envs, env.device, age_steps_range, interval_steps)
+        env._tf_age = process
+    process.reset(env_ids)
+
+
+
+def randomize_sensor_outages(
+    env: ManagerBasedEnv,
+    env_ids: torch.Tensor,
+    start_rate_hz: dict,
+    usb_stall_rate_hz: float,
+    length_s_range: tuple[float, float],
+    timeout_s: dict,
+) -> None:
+    """End the reset envs' sensor outages and their stale-source stop.
+
+    The process is created on the first call and lives on the env, where the action term advances it once per control
+    step; the noise models read it through ``sensor_outage.current_outage``. The reset draws nothing: the process draws
+    in ``advance``, first in each step's action, before the command hold's and the noise models' draws of that step.
+
+    Args:
+        env: The environment instance.
+        env_ids: Indices of environments to reset.
+        start_rate_hz: Outage start rate per source ("imu", "driver", "depth"), in Hz.
+        usb_stall_rate_hz: Rate of a shared stall of the IMU and the depth, in Hz.
+        length_s_range: Outage length band [min, max], in seconds.
+        timeout_s: The node's staleness timeout per source, in seconds.
+    """
+    process = getattr(env, "_sensor_outages", None)
+    if process is None:
+        process = OutageProcess(env.num_envs, env.device, env.step_dt, start_rate_hz, usb_stall_rate_hz,
+                                length_s_range, timeout_s)
+        env._sensor_outages = process
+    process.reset(env_ids)
+
+
 def randomize_motor_strength(
     env: ManagerBasedEnv,
     env_ids: torch.Tensor,
@@ -459,7 +538,7 @@ def randomize_motor_strength(
     """Randomize per-wheel motor strength for domain randomization.
 
     Scales the joint effort limit for each wheel independently, simulating
-    motor-to-motor variation, degradation, or voltage sag. The scale is
+    motor-to-motor variation, a design spread (the controllers run from a regulated 12 V supply). The scale is
     sampled independently per wheel so one motor can be weaker than others.
 
     Args:
@@ -506,13 +585,14 @@ def randomize_d555_mount_offset(
     env: ManagerBasedEnv,
     env_ids: torch.Tensor,
     max_angle_deg: float = 2.0,
+    max_translation_m: tuple[float, float, float] = (0.0, 0.0, 0.0),
 ) -> None:
-    """Randomize D555 camera/IMU mounting orientation offset.
+    """Randomize D555 camera/IMU mounting orientation offset, and optionally its position.
 
     The Intel RealSense D555 is bolted to a bracket on the chassis. Small
     mounting imprecision means the sensor frame differs slightly from the
-    nominal body frame. Since the IMU, depth camera, and RGB camera all
-    share the same physical housing, they share a single random rotation.
+    nominal body frame. The IMU and the cameras share one housing, so one
+    random rotation is drawn for it; the perception camera does not take it.
 
     This event samples a small random rotation (roll, pitch, yaw each
     within ±max_angle_deg) per environment and stores it as a quaternion
@@ -521,10 +601,17 @@ def randomize_d555_mount_offset(
     applies the same realization to the rendered camera prim on the
     variants that carry it, so both sensors share one misalignment.
 
+    With a nonzero ``max_translation_m`` it also draws, after the angles, a
+    per-env translation of the housing in the body frame, uniform within
+    ±max_translation_m per axis, stored on ``env._d555_mount_translation``;
+    the IMU observation adds its lever arm; the camera prim moves by it on
+    the variants that carry it. At (0, 0, 0) nothing is drawn or stored.
+
     Args:
         env: The environment instance.
         env_ids: Indices of environments to randomize.
         max_angle_deg: Maximum offset per axis in degrees.
+        max_translation_m: Maximum translation per body axis (x, y, z) in metres.
     """
     if len(env_ids) == 0:
         return
@@ -545,6 +632,13 @@ def randomize_d555_mount_offset(
 
     mount_quat = quat_from_euler_xyz(roll, pitch, yaw)
     env._d555_mount_quat[env_ids] = mount_quat
+
+    # The housing's translation, drawn after the angles, only where a band is set
+    if any(m > 0.0 for m in max_translation_m):
+        if not hasattr(env, "_d555_mount_translation"):
+            env._d555_mount_translation = torch.zeros(env.num_envs, 3, device=device)
+        span = torch.tensor(max_translation_m, dtype=torch.float32, device=device)
+        env._d555_mount_translation[env_ids] = (torch.rand(num_resets, 3, device=device) * 2.0 - 1.0) * span
 
 
 def d555_camera_mount_local_quat(
@@ -577,8 +671,9 @@ def jitter_d555_camera_prim_pose(
     Consumes the realization ``randomize_d555_mount_offset`` left on
     ``env._d555_mount_quat`` instead of drawing its own, so the IMU observation
     and the rendered image carry the same per-episode misalignment and the
-    band cannot drift between them. Orientation only — the sampled offset has
-    no translation.
+    band cannot drift between them. Where the offset also drew a translation
+    (``env._d555_mount_translation``), the prim's local position moves by it
+    from the camera's nominal offset; otherwise only the orientation is written.
 
     The prim's local transform is relative to the chassis body, so one write
     per reset holds for the episode as the robot moves. No-op where the mount
@@ -612,8 +707,13 @@ def jitter_d555_camera_prim_pose(
     # the parent body's pose and be recomposed from the local transform on the
     # next hierarchy update anyway. The view's local-pose write is the mount
     # offset itself, and its index order is environment order.
+    translation = getattr(env, "_d555_mount_translation", None)
+    translations = None
+    if translation is not None:
+        nominal_pos = torch.tensor(offset.pos, dtype=translation.dtype, device=translation.device).unsqueeze(0)
+        translations = wp.from_torch((nominal_pos + translation[env_ids]).contiguous())
     camera._view.set_local_poses(
-        translations=None,
+        translations=translations,
         orientations=wp.from_torch(local_quat.contiguous()),
         indices=wp.from_torch(env_ids.to(dtype=torch.int32).contiguous()),
     )

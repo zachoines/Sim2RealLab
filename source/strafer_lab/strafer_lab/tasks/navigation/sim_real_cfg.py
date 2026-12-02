@@ -14,8 +14,8 @@ imperfections for robust sim-to-real transfer:
    - Velocity/torque limits and slew rates
 
 3. SENSOR NOISE & FAILURES
-   - IMU: bias drift, gaussian noise, temperature effects
-   - Encoders: quantization, missed ticks, electrical noise
+   - IMU: bias drift, gaussian noise
+   - Encoders: the reported speed's lag, quantization, noise
    - Depth camera: holes, noise, range limits, dropped frames, bursty holds
    - RGB camera: motion blur, exposure variation
 
@@ -32,11 +32,20 @@ from __future__ import annotations
 from isaaclab.utils.configclass import configclass
 from isaaclab.utils.noise import GaussianNoiseCfg
 
-from strafer_shared.constants import DEPTH_NEARFIELD_FILL
+from strafer_shared.constants import (
+    DEPTH_NEARFIELD_FILL,
+    DEPTH_TIMEOUT_S,
+    MAX_WHEEL_ANGULAR_VEL,
+    OBS_TIMEOUT_S,
+    POLICY_PERIOD_S,
+    SUBGOAL_REPLAN_PERIOD_S,
+)
 
 # Import custom noise models that generate independent per-environment noise
 from strafer_lab.tasks.navigation.mdp.noise_models import (
     IMUNoiseModelCfg,
+    BodyVelocityNoiseModelCfg,
+    HeldLastActionNoiseModelCfg,
     EncoderNoiseModelCfg,
     DepthNoiseModelCfg,
     RGBNoiseModelCfg,
@@ -72,33 +81,51 @@ class TimingCfg:
     imu_latency_steps: int = 0
     """IMU observation latency in control steps. IMU is typically fastest (~1-2ms)."""
 
+    imu_latency_steps_range: tuple[int, int] | None = None
+    """Absolute per-env IMU latency band [min, max] in control steps, drawn at every
+    reset after the IMU's bias. None keeps ``imu_latency_steps`` for every env. The
+    observation latencies count control steps: the policy reads its observation once
+    per env step, and the sim-in-the-loop bridge publishes its sensors directly, so no
+    other decimation reads them."""
+
     encoder_latency_steps: int = 0
     """Encoder observation latency in control steps. Encoders are fast (~5ms)."""
 
     depth_latency_steps: int = 1
-    """Depth camera latency in control steps. Stereo matching adds delay (~33-66ms)."""
+    """Depth camera latency in control steps; design, not measured on the robot."""
 
     depth_latency_steps_range: tuple[int, int] | None = None
     """Absolute per-env depth latency band [min, max] in control steps, drawn
-    at every reset. None keeps ``depth_latency_steps`` for every env."""
+    at every reset. None keeps ``depth_latency_steps`` for every env. Design."""
 
     rgb_latency_steps: int = 1
     """RGB camera latency in control steps. Image processing adds delay (~33-66ms)."""
 
-    # Action latency (policy → actuator)
-    action_latency_steps: int = 0
-    """Fixed action command latency in physics steps."""
+    # Action latency (policy → actuator), in seconds: the same at a decimation whose env step divides the band's ends
+    action_latency_s: float = 0.0
+    """Fixed command latency in seconds, added to the band below."""
 
-    action_latency_steps_range: tuple[int, int] = (0, 0)
-    """Random action latency range [min, max] steps. Sampled per reset."""
+    action_latency_range_s: tuple[float, float] = (0.0, 0.0)
+    """Command latency band [min, max] in seconds, added to the fixed latency. Drawn per
+    env over the whole env steps it spans when the action term is built, and at each
+    reset with ``action_latency_redraw_on_reset``."""
+
+    action_latency_redraw_on_reset: bool = False
+    """Redraw each env's command latency at its resets."""
+
+    action_substep_latency_range_s: tuple[float, float] = (0.0, 0.0)
+    """The command latency's part under one control step, a band [min, max] in seconds of
+    whole physics ticks, drawn per env at build and at each reset: the chassis keeps the
+    previous wheel target for that part of each step."""
 
     # Command holds (policy → actuator): no new command this control step
     action_hold_fraction_range: tuple[float, float] = (0.0, 0.0)
     """Per-env stationary share of control steps that carry no new command, so
     the chassis re-executes the previous one. Sampled at reset."""
 
-    action_hold_run_range: tuple[float, float] = (1.0, 1.0)
-    """Per-env mean command-hold run length [min, max] in control steps."""
+    action_hold_run_range_s: tuple[float, float] = (0.0, 0.0)
+    """Per-env mean command-hold run length [min, max] in seconds; a run shorter than one
+    env step is one."""
 
 
 # =============================================================================
@@ -118,26 +145,35 @@ class ActuatorModelCfg:
     enable_motor_dynamics: bool = False
     """Enable first-order motor response model (exponential smoothing)."""
     
-    motor_time_constant_s: float = 0.05
-    """Motor time constant in seconds. Controls response speed. 
-    Real GoBilda 5203 ~50ms under load."""
-    
-    motor_time_constant_range: tuple[float, float] = (0.03, 0.08)
-    """Range for randomized motor time constant [min, max] seconds."""
+    motor_time_constant_s: float = 0.21623864
+    """Time constant in seconds of the first-order wheel lag: a step reaches 63.2 % of its
+    target after it, at any control step. The real wheel's lag is not measured."""
+
+    motor_time_constant_range: tuple[float, float] | None = None
+    """Per-env band [min, max] for the time constant, drawn at each reset. None, or
+    min == max, fixes it at ``motor_time_constant_s``."""
     
     # Velocity limits
     max_velocity_rad_s: float = 32.67
     """Maximum motor velocity in rad/s. GoBilda 5203 = 312 RPM = 32.67 rad/s."""
+
+    wheel_speed_limit_rad_s: float | None = None
+    """Per-wheel limit in rad/s on the wheel targets. None uses ``max_velocity_rad_s``,
+    which also sets the action scale and the twist caps."""
     
     # Acceleration limits (slew rate)
-    max_acceleration_rad_s2: float = 900.0
-    """Maximum acceleration for velocity commands in rad/s².
-    GoBilda 5203 on 4S LiPo: ~900 rad/s² under light load (frame weight).
-    Near-instant response at 32.67 rad/s max → 0-to-full in ~36ms."""
+    max_acceleration_rad_s2: float = 225.0
+    """Maximum wheel acceleration in rad/s², applied once per control step.
+    At 225 rad/s² a wheel goes from 0 to its 32.67 rad/s limit in 0.145 s. The
+    real wheel's acceleration is not measured."""
 
-    max_acceleration_range: tuple[float, float] = (900.0, 900.0)
-    """Range for randomized max acceleration [min, max] rad/s².
-    Models battery state (fresh 16.8V vs depleted 14.0V) and load variation."""
+    max_acceleration_range: tuple[float, float] = (225.0, 225.0)
+    """Range for randomized max acceleration [min, max] rad/s², drawn per env at each reset.
+    A design spread: the motor controllers run from a regulated 12 V supply, so it stands for no battery state."""
+
+    accel_falloff_speed_rad_s: float = float("inf")
+    """Wheel speed in rad/s at which the acceleration limit falls to zero, linearly in the
+    wheel's speed. Default: inf (no fall-off)."""
 
     # Command envelope
     speed_scale_range: tuple[float, float] | None = None
@@ -166,7 +202,7 @@ class IMUNoiseCfg:
     accel_noise_density: float = 0.0098  # m/s² per √Hz (0.98 mg/√Hz)
     """Accelerometer white noise density. BMI055 typical: 0.98 mg/√Hz."""
     
-    accel_bias_stability: float = 0.04  # m/s² (40 μg)
+    accel_bias_stability: float = 0.04  # m/s² (about 4.1 mg)
     """Accelerometer bias instability (drift over time)."""
     
     accel_random_walk: float = 0.001
@@ -181,23 +217,24 @@ class IMUNoiseCfg:
     
     gyro_random_walk: float = 0.0001
     """Gyroscope random walk (bias drift rate)."""
-    
-    # Temperature effects (optional)
-    enable_temp_effects: bool = False
-    """Enable temperature-dependent bias drift."""
-    
-    temp_coefficient: float = 0.015
-    """Temperature coefficient for bias drift (per °C from 25°C)."""
+
+    # Per-sample white noise, as the policy reads it: one sample of the filtered stream per control tick
+    accel_noise_std_sample: float | None = None
+    """Accelerometer white noise per sample in m/s², the standard deviation of one reading at the policy. None
+    derives it from the density as density x sqrt(control rate)."""
+
+    gyro_noise_std_sample: float | None = None
+    """Gyroscope white noise per sample in rad/s. None derives it from the density as density x sqrt(control rate)."""
 
 
 @configclass
 class EncoderNoiseCfg:
     """Encoder noise configuration for GoBilda 5203 (Hall effect).
-    
+
     Models real encoder imperfections:
     - Quantization (discrete tick counts)
-    - Electrical noise / missed ticks
     - Velocity estimation noise
+    - The reported speed's lag behind the wheel's (the RoboClaw's speed reading)
     """
     
     enable_noise: bool = True
@@ -207,20 +244,16 @@ class EncoderNoiseCfg:
     enable_quantization: bool = True
     """Quantize positions to discrete encoder ticks."""
     
-    # Tick counting errors
-    missed_tick_probability: float = 0.001
-    """Probability of missing a tick (electrical noise). Per tick per step."""
-    
-    extra_tick_probability: float = 0.0005
-    """Probability of counting an extra tick (electrical noise)."""
-    
     # Velocity estimation noise
     velocity_noise_std: float = 0.02
     """Gaussian noise on velocity as fraction of max velocity."""
     
-    # Velocity quantization (from discrete position differencing)
-    velocity_quantization_ticks_per_step: float = 1.0
-    """Minimum detectable velocity change in ticks per control step."""
+    # The reported speed's lag (the policy's encoder and body-velocity terms share one reading)
+    reported_speed_form: str = "first_order"
+    """The lag's form: "first_order", "delay" or "window" (``EncoderNoiseModelCfg.reported_speed_form``)."""
+
+    reported_speed_lag_s: float = 0.0
+    """The lag's parameter in seconds; 0 = no lag. Not measured."""
 
 
 @configclass
@@ -266,9 +299,6 @@ class DepthCameraNoiseCfg:
     hole_probability: float = 0.01
     """Probability of a pixel the stereo match could not resolve."""
 
-    hole_cluster_size: int = 3
-    """Average size of hole clusters in pixels."""
-
     # Range limits
     min_range_m: float = DEPTH_NEARFIELD_FILL
     """Depth in meters below which a reading is treated as unresolvable, and the
@@ -291,20 +321,16 @@ class DepthCameraNoiseCfg:
     advanced. Sampled at reset; a max of 0 leaves the hold inert."""
 
     hold_run_range: tuple[float, float] = (1.0, 1.0)
-    """Per-env mean base hold-run length [min, max] in control steps."""
+    """Per-env mean base hold-run length [min, max] in control steps. In control steps,
+    as the observation latencies are: the policy reads its observation once per env step,
+    and the sim-in-the-loop bridge publishes its depth directly, so no other decimation
+    reads it."""
 
     hold_burst_weight: float = 0.0
     """Share of hold runs drawn from the long burst component."""
 
     hold_burst_run_steps: float = 1.0
     """Mean length of a burst hold run, in control steps."""
-
-    # Temporal noise (flickering)
-    enable_temporal_noise: bool = False
-    """Enable frame-to-frame temporal noise (flickering)."""
-    
-    temporal_noise_std: float = 0.005
-    """Temporal noise standard deviation in meters."""
 
 
 @configclass
@@ -346,28 +372,55 @@ class RGBCameraNoiseCfg:
 
 @configclass 
 class SensorFailureCfg:
-    """Sensor failure modes for robustness training.
-    
-    Simulates catastrophic sensor failures to train robust policies.
-    """
+    """Sensor failure modes for robustness training: a sensor that stops reporting for a step."""
     
     enable_failures: bool = False
     """Enable random sensor failures."""
     
-    # IMU failures
-    imu_failure_probability: float = 0.0001
-    """Probability of IMU failure per step (returns zeros)."""
-    
+    # A held source shows its previous reading, as the deployed node's cache does. Each IMU term is drawn on its own,
+    # where the robot's one IMU message holds both; the encoders hold with the body velocity, one reading, as the
+    # robot's odom does with them.
     imu_stuck_probability: float = 0.0001
-    """Probability of IMU getting stuck (returns last value)."""
-    
-    # Encoder failures
-    encoder_failure_probability: float = 0.0001
-    """Probability of encoder failure per step (returns zeros)."""
-    
-    # Camera failures
+    """Probability per step that an IMU term repeats its previous reading."""
+
+    encoder_stuck_probability: float = 0.0001
+    """Probability per step that the encoders repeat their previous reading."""
+
     camera_failure_probability: float = 0.001
-    """Probability of camera failure (returns black/max depth)."""
+    """Probability per step of an RGB camera failure (a black frame). No registered ID observes RGB. A failed depth
+    frame is a dropped one instead (the depth camera's frame_drop_probability), which repeats the previous frame."""
+
+    # Per-source outages and the node's stale-source stop (off by default). The rates and lengths are design values,
+    # not measured.
+    outage_enable: bool = False
+    """Draw per-source outages (the source repeats) and stop the chassis, as the node does, past each timeout."""
+
+    imu_outage_rate_hz: float = 0.0
+    """Rate of an IMU-only outage, in Hz. Design."""
+
+    driver_outage_rate_hz: float = 1.0 / 1800.0
+    """Rate of a driver outage (the encoders and the body velocity together), in Hz. Design."""
+
+    depth_outage_rate_hz: float = 0.0
+    """Rate of a depth-only outage, in Hz. Design."""
+
+    usb_stall_rate_hz: float = 1.0 / 600.0
+    """Rate of a D555 USB stall, which stalls the IMU and the depth together, in Hz. Design."""
+
+    outage_length_s_range: tuple[float, float] = (0.1, 1.0)
+    """Outage length band [min, max], in seconds. Design."""
+
+    imu_timeout_s: float = OBS_TIMEOUT_S
+    """The node's staleness timeout for the IMU, in seconds: the inference node's ``obs_timeout_s``, which reads the
+    same constant."""
+
+    driver_timeout_s: float = OBS_TIMEOUT_S
+    """The node's staleness timeout for the joint states and odom, in seconds: the inference node's ``obs_timeout_s``,
+    which reads the same constant."""
+
+    depth_timeout_s: float = DEPTH_TIMEOUT_S
+    """The node's staleness timeout for the depth, in seconds: the inference node's ``depth_timeout_s``, which reads
+    the same constant."""
 
 
 # =============================================================================
@@ -391,11 +444,13 @@ class LocalizationDriftCfg:
     jump is a loop closure landing: ``map->odom`` moves in a single step, which
     no random walk produces.
 
-    Both magnitudes scale with one per-environment gain because they were
-    measured together and their effects do not separate: the offset component
-    perpendicular to the bearing is what produces bearing error, and at the
-    nominal subgoal lookahead its contribution is the same size as the heading
-    sigma. Sweeping them apart would measure nearly the same thing twice.
+    The wander's two magnitudes scale with one per-environment gain because
+    they were measured together and their effects do not separate: the offset
+    component perpendicular to the bearing is what produces bearing error, and
+    at the nominal subgoal lookahead its contribution is the same size as the
+    heading sigma. Sweeping them apart would measure nearly the same thing
+    twice. The gain does not scale the jump: a closure is the SLAM
+    configuration's, so a still frame still snaps.
     """
 
     enable_drift: bool = False
@@ -408,25 +463,44 @@ class LocalizationDriftCfg:
     """Stationary heading sigma at gain 1, in degrees."""
 
     gain_range: tuple[float, float] = (0.0, 0.0)
-    """Per-env multiplier band [min, max] on both magnitudes, drawn at reset.
-    A max of 0 leaves the wander inert."""
+    """Per-env multiplier band [min, max] on the wander's two magnitudes, drawn
+    at reset. A max of 0 leaves the wander inert; the jump bands are not scaled."""
 
     tau_s: float = 2.0
     """Correlation time of the wander, in seconds. An assumption rather than a
     measurement, bounded by RTAB-Map's 1-10 Hz map->odom refresh."""
 
     jump_rate_hz: float = 0.0
-    """Poisson rate of loop-closure snaps. Zero is off, and off is the default:
-    the closure rate is not a measured quantity here."""
+    """Poisson rate of loop-closure snaps. Zero is off, and off is the default;
+    a tier that sets it sets a design value, not one measured on the robot."""
 
     jump_position_range_m: tuple[float, float] = (0.0, 0.0)
     """Snap displacement band [min, max] in metres, in a random direction. Zero
-    is off; the jump band is a config lever with no measured distribution
-    behind it."""
+    is off; a tier's band is a design value, not one measured on the robot."""
 
     jump_heading_range_deg: tuple[float, float] = (0.0, 0.0)
-    """Snap heading band [min, max] in degrees, with a random sign. Zero is off,
-    for the same reason as the displacement band."""
+    """Snap heading band [min, max] in degrees, with a random sign. Zero is off;
+    a tier's band is a design value, not one measured on the robot."""
+
+    tf_age_enable: bool = False
+    """Project the goal-shaped observations through a base pose some control
+    steps old, as the robot's TF lookup can be. Off by default."""
+
+    tf_age_steps_range: tuple[int, int] = (0, 0)
+    """Per-env age band [min, max] of that pose, in control steps (the
+    observation latencies count control steps). Drawn at reset and on the
+    interval below."""
+
+    tf_age_interval_steps: int = 15
+    """Control steps between redraws of every env's age (0.5 s at 30 Hz)."""
+
+    replan_enable: bool = False
+    """Re-plan each subgoal episode's path from the robot's pose on the period below, re-rooting it under the robot as
+    the subgoal generator's legacy ``rolling`` anchoring does (selectable at deploy; the shipped ``mission`` anchoring
+    keeps one path per goal and replaces it only on admission). Off by default: the path is planned once at reset."""
+
+    replan_period_s: float = SUBGOAL_REPLAN_PERIOD_S
+    """The replan period in seconds: the subgoal generator node's, which reads the same constant."""
 
 
 # =============================================================================
@@ -488,10 +562,6 @@ class SimRealContractCfg:
     """Referent-frame drift configuration. Not a sensor: the depth image and
     the encoders are unaffected by where the map frame thinks the robot is."""
 
-    # Domain randomization scale
-    domain_randomization_scale: float = 1.0
-    """Scale factor for all domain randomization. 0.0 = none, 1.0 = full."""
-
 
 # =============================================================================
 # Preset Configurations
@@ -504,7 +574,7 @@ def create_ideal_contract() -> SimRealContractCfg:
     """
     return SimRealContractCfg(
         timing=TimingCfg(
-            action_latency_steps=0,
+            action_latency_s=0.0,
             # No per-sensor latency in ideal mode
             imu_latency_steps=0,
             encoder_latency_steps=0,
@@ -523,7 +593,6 @@ def create_ideal_contract() -> SimRealContractCfg:
             failures=SensorFailureCfg(enable_failures=False),
         ),
         localization=LocalizationDriftCfg(enable_drift=False),
-        domain_randomization_scale=0.0,
     )
 
 
@@ -536,26 +605,27 @@ def create_real_robot_contract() -> SimRealContractCfg:
     return SimRealContractCfg(
         timing=TimingCfg(
             control_frequency_hz=30.0,
-            action_latency_steps=1,  # 33ms command delay
-            action_latency_steps_range=(0, 2),  # 0-66ms random
+            action_latency_s=POLICY_PERIOD_S,  # one control step
+            action_latency_range_s=(0.0, 2 * POLICY_PERIOD_S),  # 0-2 control steps more
             # Per-sensor latency (realistic values)
             imu_latency_steps=0,  # IMU is very fast (~1-2ms)
             encoder_latency_steps=0,  # Encoders are fast (~5ms)
             depth_latency_steps=1,  # Stereo matching adds delay (~33ms)
             depth_latency_steps_range=(0, 2),  # mean-preserving spread of the above
             rgb_latency_steps=1,  # Image processing adds delay (~33ms)
-            # Command holds stay near zero: the residual after the deployed
-            # node's inference cadence, not the cadence itself.
+            # A held command stands for a node tick lost to its timer, or a driver
+            # stall; not measured.
             action_hold_fraction_range=(0.0, 0.05),
-            action_hold_run_range=(1.0, 1.2),
+            action_hold_run_range_s=(POLICY_PERIOD_S, 1.2 * POLICY_PERIOD_S),
         ),
         actuator=ActuatorModelCfg(
             enable_motor_dynamics=True,
-            motor_time_constant_s=0.05,  # 50ms response
-            motor_time_constant_range=(0.03, 0.08),
+            motor_time_constant_s=0.21623864,  # alpha = 1/7 at the 1/30 s control step
+            motor_time_constant_range=(0.21623864, 0.21623864),
+            wheel_speed_limit_rad_s=MAX_WHEEL_ANGULAR_VEL,
             max_velocity_rad_s=32.67,  # 312 RPM
-            max_acceleration_rad_s2=900.0,
-            max_acceleration_range=(700.0, 1100.0),  # ±~20% for battery state
+            max_acceleration_rad_s2=225.0,
+            max_acceleration_range=(175.0, 275.0),  # a design spread
         ),
         sensors=SensorNoiseCfg(
             imu=IMUNoiseCfg(
@@ -568,7 +638,6 @@ def create_real_robot_contract() -> SimRealContractCfg:
             encoders=EncoderNoiseCfg(
                 enable_noise=True,
                 enable_quantization=True,
-                missed_tick_probability=0.001,
                 velocity_noise_std=0.02,
             ),
             depth_camera=DepthCameraNoiseCfg(
@@ -579,10 +648,9 @@ def create_real_robot_contract() -> SimRealContractCfg:
                 disparity_noise_px=0.08,
                 hole_probability=0.01,
                 frame_drop_probability=0.001,
-                # The fraction is measured: a 23 Hz effective arrival rate
-                # against a 30 Hz tick is a 0.22 hold fraction, and the band
-                # spans clean to somewhat worse. The run length is not —
-                # arrival rate constrains the fraction, not the law behind it.
+                # Design: a band around the sim-in-the-loop bridge's depth
+                # arrival rate, from clean to somewhat worse, not a robot-side
+                # statistic; the run length is not measured.
                 hold_fraction_range=(0.0, 0.35),
                 hold_run_range=(1.0, 1.6),
             ),
@@ -595,11 +663,18 @@ def create_real_robot_contract() -> SimRealContractCfg:
         ),
         localization=LocalizationDriftCfg(
             enable_drift=True,
-            # Up to half the measured class: the realistic tier spans clean
-            # localization to a fraction of what the rig recorded.
+            # The wander, up to half the measured class: from a still frame to a
+            # fraction of what the rig recorded.
             gain_range=(0.0, 0.5),
+            # The loop-closure snap, a design value: about the closures the SLAM
+            # configuration accepted on the sim-in-the-loop rig (neighbour-link
+            # refining off, 40 inliers), one snap per cluster of accepted closures,
+            # at their average rate. The gain does not scale it, so a still frame
+            # still snaps.
+            jump_rate_hz=0.04,
+            jump_position_range_m=(0.0, 0.04),
+            jump_heading_range_deg=(0.0, 1.2),
         ),
-        domain_randomization_scale=1.0,
     )
 
 
@@ -612,8 +687,8 @@ def create_robust_training_contract() -> SimRealContractCfg:
     return SimRealContractCfg(
         timing=TimingCfg(
             control_frequency_hz=30.0,
-            action_latency_steps=1,
-            action_latency_steps_range=(0, 4),  # Up to 133ms random
+            action_latency_s=POLICY_PERIOD_S,
+            action_latency_range_s=(0.0, 4 * POLICY_PERIOD_S),  # up to 4 control steps more
             # Per-sensor latency (aggressive values for robustness)
             imu_latency_steps=1,  # Add slight delay to IMU
             encoder_latency_steps=1,  # Add slight delay to encoders
@@ -624,14 +699,15 @@ def create_robust_training_contract() -> SimRealContractCfg:
             # two compose on the same episode, so widening one is widening the
             # share of steps whose outcome the policy did not choose.
             action_hold_fraction_range=(0.0, 0.05),
-            action_hold_run_range=(1.0, 1.2),
+            action_hold_run_range_s=(POLICY_PERIOD_S, 1.2 * POLICY_PERIOD_S),
         ),
         actuator=ActuatorModelCfg(
             enable_motor_dynamics=True,
-            motor_time_constant_s=0.06,  # Slightly slower
-            motor_time_constant_range=(0.02, 0.10),  # Wide range
-            max_acceleration_rad_s2=900.0,
-            max_acceleration_range=(500.0, 1200.0),  # Wide: depleted+loaded → fresh+free
+            motor_time_constant_s=0.25630551,  # alpha = 1/8.2 at the 1/30 s control step
+            motor_time_constant_range=(0.25630551, 0.25630551),
+            wheel_speed_limit_rad_s=MAX_WHEEL_ANGULAR_VEL,
+            max_acceleration_rad_s2=225.0,
+            max_acceleration_range=(125.0, 300.0),  # a wider design spread
             # 0.40 to 1.57 m/s on |vx| + |vy|, the deploy cap (s = 0.5) inside it.
             speed_scale_range=(0.255, 1.0),
         ),
@@ -646,7 +722,6 @@ def create_robust_training_contract() -> SimRealContractCfg:
             encoders=EncoderNoiseCfg(
                 enable_noise=True,
                 enable_quantization=True,
-                missed_tick_probability=0.005,  # 5x typical
                 velocity_noise_std=0.05,  # 2.5x typical
             ),
             depth_camera=DepthCameraNoiseCfg(
@@ -661,7 +736,8 @@ def create_robust_training_contract() -> SimRealContractCfg:
                 # cover rather than picking one of them.
                 disparity_noise_px_range=(0.002, 0.16),
                 hole_probability=0.03,  # 3x typical
-                frame_drop_probability=0.01,  # 10x typical
+                # 10x typical, plus the 0.001 of a failed frame, which repeats the previous one as a drop does
+                frame_drop_probability=0.011,
                 # Held to the realistic tier's law entirely, burst included.
                 # The fraction is drawn per env at reset, so the top of the
                 # band is the worst arrival rate a training episode can draw:
@@ -683,8 +759,9 @@ def create_robust_training_contract() -> SimRealContractCfg:
             ),
             failures=SensorFailureCfg(
                 enable_failures=True,
-                imu_failure_probability=0.0001,
-                encoder_failure_probability=0.0001,
+                # Two causes of a held IMU reading, 1e-4 each
+                imu_stuck_probability=0.0002,
+                encoder_stuck_probability=0.0001,
                 camera_failure_probability=0.001,
             ),
         ),
@@ -698,8 +775,11 @@ def create_robust_training_contract() -> SimRealContractCfg:
             # a harder distribution to learn. Re-derive both bands when the
             # rig measures the steady-state sigma and tau directly.
             gain_range=(0.0, 0.5),
+            # The loop-closure snap is held to the realistic tier's, as the wander is.
+            jump_rate_hz=0.04,
+            jump_position_range_m=(0.0, 0.04),
+            jump_heading_range_deg=(0.0, 1.2),
         ),
-        domain_randomization_scale=1.5,  # Extra randomization
     )
 
 
@@ -728,11 +808,12 @@ def get_imu_accel_noise(contract: SimRealContractCfg) -> IMUNoiseModelCfg | None
     # noise_density [m/s²/√Hz] → std [m/s²/sample] = density * √(sample_rate_hz)
     import math
     sample_rate = contract.timing.control_frequency_hz
-    std = contract.sensors.imu.accel_noise_density * math.sqrt(sample_rate)
+    std = contract.sensors.imu.accel_noise_std_sample
+    if std is None:
+        std = contract.sensors.imu.accel_noise_density * math.sqrt(sample_rate)
 
-    # Get failure probabilities from SensorFailureCfg
+    # Get the stuck probability from SensorFailureCfg
     failures = contract.sensors.failures
-    failure_prob = failures.imu_failure_probability if failures.enable_failures else 0.0
     stuck_prob = failures.imu_stuck_probability if failures.enable_failures else 0.0
 
     return IMUNoiseModelCfg(
@@ -744,9 +825,9 @@ def get_imu_accel_noise(contract: SimRealContractCfg) -> IMUNoiseModelCfg | None
                           contract.sensors.imu.accel_bias_stability),
         accel_bias_drift_rate=contract.sensors.imu.accel_random_walk,
         output_size=3,
-        failure_probability=failure_prob,
         stuck_probability=stuck_prob,
         latency_steps=contract.timing.imu_latency_steps,
+        latency_steps_range=contract.timing.imu_latency_steps_range,
     )
 
 
@@ -765,11 +846,12 @@ def get_imu_gyro_noise(contract: SimRealContractCfg) -> IMUNoiseModelCfg | None:
     # noise_density [rad/s/√Hz] → std [rad/s/sample] = density * √(sample_rate_hz)
     import math
     sample_rate = contract.timing.control_frequency_hz
-    std = contract.sensors.imu.gyro_noise_density * math.sqrt(sample_rate)
+    std = contract.sensors.imu.gyro_noise_std_sample
+    if std is None:
+        std = contract.sensors.imu.gyro_noise_density * math.sqrt(sample_rate)
 
-    # Get failure probabilities from SensorFailureCfg
+    # Get the stuck probability from SensorFailureCfg
     failures = contract.sensors.failures
-    failure_prob = failures.imu_failure_probability if failures.enable_failures else 0.0
     stuck_prob = failures.imu_stuck_probability if failures.enable_failures else 0.0
 
     return IMUNoiseModelCfg(
@@ -781,34 +863,41 @@ def get_imu_gyro_noise(contract: SimRealContractCfg) -> IMUNoiseModelCfg | None:
                          contract.sensors.imu.gyro_bias_stability),
         gyro_bias_drift_rate=contract.sensors.imu.gyro_random_walk,
         output_size=3,
-        failure_probability=failure_prob,
         stuck_probability=stuck_prob,
         latency_steps=contract.timing.imu_latency_steps,
+        latency_steps_range=contract.timing.imu_latency_steps_range,
     )
 
 
 def get_encoder_noise(contract: SimRealContractCfg) -> EncoderNoiseModelCfg | None:
     """Get encoder velocity noise config from contract.
 
-    Returns EncoderNoiseModelCfg which generates independent noise per environment,
-    and includes quantization and tick error simulation.
+    Returns EncoderNoiseModelCfg, which applies the reported speed's lag and then independent noise per environment,
+    with quantization; the policy's body velocity takes the same reading (``get_body_velocity_noise``).
     """
     if not contract.sensors.encoders.enable_noise:
         return None
 
-    # Get failure probability from SensorFailureCfg
+    # Get the stuck probability from SensorFailureCfg
     failures = contract.sensors.failures
-    failure_prob = failures.encoder_failure_probability if failures.enable_failures else 0.0
+    stuck_prob = failures.encoder_stuck_probability if failures.enable_failures else 0.0
 
     return EncoderNoiseModelCfg(
         noise_cfg=GaussianNoiseCfg(std=contract.sensors.encoders.velocity_noise_std),
         enable_quantization=contract.sensors.encoders.enable_quantization,
         velocity_noise_std=contract.sensors.encoders.velocity_noise_std,
-        missed_tick_prob=contract.sensors.encoders.missed_tick_probability,
-        extra_tick_prob=contract.sensors.encoders.extra_tick_probability,
-        failure_probability=failure_prob,
+        reported_speed_form=contract.sensors.encoders.reported_speed_form,
+        reported_speed_lag_s=contract.sensors.encoders.reported_speed_lag_s,
+        control_frequency_hz=contract.timing.control_frequency_hz,
+        stuck_probability=stuck_prob,
         latency_steps=contract.timing.encoder_latency_steps,
     )
+
+
+def get_body_velocity_noise(contract: SimRealContractCfg) -> BodyVelocityNoiseModelCfg | None:
+    """The policy's body velocity as the kinematics of the encoders' reading (one chain), where the encoders are
+    noised; None where they are not."""
+    return BodyVelocityNoiseModelCfg() if contract.sensors.encoders.enable_noise else None
 
 
 def get_depth_noise(contract: SimRealContractCfg) -> DepthNoiseModelCfg | None:
@@ -826,10 +915,6 @@ def get_depth_noise(contract: SimRealContractCfg) -> DepthNoiseModelCfg | None:
     cfg = contract.sensors.depth_camera
     noise_at_1m = cfg.disparity_noise_px / (cfg.focal_length_px * cfg.baseline_m)
 
-    # Get failure probability from SensorFailureCfg
-    failures = contract.sensors.failures
-    failure_prob = failures.camera_failure_probability if failures.enable_failures else 0.0
-
     return DepthNoiseModelCfg(
         noise_cfg=GaussianNoiseCfg(std=noise_at_1m),
         baseline_m=cfg.baseline_m,
@@ -844,7 +929,6 @@ def get_depth_noise(contract: SimRealContractCfg) -> DepthNoiseModelCfg | None:
         hold_run_range=cfg.hold_run_range,
         hold_burst_weight=cfg.hold_burst_weight,
         hold_burst_run_steps=cfg.hold_burst_run_steps,
-        failure_probability=failure_prob,
         latency_steps=contract.timing.depth_latency_steps,
         latency_steps_range=contract.timing.depth_latency_steps_range,
     )
@@ -878,24 +962,60 @@ def get_action_config_params(contract: SimRealContractCfg) -> dict:
     Returns dict to spread into MecanumWheelActionCfg.
     """
     import math
-    base_delay = max(contract.timing.action_latency_steps, 0)
-    range_min, range_max = contract.timing.action_latency_steps_range
-    min_delay = max(0, base_delay + min(range_min, range_max))
-    max_delay = max(0, base_delay + max(range_min, range_max))
+    base_delay = max(contract.timing.action_latency_s, 0.0)
+    range_min, range_max = contract.timing.action_latency_range_s
+    min_delay = max(0.0, base_delay + min(range_min, range_max))
+    max_delay = max(0.0, base_delay + max(range_min, range_max))
     motor_rpm = contract.actuator.max_velocity_rad_s * 60.0 / (2.0 * math.pi)
     return {
         "motor_rpm": motor_rpm,
         "max_wheel_angular_vel": contract.actuator.max_velocity_rad_s,
         "enable_motor_dynamics": contract.actuator.enable_motor_dynamics,
         "motor_time_constant": contract.actuator.motor_time_constant_s,
-        "min_delay_steps": min_delay,
-        "max_delay_steps": max_delay,
+        "motor_time_constant_range": contract.actuator.motor_time_constant_range,
+        "wheel_speed_limit": contract.actuator.wheel_speed_limit_rad_s,
+        "accel_falloff_speed": contract.actuator.accel_falloff_speed_rad_s,
+        "delay_range_s": (min_delay, max_delay),
+        "delay_redraw_on_reset": contract.timing.action_latency_redraw_on_reset,
+        "substep_delay_range_s": contract.timing.action_substep_latency_range_s,
         "hold_fraction_range": contract.timing.action_hold_fraction_range,
-        "hold_run_range": contract.timing.action_hold_run_range,
+        "hold_run_range_s": contract.timing.action_hold_run_range_s,
         "max_acceleration_rad_s2": contract.actuator.max_acceleration_rad_s2,
         "max_acceleration_range": contract.actuator.max_acceleration_range,
         "speed_scale_range": contract.actuator.speed_scale_range,
     }
+
+
+def get_outage_params(contract: SimRealContractCfg) -> dict | None:
+    """The ``randomize_sensor_outages`` event's params, or None where outages are off (the caller omits the term)."""
+    f = contract.sensors.failures
+    if not f.outage_enable:
+        return None
+    return {
+        "start_rate_hz": {"imu": f.imu_outage_rate_hz, "driver": f.driver_outage_rate_hz, "depth": f.depth_outage_rate_hz},
+        "usb_stall_rate_hz": f.usb_stall_rate_hz,
+        "length_s_range": f.outage_length_s_range,
+        "timeout_s": {"imu": f.imu_timeout_s, "driver": f.driver_timeout_s, "depth": f.depth_timeout_s},
+    }
+
+
+def get_last_action_hold(contract: SimRealContractCfg) -> HeldLastActionNoiseModelCfg | None:
+    """The policy's held ``last_action`` where outages are on; None (the term's default) where they are off."""
+    return HeldLastActionNoiseModelCfg() if contract.sensors.failures.outage_enable else None
+
+
+def get_tf_age_params(contract: SimRealContractCfg) -> dict | None:
+    """The ``randomize_tf_age`` event's params, or None where the TF-age delay is off (the caller omits the term)."""
+    loc = contract.localization
+    if not loc.tf_age_enable:
+        return None
+    return {"age_steps_range": loc.tf_age_steps_range, "interval_steps": loc.tf_age_interval_steps}
+
+
+def get_replan_period(contract: SimRealContractCfg) -> float | None:
+    """The subgoal command's replan period in seconds, or None where the replan is off (planned once at reset)."""
+    loc = contract.localization
+    return loc.replan_period_s if loc.replan_enable else None
 
 
 def get_subgoal_drift_params(contract: SimRealContractCfg) -> dict | None:

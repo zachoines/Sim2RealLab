@@ -150,18 +150,18 @@ The sim-to-real processing pipeline in [actions.py:327-348](../../source/strafer
 
 ### 2a. Command Delay
 
-**Sim**: A circular buffer delays action commands by N physics steps.
+**Sim**: A circular buffer delays action commands by N env steps.
 
 ```python
 # From REAL_ROBOT_CONTRACT (create_real_robot_contract, sim_real_cfg.py)
-action_latency_steps = 1      # 33ms at 30 Hz
-action_latency_steps_range = (0, 2)  # 0-66ms random, sampled per reset
+action_latency_s = POLICY_PERIOD_S                   # 33.3 ms, one control step
+action_latency_range_s = (0.0, 2 * POLICY_PERIOD_S)  # 0-66.7 ms more, drawn per env when the term is built
 
 # Separately, a share of control steps carry no new command at all, so the
 # chassis re-executes the previous one. A delay shifts a command in time;
 # a hold repeats it.
-action_hold_fraction_range = (0.0, 0.05)   # (0.0, 0.25) on Robust
-action_hold_run_range = (1.0, 1.2)         # mean run length, control steps
+action_hold_fraction_range = (0.0, 0.05)   # the same on Robust
+action_hold_run_range_s = (POLICY_PERIOD_S, 1.2 * POLICY_PERIOD_S)  # mean run length, seconds
 ```
 
 **Real-world source**: USB serial write -> RoboClaw command processing -> motor response. Typical round-trip: 2-5ms per command x 4 motors = 8-20ms total. At 50 Hz control rate (20ms period), this is roughly 0.5-1 step of delay.
@@ -348,18 +348,21 @@ lengths, not just its mean latency: a stream that averages 25 Hz by alternating
 The goal-shaped observations — relative offset, range, signed bearing — are read
 through the SLAM frame on the robot, and that frame moves. `LocalizationDriftCfg`
 randomizes it as a correlated SE(2) walk: a per-environment gain over the
-measured 0.166 m / 6.7° class, `(0.0, 0.5)` on Realistic and `(0.0, 1.25)` on
-Robust, with a 2.0 s correlation time. All four dims are recomputed from one
+measured 0.166 m / 6.7° class, `(0.0, 0.5)` on Realistic and on Robust, with a
+2.0 s correlation time. All four dims are recomputed from one
 perturbed vector, so the policy never sees an offset, a range and a bearing that
 no geometry can produce together, and the privileged critic still reads the true
 referent.
 
-Measure this as the movement of `map→odom` itself, not as a position error
-against ground truth: what matters to the policy is how far and how fast the
-frame it reads through wanders. Two numbers are still open and both come from
+Measure this at the robot, not as a position error against ground truth and
+not as the movement of `map→odom` itself: size each change as
+|T_after·o − T_prev·o|, with o the robot's position in `odom`, together with the
+yaw change of `map→odom`. What matters to the policy is how far and how fast the
+frame it reads through moves at the robot; the transform's own step differs from
+that by up to 2r·sin(Δψ/2) at a distance r from the odom origin. Two numbers are still open and both come from
 the same log — the correlation time (shipped as a 2.0 s assumption) and the
 loop-closure jump distribution. Closure snaps are a second error class this
-config carries as a Poisson term, shipped with its rate and magnitude at zero
+config carries as a Poisson term, at design values on Realistic and Robust
 until that log exists.
 
 ---

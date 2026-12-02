@@ -107,20 +107,20 @@ def _hash(obj):
 # training distribution did change — and it is why the layout golden below
 # exists: it is the half a deployed checkpoint depends on, and it must not move.
 _CONTRACT_GOLDENS = {
-    "RLDepth_Real": "ffa96cb6f7cd3854ae72db5b8982dbfb344449875f5c8d5db755dbc1f7bef815",
-    "RLDepth_Robust": "0db961b6d9a65800821e9706b908f1764e2c38490e0a1740aea060c434a42fca",
-    "RLNoCam": "08f4eb3691bc7d176f610ade7b92600c29d62a7daf122a75a53dd7cd7f3030d5",
-    "RLDepth_Real_PLAY": "25649567ddbf22855dee36f8c830a75c5d0537c218deaf6927afb1b884ef0beb",
-    "RLDepth_Robust_PLAY": "0979eb603e32da9043e002925bb595fc8bb556426cbb2816f1054e0eeda181d2",
-    "RLNoCam_PLAY": "9369ce4f169577c41ef9e929472acee4b8da2507461bf6fa4afd82d1bb382345",
-    "RLNoCamSubgoal_Real": "5d81b96104814c0a4196bec35a1595a4445139559e6fe762f47403873f1ccb43",
-    "RLNoCamSubgoal_Robust": "b8ef97978ca0b4113416059b8a0610fe2ad6002e6599d26fb5d9f4a73c2351a8",
-    "RLNoCamSubgoal_Real_PLAY": "d760a7db199428e73e06d76f8e3956bf8c095bf3e6d33e6fa340bcdd37c4f358",
-    "RLNoCamSubgoal_Robust_PLAY": "6b95966b5264791fa03beebe013525866cc99a5c31b04204b57d210f9d7e53f8",
-    "RLDepthSubgoal_Real": "f39fd514729600e85e107e28f69aea9408acd01915cd6b537036ef00f850f27a",
-    "RLDepthSubgoal_Robust": "6a156f5a408379c9547ce7087e8500496e9de5bdaf690b3ad8bf3cc64e95b2c2",
-    "RLDepthSubgoal_Real_PLAY": "d11797b0e27e9f6c25f782dbdbe169127182b7701e75efcc1f2139fc78ffb919",
-    "RLDepthSubgoal_Robust_PLAY": "4de75fefcdfee810199d8629277701d1dde51bc68468e62424bc2c58aa5e4722",
+    "RLDepth_Real": "97952e021c55764fe901e8edb3a832a61ff179a5d179da53aa0a61b379ceaa98",
+    "RLDepth_Robust": "040193356355ae882617f63ba4f0914324703c0845171e2a453bc5cf4c706f47",
+    "RLNoCam": "9fa3f6e457e1a004f6162a8b989f90794859480eb0d4e5f4d4632b77293c5ebd",
+    "RLDepth_Real_PLAY": "f79ba2cd5b0223822e0c63a45ff8dd1b5b2139a5c8244b6bb4299121d7fc4fe7",
+    "RLDepth_Robust_PLAY": "fd5d4024595912c6b59d5b8bf0f3e0340980646d46b79d68677c0cd5a0d3566b",
+    "RLNoCam_PLAY": "587e7fc891eb12c5b836d149e1443d298123525e93205f6d6afeb563b75f1f53",
+    "RLNoCamSubgoal_Real": "eddaf174082a88ae9d425d24d9ffdc7849fe2f7ec8327cb3df8c74b94114d7ea",
+    "RLNoCamSubgoal_Robust": "a33666ac5760ad5466642adb563417adca58d8a38660d2c0d12701f931440084",
+    "RLNoCamSubgoal_Real_PLAY": "66f0c6393115fb8fb334164e2d0705517599a79a096d0d035ea00bfbb5a51368",
+    "RLNoCamSubgoal_Robust_PLAY": "d7c9960cea0bb4b2bae5705c682cfcf78a092400b33133feb8a961833eaddea3",
+    "RLDepthSubgoal_Real": "c0e5d107c4fecf94c2e6b6624c51f6e5c54f4f650f2652a4d73fa4e6840ceb91",
+    "RLDepthSubgoal_Robust": "3a8b05d7902f4136001703e3af7b3f1a0da124914dbef5027dfef0d2eb7f8a7a",
+    "RLDepthSubgoal_Real_PLAY": "ecb3b7a4c6c6f6af8361cd34c7809f557ad9d1d454aa9991f35fa6a923d687b5",
+    "RLDepthSubgoal_Robust_PLAY": "f3d36c79fb30fed75ad07b1c7bc056d63c7486c100fb4522b2e6e4b7f1a1ddb5",
 }
 
 # Frozen signature (slot name set + spawn sizes) of the open-top room's 44-object
@@ -134,7 +134,7 @@ _PALETTE_GOLDEN = "cf3499bf212a50c571b1bda4980fbbf16c7ad743dc40c5e88b7b528de3d41
 # on RLDepth_Real. This walks both observation groups, so a privileged-group
 # change moves it; the policy half is pinned separately by the layout golden
 # below.
-_DEPTH_OBS_GOLDEN = "ba68b61eda5400552706061710dee1404ba2aa779a6c93241ef562f082a82533"
+_DEPTH_OBS_GOLDEN = "89dbb0c43229a22e0de9c9fd3be76b43a8a38ae22245f2795e477b6284da9220"
 
 # The policy tensor's *layout* — terms, order, params and scales, with every
 # noise model dropped. This is the half of the observation contract a deployed
@@ -658,14 +658,6 @@ def test_subgoal_observations_match_nocam_baseline():
     sub = composed.StraferNavCfg_RLNoCamSubgoal_Real()
     baseline = composed.StraferNavCfg_RLNoCam()
     assert _hash(_canon(sub.observations)) == _hash(_canon(baseline.observations))
-
-
-def test_subgoal_robust_drops_goal_pose_noise_event():
-    """Goal-pose reset noise targets the fixed-goal command's state; the
-    subgoal composition disables it (waypoint noise on the command term is
-    the deployment-noise analog)."""
-    cfg = composed.StraferNavCfg_RLNoCamSubgoal_Robust()
-    assert cfg.events.randomize_goal_noise is None
 
 
 def test_subgoal_lookahead_band_centered_on_shared_constant():

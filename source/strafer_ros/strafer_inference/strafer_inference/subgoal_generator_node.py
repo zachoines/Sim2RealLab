@@ -15,7 +15,7 @@ Five non-obvious contracts:
   independently, so installing on arrival would re-root the path under
   the robot and cross-track error could never develop. Under
   ``subgoal_anchoring: mission`` a fresh plan replaces the anchor only
-  per :func:`~strafer_inference.generator.evaluate_admission`;
+  per :func:`~strafer_shared.rolling_subgoal.evaluate_admission`;
   ``rolling`` re-roots on every plan.
 - The active-goal topic is status telemetry (inference node -> here),
   NOT a command channel: ``navigate_to_pose`` remains the only way to
@@ -39,7 +39,7 @@ Five non-obvious contracts:
   time wall-clock producers (the inference node's keep-alive, the planner
   process) and stay on ``time.monotonic``, as does the status-log cadence.
 
-ROS glue only -- selection math is in :mod:`strafer_inference.generator`.
+ROS glue only -- selection math is in :mod:`strafer_shared.rolling_subgoal`.
 """
 
 from __future__ import annotations
@@ -64,7 +64,7 @@ from rclpy.qos import (
     ReliabilityPolicy,
 )
 
-from strafer_shared.constants import SUBGOAL_LOOKAHEAD_M
+from strafer_shared.constants import SUBGOAL_LOOKAHEAD_M, SUBGOAL_REPLAN_PERIOD_S
 
 from .generator import (
     ADMIT_ROLLING,
@@ -139,7 +139,7 @@ class SubgoalGeneratorNode(Node):
         # Replan ownership: while the inference node's active-goal telemetry
         # is fresh, request ComputePathToPose on this cadence. Must stay
         # below path_timeout_s or the plan goes stale between replans.
-        self.declare_parameter("replan_period_s", 0.5)
+        self.declare_parameter("replan_period_s", SUBGOAL_REPLAN_PERIOD_S)
         self.declare_parameter(
             "active_goal_topic", "/strafer_inference/active_goal"
         )

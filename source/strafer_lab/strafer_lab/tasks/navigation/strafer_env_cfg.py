@@ -49,7 +49,15 @@ from . import mdp
 
 # Import robot configuration
 from strafer_lab.assets import STRAFER_CFG
-from strafer_shared.constants import GOAL_ARRIVAL_RADIUS_M
+from strafer_shared.constants import (
+    GOAL_ARRIVAL_RADIUS_M,
+    NAV_ANGULAR_VEL,
+    NAV_VEL_SCALE,
+    POLICY_MISSION_TIMEOUT_S,
+    TRACK_WIDTH,
+    WHEEL_BASE,
+    WHEEL_RADIUS,
+)
 
 # Import sim-real contracts and helper functions
 from .sim_real_cfg import (
@@ -59,11 +67,16 @@ from .sim_real_cfg import (
     ROBUST_TRAINING_CONTRACT,
     get_imu_accel_noise,
     get_imu_gyro_noise,
+    get_body_velocity_noise,
     get_encoder_noise,
     get_depth_noise,
     get_rgb_noise,
     get_action_config_params,
     get_subgoal_drift_params,
+    get_tf_age_params,
+    get_outage_params,
+    get_last_action_hold,
+    get_replan_period,
 )
 from .ceiling_surface import CeilingSurfaceCfg
 from .d555_cfg import (
@@ -165,6 +178,10 @@ def _get_scenes_metadata() -> dict | None:
     return json.loads(meta_path.read_text())
 
 
+# The floor's static and dynamic friction, on every scene; the wheel-grip term draws the covers' friction against it.
+_FLOOR_FRICTION = 0.5
+
+
 # =============================================================================
 # Scene Configurations
 # =============================================================================
@@ -179,8 +196,8 @@ class StraferSceneCfg(InteractiveSceneCfg):
         terrain_type="plane",
         collision_group=-1,
         physics_material=sim_utils.RigidBodyMaterialCfg(
-            static_friction=0.5,
-            dynamic_friction=0.5,
+            static_friction=_FLOOR_FRICTION,
+            dynamic_friction=_FLOOR_FRICTION,
             restitution=0.0,
         ),
         debug_vis=False,
@@ -227,8 +244,8 @@ class StraferSceneCfg_NoCam(InteractiveSceneCfg):
         terrain_type="plane",
         collision_group=-1,
         physics_material=sim_utils.RigidBodyMaterialCfg(
-            static_friction=0.5,
-            dynamic_friction=0.5,
+            static_friction=_FLOOR_FRICTION,
+            dynamic_friction=_FLOOR_FRICTION,
             restitution=0.0,
         ),
         debug_vis=False,
@@ -288,8 +305,8 @@ class StraferSceneCfg_Infinigen(InteractiveSceneCfg):
         terrain_type="plane",
         collision_group=-1,
         physics_material=sim_utils.RigidBodyMaterialCfg(
-            static_friction=0.5,
-            dynamic_friction=0.5,
+            static_friction=_FLOOR_FRICTION,
+            dynamic_friction=_FLOOR_FRICTION,
             restitution=0.0,
         ),
         debug_vis=False,
@@ -370,8 +387,8 @@ class StraferSceneCfg_InfinigenPerception(InteractiveSceneCfg):
         terrain_type="plane",
         collision_group=-1,
         physics_material=sim_utils.RigidBodyMaterialCfg(
-            static_friction=0.5,
-            dynamic_friction=0.5,
+            static_friction=_FLOOR_FRICTION,
+            dynamic_friction=_FLOOR_FRICTION,
             restitution=0.0,
         ),
         debug_vis=False,
@@ -429,9 +446,9 @@ class ActionsCfg_Ideal:
         asset_name="robot",
         joint_names=["wheel_1_drive", "wheel_2_drive", "wheel_3_drive", "wheel_4_drive"],
         wheel_axis_signs=(-1.0, 1.0, -1.0, 1.0),
-        wheel_radius=0.048,
-        wheel_base=0.336,
-        track_width=0.4132,
+        wheel_radius=WHEEL_RADIUS,
+        wheel_base=WHEEL_BASE,
+        track_width=TRACK_WIDTH,
         **get_action_config_params(IDEAL_SIM_CONTRACT),
     )
 
@@ -443,9 +460,9 @@ class ActionsCfg_Realistic:
         asset_name="robot",
         joint_names=["wheel_1_drive", "wheel_2_drive", "wheel_3_drive", "wheel_4_drive"],
         wheel_axis_signs=(-1.0, 1.0, -1.0, 1.0),
-        wheel_radius=0.048,
-        wheel_base=0.336,
-        track_width=0.4132,
+        wheel_radius=WHEEL_RADIUS,
+        wheel_base=WHEEL_BASE,
+        track_width=TRACK_WIDTH,
         **get_action_config_params(REAL_ROBOT_CONTRACT),
     )
 
@@ -457,9 +474,9 @@ class ActionsCfg_Robust:
         asset_name="robot",
         joint_names=["wheel_1_drive", "wheel_2_drive", "wheel_3_drive", "wheel_4_drive"],
         wheel_axis_signs=(-1.0, 1.0, -1.0, 1.0),
-        wheel_radius=0.048,
-        wheel_base=0.336,
-        track_width=0.4132,
+        wheel_radius=WHEEL_RADIUS,
+        wheel_base=WHEEL_BASE,
+        track_width=TRACK_WIDTH,
         **get_action_config_params(ROBUST_TRAINING_CONTRACT),
     )
 
@@ -617,6 +634,8 @@ class ObsCfg_NoCam_Ideal:
 _REAL_ACCEL_NOISE = get_imu_accel_noise(REAL_ROBOT_CONTRACT)
 _REAL_GYRO_NOISE = get_imu_gyro_noise(REAL_ROBOT_CONTRACT)
 _REAL_ENCODER_NOISE = get_encoder_noise(REAL_ROBOT_CONTRACT)
+_LAST_ACTION_HOLD_REAL = get_last_action_hold(REAL_ROBOT_CONTRACT)
+_REAL_BODY_VEL_NOISE = get_body_velocity_noise(REAL_ROBOT_CONTRACT)
 _REAL_DEPTH_NOISE = get_depth_noise(REAL_ROBOT_CONTRACT)
 _REAL_RGB_NOISE = get_rgb_noise(REAL_ROBOT_CONTRACT)
 
@@ -632,8 +651,8 @@ class ObsCfg_Full_Realistic:
         goal_position = ObsTerm(func=mdp.goal_position_relative, params={"command_name": "goal_command"}, scale=_GOAL_DIST_SCALE)
         goal_distance = ObsTerm(func=mdp.goal_distance, params={"command_name": "goal_command"}, scale=_GOAL_DIST_SCALE)
         goal_heading_to_goal = ObsTerm(func=mdp.goal_heading_to_goal, params={"command_name": "goal_command"}, scale=_HEADING_SCALE)
-        body_velocity_xy = ObsTerm(func=mdp.body_velocity_xy, scale=_BODY_VEL_SCALE)
-        last_action = ObsTerm(func=mdp.last_action)
+        body_velocity_xy = ObsTerm(func=mdp.body_velocity_xy, noise=_REAL_BODY_VEL_NOISE, scale=_BODY_VEL_SCALE)
+        last_action = ObsTerm(func=mdp.last_action, noise=_LAST_ACTION_HOLD_REAL)
         depth_image = ObsTerm(func=mdp.depth_image, params=_DEPTH_PARAMS, noise=_REAL_DEPTH_NOISE, scale=_DEPTH_SCALE)
         rgb_image = ObsTerm(func=mdp.rgb_image, params=_RGB_PARAMS, noise=_REAL_RGB_NOISE)
         def __post_init__(self):
@@ -671,8 +690,8 @@ class ObsCfg_Depth_Realistic:
         goal_position = ObsTerm(func=mdp.goal_position_relative, params={"command_name": "goal_command"}, scale=_GOAL_DIST_SCALE)
         goal_distance = ObsTerm(func=mdp.goal_distance, params={"command_name": "goal_command"}, scale=_GOAL_DIST_SCALE)
         goal_heading_to_goal = ObsTerm(func=mdp.goal_heading_to_goal, params={"command_name": "goal_command"}, scale=_HEADING_SCALE)
-        body_velocity_xy = ObsTerm(func=mdp.body_velocity_xy, scale=_BODY_VEL_SCALE)
-        last_action = ObsTerm(func=mdp.last_action)
+        body_velocity_xy = ObsTerm(func=mdp.body_velocity_xy, noise=_REAL_BODY_VEL_NOISE, scale=_BODY_VEL_SCALE)
+        last_action = ObsTerm(func=mdp.last_action, noise=_LAST_ACTION_HOLD_REAL)
         depth_image = ObsTerm(func=mdp.depth_image, params=_DEPTH_PARAMS, noise=_REAL_DEPTH_NOISE, scale=_DEPTH_SCALE)
         def __post_init__(self):
             self.enable_corruption = True
@@ -708,8 +727,8 @@ class ObsCfg_NoCam_Realistic:
         goal_position = ObsTerm(func=mdp.goal_position_relative, params={"command_name": "goal_command"}, scale=_GOAL_DIST_SCALE)
         goal_distance = ObsTerm(func=mdp.goal_distance, params={"command_name": "goal_command"}, scale=_GOAL_DIST_SCALE)
         goal_heading_to_goal = ObsTerm(func=mdp.goal_heading_to_goal, params={"command_name": "goal_command"}, scale=_HEADING_SCALE)
-        body_velocity_xy = ObsTerm(func=mdp.body_velocity_xy, scale=_BODY_VEL_SCALE)
-        last_action = ObsTerm(func=mdp.last_action)
+        body_velocity_xy = ObsTerm(func=mdp.body_velocity_xy, noise=_REAL_BODY_VEL_NOISE, scale=_BODY_VEL_SCALE)
+        last_action = ObsTerm(func=mdp.last_action, noise=_LAST_ACTION_HOLD_REAL)
         def __post_init__(self):
             self.enable_corruption = True
             self.concatenate_terms = True
@@ -740,6 +759,8 @@ class ObsCfg_NoCam_Realistic:
 _ROBUST_ACCEL_NOISE = get_imu_accel_noise(ROBUST_TRAINING_CONTRACT)
 _ROBUST_GYRO_NOISE = get_imu_gyro_noise(ROBUST_TRAINING_CONTRACT)
 _ROBUST_ENCODER_NOISE = get_encoder_noise(ROBUST_TRAINING_CONTRACT)
+_LAST_ACTION_HOLD_ROBUST = get_last_action_hold(ROBUST_TRAINING_CONTRACT)
+_ROBUST_BODY_VEL_NOISE = get_body_velocity_noise(ROBUST_TRAINING_CONTRACT)
 _ROBUST_DEPTH_NOISE = get_depth_noise(ROBUST_TRAINING_CONTRACT)
 _ROBUST_RGB_NOISE = get_rgb_noise(ROBUST_TRAINING_CONTRACT)
 
@@ -755,8 +776,8 @@ class ObsCfg_Full_Robust:
         goal_position = ObsTerm(func=mdp.goal_position_relative, params={"command_name": "goal_command"}, scale=_GOAL_DIST_SCALE)
         goal_distance = ObsTerm(func=mdp.goal_distance, params={"command_name": "goal_command"}, scale=_GOAL_DIST_SCALE)
         goal_heading_to_goal = ObsTerm(func=mdp.goal_heading_to_goal, params={"command_name": "goal_command"}, scale=_HEADING_SCALE)
-        body_velocity_xy = ObsTerm(func=mdp.body_velocity_xy, scale=_BODY_VEL_SCALE)
-        last_action = ObsTerm(func=mdp.last_action)
+        body_velocity_xy = ObsTerm(func=mdp.body_velocity_xy, noise=_ROBUST_BODY_VEL_NOISE, scale=_BODY_VEL_SCALE)
+        last_action = ObsTerm(func=mdp.last_action, noise=_LAST_ACTION_HOLD_ROBUST)
         depth_image = ObsTerm(func=mdp.depth_image, params=_DEPTH_PARAMS, noise=_ROBUST_DEPTH_NOISE, scale=_DEPTH_SCALE)
         rgb_image = ObsTerm(func=mdp.rgb_image, params=_RGB_PARAMS, noise=_ROBUST_RGB_NOISE)
         def __post_init__(self):
@@ -794,8 +815,8 @@ class ObsCfg_Depth_Robust:
         goal_position = ObsTerm(func=mdp.goal_position_relative, params={"command_name": "goal_command"}, scale=_GOAL_DIST_SCALE)
         goal_distance = ObsTerm(func=mdp.goal_distance, params={"command_name": "goal_command"}, scale=_GOAL_DIST_SCALE)
         goal_heading_to_goal = ObsTerm(func=mdp.goal_heading_to_goal, params={"command_name": "goal_command"}, scale=_HEADING_SCALE)
-        body_velocity_xy = ObsTerm(func=mdp.body_velocity_xy, scale=_BODY_VEL_SCALE)
-        last_action = ObsTerm(func=mdp.last_action)
+        body_velocity_xy = ObsTerm(func=mdp.body_velocity_xy, noise=_ROBUST_BODY_VEL_NOISE, scale=_BODY_VEL_SCALE)
+        last_action = ObsTerm(func=mdp.last_action, noise=_LAST_ACTION_HOLD_ROBUST)
         depth_image = ObsTerm(func=mdp.depth_image, params=_DEPTH_PARAMS, noise=_ROBUST_DEPTH_NOISE, scale=_DEPTH_SCALE)
         def __post_init__(self):
             self.enable_corruption = True
@@ -831,8 +852,8 @@ class ObsCfg_NoCam_Robust:
         goal_position = ObsTerm(func=mdp.goal_position_relative, params={"command_name": "goal_command"}, scale=_GOAL_DIST_SCALE)
         goal_distance = ObsTerm(func=mdp.goal_distance, params={"command_name": "goal_command"}, scale=_GOAL_DIST_SCALE)
         goal_heading_to_goal = ObsTerm(func=mdp.goal_heading_to_goal, params={"command_name": "goal_command"}, scale=_HEADING_SCALE)
-        body_velocity_xy = ObsTerm(func=mdp.body_velocity_xy, scale=_BODY_VEL_SCALE)
-        last_action = ObsTerm(func=mdp.last_action)
+        body_velocity_xy = ObsTerm(func=mdp.body_velocity_xy, noise=_ROBUST_BODY_VEL_NOISE, scale=_BODY_VEL_SCALE)
+        last_action = ObsTerm(func=mdp.last_action, noise=_LAST_ACTION_HOLD_ROBUST)
         def __post_init__(self):
             self.enable_corruption = True
             self.concatenate_terms = True
@@ -914,8 +935,8 @@ class TerminationsCfg:
 # Events: tiered domain randomization (Ideal / Realistic / Robust)
 #
 # Structural events (robot reset) are identical across tiers.
-# Domain randomization (friction, mass, motor strength, mount offset,
-# goal noise) scales with realism level.
+# Domain randomization (friction, mass, motor strength, mount offset)
+# scales with realism level.
 # ---------------------------------------------------------------------------
 
 # Structural event shared by all tiers
@@ -930,6 +951,37 @@ _RESET_ROBOT = EventTerm(
 # one realization it produces, so the band is set here and nowhere else.
 _D555_MOUNT_ANGLE_REAL_DEG = 1.0
 _D555_MOUNT_ANGLE_ROBUST_DEG = 3.0
+# The housing's translation band per body axis, in metres; (0, 0, 0) draws nothing.
+_D555_MOUNT_TRANSLATION_REAL_M = (0.0, 0.0, 0.0)
+_D555_MOUNT_TRANSLATION_ROBUST_M = (0.0, 0.0, 0.0)
+
+# The payload on the chassis body: what the robot carries that the asset's mechanical chassis does not (the camera,
+# the motor controllers, the pack, the Jetson, the wiring). Its mass in kg, and the shift of body_link's centre of mass
+# it makes, m (p - c0) / (M0 + m) in body_link's frame (p the payload's centre of mass, M0 and c0 the body's). Added
+# once at startup through Isaac Lab's own terms, before the per-reset mass factor reads the masses; at 0 kg no term is
+# installed.
+_PAYLOAD_MASS_KG = 0.0
+_PAYLOAD_COM_SHIFT_M = (0.0, 0.0, 0.0)
+
+
+def _payload_terms() -> tuple[EventTerm | None, EventTerm | None]:
+    """The payload's two startup terms on body_link, or (None, None) at no payload."""
+    if _PAYLOAD_MASS_KG <= 0.0:
+        return None, None
+    body = SceneEntityCfg("robot", body_names="body_link")
+    mass = EventTerm(
+        func=mdp.randomize_rigid_body_mass, mode="startup",
+        params={"asset_cfg": body, "mass_distribution_params": (_PAYLOAD_MASS_KG, _PAYLOAD_MASS_KG),
+                "operation": "add", "recompute_inertia": True},
+    )
+    com = EventTerm(
+        func=mdp.randomize_rigid_body_com, mode="startup",
+        params={"asset_cfg": body, "com_range": {k: (v, v) for k, v in zip("xyz", _PAYLOAD_COM_SHIFT_M)}},
+    )
+    return mass, com
+
+
+_PAYLOAD_MASS_TERM, _PAYLOAD_COM_TERM = _payload_terms()
 
 # Referent-frame drift, one term per realism tier, declared last in every event
 # cfg that carries it: the draw it adds must not shift the random stream the
@@ -944,6 +996,26 @@ _SUBGOAL_DRIFT_ROBUST = EventTerm(
 )
 
 
+def _tf_age_term(contract) -> EventTerm | None:
+    """The TF-age reset event, after the drift's in each class so its draws follow the other events'; None where off."""
+    params = get_tf_age_params(contract)
+    return None if params is None else EventTerm(func=mdp.randomize_tf_age, mode="reset", params=params)
+
+
+_TF_AGE_REAL = _tf_age_term(REAL_ROBOT_CONTRACT)
+_TF_AGE_ROBUST = _tf_age_term(ROBUST_TRAINING_CONTRACT)
+
+
+def _outage_term(contract) -> EventTerm | None:
+    """The sensor-outage reset event, last in each class. It draws nothing at reset; None where off."""
+    params = get_outage_params(contract)
+    return None if params is None else EventTerm(func=mdp.randomize_sensor_outages, mode="reset", params=params)
+
+
+_OUTAGES_REAL = _outage_term(REAL_ROBOT_CONTRACT)
+_OUTAGES_ROBUST = _outage_term(ROBUST_TRAINING_CONTRACT)
+
+
 @configclass
 class EventsCfg_Ideal:
     """Ideal: no domain randomization. For debugging and ablation."""
@@ -954,9 +1026,12 @@ class EventsCfg_Ideal:
 class EventsCfg_Realistic:
     """Realistic: moderate domain randomization for sim-to-real transfer."""
     reset_robot = _RESET_ROBOT
+    add_payload_mass = _PAYLOAD_MASS_TERM
+    shift_payload_com = _PAYLOAD_COM_TERM
     randomize_friction = EventTerm(
-        func=mdp.randomize_friction, mode="reset",
-        params={"friction_range": (0.6, 1.2)},
+        func=mdp.randomize_wheel_grip, mode="reset",
+        params={"grip_range": (0.55, 0.85), "floor_friction": _FLOOR_FRICTION, "dynamic_ratio": 0.9,
+                "chassis_mode": "same", "chassis_friction": _FLOOR_FRICTION, "chassis_friction_range": None},
     )
     randomize_mass = EventTerm(
         func=mdp.randomize_mass, mode="reset",
@@ -968,22 +1043,23 @@ class EventsCfg_Realistic:
     )
     randomize_d555_mount = EventTerm(
         func=mdp.randomize_d555_mount_offset, mode="reset",
-        params={"max_angle_deg": _D555_MOUNT_ANGLE_REAL_DEG},
-    )
-    randomize_goal_noise = EventTerm(
-        func=mdp.randomize_goal_noise, mode="reset",
-        params={"command_name": "goal_command", "noise_std": 0.15},
+        params={"max_angle_deg": _D555_MOUNT_ANGLE_REAL_DEG, "max_translation_m": _D555_MOUNT_TRANSLATION_REAL_M},
     )
     randomize_subgoal_drift = _SUBGOAL_DRIFT_REAL
+    randomize_tf_age = _TF_AGE_REAL
+    randomize_sensor_outages = _OUTAGES_REAL
 
 
 @configclass
 class EventsCfg_Robust:
     """Robust: aggressive domain randomization for worst-case robustness."""
     reset_robot = _RESET_ROBOT
+    add_payload_mass = _PAYLOAD_MASS_TERM
+    shift_payload_com = _PAYLOAD_COM_TERM
     randomize_friction = EventTerm(
-        func=mdp.randomize_friction, mode="reset",
-        params={"friction_range": (0.3, 1.5)},
+        func=mdp.randomize_wheel_grip, mode="reset",
+        params={"grip_range": (0.40, 1.00), "floor_friction": _FLOOR_FRICTION, "dynamic_ratio": 0.9,
+                "chassis_mode": "same", "chassis_friction": _FLOOR_FRICTION, "chassis_friction_range": None},
     )
     randomize_mass = EventTerm(
         func=mdp.randomize_mass, mode="reset",
@@ -995,13 +1071,11 @@ class EventsCfg_Robust:
     )
     randomize_d555_mount = EventTerm(
         func=mdp.randomize_d555_mount_offset, mode="reset",
-        params={"max_angle_deg": _D555_MOUNT_ANGLE_ROBUST_DEG},
-    )
-    randomize_goal_noise = EventTerm(
-        func=mdp.randomize_goal_noise, mode="reset",
-        params={"command_name": "goal_command", "noise_std": 0.35},
+        params={"max_angle_deg": _D555_MOUNT_ANGLE_ROBUST_DEG, "max_translation_m": _D555_MOUNT_TRANSLATION_ROBUST_M},
     )
     randomize_subgoal_drift = _SUBGOAL_DRIFT_ROBUST
+    randomize_tf_age = _TF_AGE_ROBUST
+    randomize_sensor_outages = _OUTAGES_ROBUST
 
 
 @configclass
@@ -1096,9 +1170,12 @@ class EventsCfg_Infinigen_Realistic:
     reset_robot = _RESET_ROBOT_INFINIGEN
     lift_ground = _LIFT_GROUND_INFINIGEN
     stamp_d555_opencv_pinhole = _STAMP_D555_OPENCV_PINHOLE
+    add_payload_mass = _PAYLOAD_MASS_TERM
+    shift_payload_com = _PAYLOAD_COM_TERM
     randomize_friction = EventTerm(
-        func=mdp.randomize_friction, mode="reset",
-        params={"friction_range": (0.6, 1.2)},
+        func=mdp.randomize_wheel_grip, mode="reset",
+        params={"grip_range": (0.55, 0.85), "floor_friction": _FLOOR_FRICTION, "dynamic_ratio": 0.9,
+                "chassis_mode": "same", "chassis_friction": _FLOOR_FRICTION, "chassis_friction_range": None},
     )
     randomize_mass = EventTerm(
         func=mdp.randomize_mass, mode="reset",
@@ -1110,13 +1187,11 @@ class EventsCfg_Infinigen_Realistic:
     )
     randomize_d555_mount = EventTerm(
         func=mdp.randomize_d555_mount_offset, mode="reset",
-        params={"max_angle_deg": _D555_MOUNT_ANGLE_REAL_DEG},
-    )
-    randomize_goal_noise = EventTerm(
-        func=mdp.randomize_goal_noise, mode="reset",
-        params={"command_name": "goal_command", "noise_std": 0.15},
+        params={"max_angle_deg": _D555_MOUNT_ANGLE_REAL_DEG, "max_translation_m": _D555_MOUNT_TRANSLATION_REAL_M},
     )
     randomize_subgoal_drift = _SUBGOAL_DRIFT_REAL
+    randomize_tf_age = _TF_AGE_REAL
+    randomize_sensor_outages = _OUTAGES_REAL
 
 
 @configclass
@@ -1125,9 +1200,12 @@ class EventsCfg_Infinigen_Robust:
     reset_robot = _RESET_ROBOT_INFINIGEN
     lift_ground = _LIFT_GROUND_INFINIGEN
     stamp_d555_opencv_pinhole = _STAMP_D555_OPENCV_PINHOLE
+    add_payload_mass = _PAYLOAD_MASS_TERM
+    shift_payload_com = _PAYLOAD_COM_TERM
     randomize_friction = EventTerm(
-        func=mdp.randomize_friction, mode="reset",
-        params={"friction_range": (0.3, 1.5)},
+        func=mdp.randomize_wheel_grip, mode="reset",
+        params={"grip_range": (0.40, 1.00), "floor_friction": _FLOOR_FRICTION, "dynamic_ratio": 0.9,
+                "chassis_mode": "same", "chassis_friction": _FLOOR_FRICTION, "chassis_friction_range": None},
     )
     randomize_mass = EventTerm(
         func=mdp.randomize_mass, mode="reset",
@@ -1139,13 +1217,11 @@ class EventsCfg_Infinigen_Robust:
     )
     randomize_d555_mount = EventTerm(
         func=mdp.randomize_d555_mount_offset, mode="reset",
-        params={"max_angle_deg": _D555_MOUNT_ANGLE_ROBUST_DEG},
-    )
-    randomize_goal_noise = EventTerm(
-        func=mdp.randomize_goal_noise, mode="reset",
-        params={"command_name": "goal_command", "noise_std": 0.35},
+        params={"max_angle_deg": _D555_MOUNT_ANGLE_ROBUST_DEG, "max_translation_m": _D555_MOUNT_TRANSLATION_ROBUST_M},
     )
     randomize_subgoal_drift = _SUBGOAL_DRIFT_ROBUST
+    randomize_tf_age = _TF_AGE_ROBUST
+    randomize_sensor_outages = _OUTAGES_ROBUST
 
 
 @configclass
@@ -1473,8 +1549,8 @@ class StraferSceneCfg_ProcRoom(InteractiveSceneCfg):
         terrain_type="plane",
         collision_group=-1,
         physics_material=sim_utils.RigidBodyMaterialCfg(
-            static_friction=0.5,
-            dynamic_friction=0.5,
+            static_friction=_FLOOR_FRICTION,
+            dynamic_friction=_FLOOR_FRICTION,
             restitution=0.0,
         ),
         debug_vis=False,
@@ -1537,8 +1613,8 @@ class StraferSceneCfg_ProcRoomPerception(InteractiveSceneCfg):
         terrain_type="plane",
         collision_group=-1,
         physics_material=sim_utils.RigidBodyMaterialCfg(
-            static_friction=0.5,
-            dynamic_friction=0.5,
+            static_friction=_FLOOR_FRICTION,
+            dynamic_friction=_FLOOR_FRICTION,
             restitution=0.0,
         ),
         debug_vis=False,
@@ -1585,8 +1661,8 @@ class StraferSceneCfg_ProcRoom_NoCam(InteractiveSceneCfg):
         terrain_type="plane",
         collision_group=-1,
         physics_material=sim_utils.RigidBodyMaterialCfg(
-            static_friction=0.5,
-            dynamic_friction=0.5,
+            static_friction=_FLOOR_FRICTION,
+            dynamic_friction=_FLOOR_FRICTION,
             restitution=0.0,
         ),
         debug_vis=False,
@@ -1715,9 +1791,12 @@ class EventsCfg_ProcRoom_Realistic:
     randomize_difficulty = _RANDOMIZE_PROC_ROOM_DIFFICULTY
     generate_room = _GENERATE_PROC_ROOM
     reset_robot = _RESET_ROBOT_PROC_ROOM
+    add_payload_mass = _PAYLOAD_MASS_TERM
+    shift_payload_com = _PAYLOAD_COM_TERM
     randomize_friction = EventTerm(
-        func=mdp.randomize_friction, mode="reset",
-        params={"friction_range": (0.6, 1.2)},
+        func=mdp.randomize_wheel_grip, mode="reset",
+        params={"grip_range": (0.55, 0.85), "floor_friction": _FLOOR_FRICTION, "dynamic_ratio": 0.9,
+                "chassis_mode": "same", "chassis_friction": _FLOOR_FRICTION, "chassis_friction_range": None},
     )
     randomize_mass = EventTerm(
         func=mdp.randomize_mass, mode="reset",
@@ -1729,11 +1808,11 @@ class EventsCfg_ProcRoom_Realistic:
     )
     randomize_d555_mount = EventTerm(
         func=mdp.randomize_d555_mount_offset, mode="reset",
-        params={"max_angle_deg": _D555_MOUNT_ANGLE_REAL_DEG},
+        params={"max_angle_deg": _D555_MOUNT_ANGLE_REAL_DEG, "max_translation_m": _D555_MOUNT_TRANSLATION_REAL_M},
     )
-    # Goal noise disabled for initial training (Phase 1).
-    # Re-enable with noise_std=0.15 for Phase 3 robustness hardening.
     randomize_subgoal_drift = _SUBGOAL_DRIFT_REAL
+    randomize_tf_age = _TF_AGE_REAL
+    randomize_sensor_outages = _OUTAGES_REAL
 
 
 @configclass
@@ -1742,9 +1821,12 @@ class EventsCfg_ProcRoom_Robust:
     randomize_difficulty = _RANDOMIZE_PROC_ROOM_DIFFICULTY
     generate_room = _GENERATE_PROC_ROOM
     reset_robot = _RESET_ROBOT_PROC_ROOM
+    add_payload_mass = _PAYLOAD_MASS_TERM
+    shift_payload_com = _PAYLOAD_COM_TERM
     randomize_friction = EventTerm(
-        func=mdp.randomize_friction, mode="reset",
-        params={"friction_range": (0.3, 1.5)},
+        func=mdp.randomize_wheel_grip, mode="reset",
+        params={"grip_range": (0.40, 1.00), "floor_friction": _FLOOR_FRICTION, "dynamic_ratio": 0.9,
+                "chassis_mode": "same", "chassis_friction": _FLOOR_FRICTION, "chassis_friction_range": None},
     )
     randomize_mass = EventTerm(
         func=mdp.randomize_mass, mode="reset",
@@ -1756,13 +1838,11 @@ class EventsCfg_ProcRoom_Robust:
     )
     randomize_d555_mount = EventTerm(
         func=mdp.randomize_d555_mount_offset, mode="reset",
-        params={"max_angle_deg": _D555_MOUNT_ANGLE_ROBUST_DEG},
-    )
-    randomize_goal_noise = EventTerm(
-        func=mdp.randomize_goal_noise, mode="reset",
-        params={"command_name": "goal_command", "noise_std": 0.35},
+        params={"max_angle_deg": _D555_MOUNT_ANGLE_ROBUST_DEG, "max_translation_m": _D555_MOUNT_TRANSLATION_ROBUST_M},
     )
     randomize_subgoal_drift = _SUBGOAL_DRIFT_ROBUST
+    randomize_tf_age = _TF_AGE_ROBUST
+    randomize_sensor_outages = _OUTAGES_ROBUST
 
 
 # The enclosed room's event terms: difficulty drawn on levels 4-7, and the
@@ -1879,6 +1959,9 @@ _SUBGOAL_MAX_OFF_PATH_M = INFLATION_CELLS * GRID_RES  # 0.3 m
 # distance. The training workflow is train-on-robust, evaluate-on-realistic.
 _SUBGOAL_REAL_LOOKAHEAD_BAND = (0.9, 1.1)
 _SUBGOAL_ROBUST_LOOKAHEAD_BAND = (0.7, 1.3)
+# The subgoal command's replan period per tier (None plans once at reset), from the contract.
+_SUBGOAL_REAL_REPLAN_PERIOD_S = get_replan_period(REAL_ROBOT_CONTRACT)
+_SUBGOAL_ROBUST_REPLAN_PERIOD_S = get_replan_period(ROBUST_TRAINING_CONTRACT)
 
 
 @configclass
@@ -2000,13 +2083,44 @@ class RewardsCfg_ProcRoom_Subgoal_Depth(RewardsCfg_ProcRoom_Subgoal):
     )
 
 
+# The subgoal episode's time-out. The reference scale and the turn rate are the deploy node's speed cap: NAV_VEL_SCALE
+# of the chassis maximum, and its angular speed NAV_ANGULAR_VEL. 11.87 s + 1.53 s per metre of the installed path are
+# measured, not derived: a trained policy's completion bound under that cap (a least-squares slope in the arc, and the
+# intercept that puts 99 % of completions under it). The planned path's total turning is added as an in-place turn at
+# the turn rate; below the reference scale the whole bound stretches by reference / s. A retune of the node's caps
+# moves the two derived values and fails the time-out's tests, which pin all four, until the bound is measured again
+# at the new cap. The limit is never below the env's episode length, and above it never past the larger of that and
+# POLICY_MISSION_TIMEOUT_S, the node's bound on one goal.
+_SUBGOAL_TIME_OUT_INTERCEPT_S = 11.87
+_SUBGOAL_TIME_OUT_PER_M_S = 1.53
+_SUBGOAL_TIME_OUT_TURN_RATE_RAD_S = NAV_ANGULAR_VEL
+_SUBGOAL_TIME_OUT_REFERENCE_SCALE = NAV_VEL_SCALE
+
+
 @configclass
 class TerminationsCfg_ProcRoom_Subgoal(TerminationsCfg):
     """Terminations for the ProcRoom subgoal objective.
 
     Episodes end on path completion, off-path divergence, sustained
-    collision (ProcRoom-tight threshold), robot flip, or timeout.
+    collision (ProcRoom-tight threshold), robot flip, or a time-out scaled to
+    the path's length and turning and the episode's speed cap (``time_out``,
+    which replaces the inherited fixed one under the same name and stays a
+    time-out).
     """
+
+    time_out = DoneTerm(
+        func=mdp.path_time_out,
+        time_out=True,
+        params={
+            "command_name": "goal_command",
+            "action_name": "wheel_velocities",
+            "intercept_s": _SUBGOAL_TIME_OUT_INTERCEPT_S,
+            "time_per_m_s": _SUBGOAL_TIME_OUT_PER_M_S,
+            "turn_rate_rad_s": _SUBGOAL_TIME_OUT_TURN_RATE_RAD_S,
+            "reference_speed_scale": _SUBGOAL_TIME_OUT_REFERENCE_SCALE,
+            "ceiling_s": POLICY_MISSION_TIMEOUT_S,
+        },
+    )
 
     path_complete = DoneTerm(
         func=mdp.path_complete,

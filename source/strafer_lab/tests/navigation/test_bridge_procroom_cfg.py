@@ -144,3 +144,23 @@ def test_scene_class_keeps_both_cameras_and_procroom_replication(cfg):
     assert hasattr(scene, "room_primitives")
     # ProcRoom rooms are per-env replicated primitives, so physics replicates.
     assert scene.replicate_physics is True
+
+
+def test_the_sim_in_the_loop_override_drops_the_policy_depth_terms_sensor_function(cfg):
+    """The variant composes the depth term's sensor function as its tier does, and the sim-in-the-loop runtime override,
+    which reads no policy observation, drops it."""
+    import copy
+    import sys
+    from pathlib import Path
+
+    scripts = Path(__file__).resolve().parents[2] / "scripts"
+    if str(scripts) not in sys.path:
+        sys.path.insert(0, str(scripts))
+    import run_sim_in_the_loop as rsil
+
+    assert cfg.events.randomize_d555_sensor is not None
+    bridged = copy.deepcopy(cfg)
+    rsil._apply_sim_in_the_loop_overrides(
+        bridged, pin_yaw=0.0, disable_terminations=False, decimation=bridged.decimation, render_interval=None
+    )
+    assert bridged.events.randomize_d555_sensor is None

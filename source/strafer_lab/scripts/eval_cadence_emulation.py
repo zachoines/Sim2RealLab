@@ -1508,8 +1508,8 @@ def main() -> None:
         env_cfg.episode_length_s = args.episode_length_s
     if args.disable_obs_corruption:
         env_cfg.observations.policy.enable_corruption = False
-        # The depth term's sensor function runs inside the term, outside the corruption switch;
-        # dropping its event is what RealismCfg(depth_sensor=False) does at composition.
+        # The depth term's sensor function runs inside the term, outside the corruption switch,
+        # so its event is dropped too.
         if hasattr(env_cfg.events, "randomize_d555_sensor"):
             env_cfg.events.randomize_d555_sensor = None
 

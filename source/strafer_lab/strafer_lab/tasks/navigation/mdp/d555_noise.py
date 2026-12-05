@@ -4,26 +4,47 @@
 """The D555's depth noise, in disparity pixels of the 640-wide stream, on the clean rendered frame.
 
 The real sensor's depth error is not independent per pixel. Four terms make it up, each driven by the clean render's
-geometry: the incidence cosine ``cos φ`` from the back-projected surface normals, and the disparity gradient
-``G = |∇d|`` with ``d = f·B / z``.
+geometry:
 
-- **A temporal field T**, fresh at each step and white in time, but correlated in space: an exponential correlation
-  along the rows and a box down the columns, with a white share and a lognormal scale field for its heavy tail. Its
-  amplitude is ``σ_T = a_T · σ_T0 · cos φ^(−p) · (1 + r · cos 2π frac(d))``.
-- **A static field S**, drawn at each reset and held for the episode in the image (or, per env, decaying with a time
-  constant), streaked along the rows. Its amplitude is ``σ_S = a_S · min(σ_S0 + k · G, σ_S,max)``, plus a sub-pixel
-  locking ripple ``a_S · b · sin 2π frac(d)``.
-- **The disparity lattice.** The noisy disparity is rounded to 1/32 px through the measured sub-pixel occupancy (some
-  sub-pixel codes never occur), each bin centred on its code so the rounding adds no bias, and the depth to the
-  millimetre, as Z16 carries it.
-- **Invalid blobs**, with probability ``p = p_b + p_ref · (c_ref / cos φ)^k`` clipped at ``p_max``. The base ``p_b`` is
-  the surface's: ``p_base`` on a surface facing the camera or a wall, rising linearly to ``p_floor`` as the vertical
-  disparity gradient ``G_v = ∂d/∂v`` reaches the floor's, plus a rim ``p_rim · exp(−e / λ)`` within 16 px of a depth
-  edge (a disparity jump between neighbouring pixels), ``e`` the chessboard distance to it. They are split into
-  flickering speckle (a two-scale Gaussian
-  field with an AR(1) memory per step and a static share held for the episode) and static grazing dropout (a coarse
-  field held for the episode), each thresholded at its own share. At the centres the speckle field is drawn fresh at
-  every step around its static share: each pixel's rate is set per episode, and its draws have no memory.
+- **A temporal field T**, fresh at each step and white in time, but correlated in space: exponential over ``L_T``
+  along the rows and a box ``w_T`` tall down the columns, with a white share and a lognormal scale field for its heavy
+  tail. Its amplitude is ``σ_T = a_T · σ_T0 · cos φ^(−γ) · (1 + r · cos 2π frac(d))``.
+- **A static field S**, drawn at each reset and held for the episode in the image (or, per env, an AR(1) with a time
+  constant), exponential over ``L_Sx`` along the rows and ``L_Sy`` down the columns. Its amplitude is
+  ``σ_S = a_S · min(σ_S0 + k · G, σ_Smax)``, plus a sub-pixel locking ripple ``a_S · b · sin 2π frac(d)``.
+- **The disparity lattice.** ``d + S + T`` goes to its nearest code ``n`` on the 1/N px lattice and reads
+  ``⌊n / N⌋ + LUT[n mod N] / N``: each bin centred on its code and mapped through the measured sub-pixel occupancy,
+  so some codes never occur and the rounding adds no bias. The depth ``f·B`` over it is rounded to the millimetre, as
+  Z16 carries it.
+- **Invalid blobs**, with probability ``p = p_b + p_ref · (c_ref / cos φ)^k_g`` clipped at ``p_max``, on the base share
+  ``p_b = p_base + (p_floor − p_base) · clip(G_v / G_floor, 0, 1) + p_rim · exp(−e / λ)``, the rim 0 beyond ``e_max``.
+  The base share and a share ``f_s`` of the grazing excess flicker as speckle: a two-scale Gaussian field with an
+  AR(1) memory per step and a share held for the episode. The rest is static grazing dropout, a coarse field held for
+  the episode. Each field is thresholded at its own share. At the centres the speckle field is drawn fresh at every
+  step around its held share: each pixel's rate is set per episode, and its draws have no memory.
+
+Where, per pixel (``u`` along the row, ``v`` down the column), with the ``D555NoiseCfg`` field in brackets:
+
+- ``z`` the clean depth, m; ``d = f·B / z`` its disparity, px, ``f·B`` the focal length (px) times the stereo
+  baseline (m), per env; ``frac(d) = d − ⌊d⌋``, its sub-pixel phase; ``cos φ`` the cosine between the camera ray and
+  the surface normal, from the back-projected depth [floored at ``cos_min``]; ``G = |∇d|`` the disparity gradient, px
+  per px [capped at ``grad_max``]; ``G_v = ∂d/∂v`` its signed vertical part, positive where the disparity grows down
+  the image, as on a floor; ``e`` the chessboard distance, px, to the nearest depth edge, a disparity jump between
+  4-neighbours above [``hole_edge_jump_px``].
+- T: ``a_T`` the env's scale, drawn at each reset [``amp_t_range``]; ``σ_T0`` the amplitude at normal incidence
+  [``t_sigma0_px``]; ``γ`` the growth with incidence [``t_angle_exponent``]; ``r`` the swing with the sub-pixel phase
+  [``t_phase_ripple``]; ``L_T`` [``t_length_x_px``]; ``w_T`` [``t_width_y_px``].
+- S: ``a_S`` the env's scale, drawn at each reset [``amp_s_range``]; ``σ_S0`` the amplitude where ``G`` is 0
+  [``s_sigma0_px``]; ``k`` the growth, px per px/px of ``G`` [``s_slope_gain``]; ``σ_Smax`` the ceiling
+  [``s_sigma_max_px``]; ``b`` the ripple's amplitude [``s_phase_bias_px``]; ``L_Sx``, ``L_Sy`` [``s_length_x_px``,
+  ``s_length_y_px``].
+- The lattice: ``N`` the codes per px [``lattice_steps_per_px``]; ``LUT`` [``lattice_lut``].
+- The blobs: ``p_base`` the share on a surface facing the camera, or a wall [``hole_p_base``]; ``p_floor`` the floor's
+  [``hole_p_floor``]; ``G_floor`` the ``G_v``, px per row, from which a surface takes ``p_floor`` in full
+  [``hole_floor_grad_px``]; ``p_rim`` the share at a depth edge's own pixels [``hole_rim_p0``]; ``λ`` the rim's decay
+  length, px [``hole_rim_length_px``]; ``e_max`` its reach, px [``hole_rim_reach_px``]; ``p_ref`` the grazing excess at
+  the incidence cosine ``c_ref`` [``hole_p_ref``, ``hole_c_ref``]; ``k_g`` its exponent [``hole_k_graze``]; ``p_max``
+  the ceiling [``hole_p_max``]; ``f_s`` [``hole_f_speckle``].
 
 A pixel at or beyond the far clamp gets no noise. The invalid blobs are added to the stereo validity's mask, and every
 draw comes from the process's own generator.
@@ -43,8 +64,11 @@ from strafer_shared.constants import D555_MEASURED_FX_PX, PERCEPTION_HEIGHT, PER
 
 LATTICE_OCCUPANCY_LUT = (1, 2, 2, 4, 5, 7, 8, 9, 9, 10, 11, 12, 13, 13, 14, 14,
                          16, 16, 17, 17, 18, 19, 20, 21, 23, 24, 26, 27, 29, 29, 30, 31)
-"""Sub-pixel code (of 32) a disparity's 1/32 px bin maps to, the bin centred on its own code: the inverse of the unit's
-measured occupancy."""
+"""Sub-pixel code (of 32) a disparity's 1/32 px bin maps to, the bin centred on its own code. Entry ``i`` is the inverse
+CDF, at the quantile ``(i + ½) / 32``, of the share of each sub-pixel code one unit emitted on static scenes at
+1.25-2.4 m, where each lattice point has a Z16 code of its own (two further poses give the same table but for one or
+two entries, each one code off). So the five codes the unit never emits (0, 3, 6, 25, 28) never occur, and every
+other code takes 0, 1 or 2 bins, within one bin of its share: seven take two, and 15 and 22 take none."""
 
 
 @dataclass(frozen=True)
@@ -68,7 +92,7 @@ class D555NoiseCfg:
     """T's amplitude at normal incidence, in px."""
 
     t_angle_exponent: float = 0.269
-    """T's growth with incidence: σ_T ∝ cos φ^(−p)."""
+    """T's growth with incidence: σ_T ∝ cos φ^(−γ)."""
 
     t_phase_ripple: float = 0.237
     """T's relative swing with the disparity's sub-pixel phase."""
@@ -106,8 +130,12 @@ class D555NoiseCfg:
     s_phase_bias_px: float = 0.056
     """S's sub-pixel locking ripple, in px."""
 
+    lattice_steps_per_px: int = 32
+    """Codes per disparity px: the unit's depths sit on a lattice of 1/32 px at an f·B 0.1 % under the nominal. A
+    non-empty ``lattice_lut`` has one entry per code."""
+
     lattice_lut: tuple[int, ...] = LATTICE_OCCUPANCY_LUT
-    """Sub-pixel code per fractional bin; an empty tuple rounds plainly to 1/32 px."""
+    """Sub-pixel code per fractional bin; an empty tuple rounds plainly to the lattice."""
 
     round_to_mm: bool = True
     """Round the depth to the millimetre, as Z16 does."""
@@ -131,6 +159,10 @@ class D555NoiseCfg:
 
     hole_rim_length_px: float = 1.8
     """The rim's decay: the share falls as ``exp(−e / length)`` with the chessboard distance ``e`` to the edge, in px."""
+
+    hole_rim_reach_px: int = 16
+    """The rim's reach, in px: beyond it the rim adds nothing. The span the rim was fitted over; at the fitted decay
+    the share there is under 1e-4."""
 
     hole_edge_jump_px: float = 2.0
     """The disparity jump between neighbouring pixels, in px, that makes a depth edge."""
@@ -201,6 +233,10 @@ class D555NoiseCfg:
     patch_sigma_px: float = 20.0
     """The patch field's Gaussian sigma, in px."""
 
+    def __post_init__(self):
+        if self.lattice_lut and len(self.lattice_lut) != self.lattice_steps_per_px:
+            raise ValueError("lattice_lut needs one entry per lattice code")
+
 
 def surface_geometry(depth: torch.Tensor, fb: torch.Tensor, cfg: D555NoiseCfg):
     """Disparity, incidence cosine, disparity gradient and its signed vertical part (positive where the disparity grows
@@ -256,13 +292,9 @@ def _gauss_kernel(sigma: float, device, dtype) -> torch.Tensor:
     return k / k.sum()
 
 
-_RIM_REACH_PX = 16
-"""How far from a depth edge the rim reaches, in px."""
-
-
-def edge_distance(disparity: torch.Tensor, jump_px: float) -> torch.Tensor:
+def edge_distance(disparity: torch.Tensor, jump_px: float, reach_px: int) -> torch.Tensor:
     """Chessboard distance, in px, from each pixel of ``(N, H, W)`` disparity to the nearest depth edge: both pixels of
-    a jump above ``jump_px`` between 4-neighbours. Beyond the rim's reach it reads ``_RIM_REACH_PX + 1``.
+    a jump above ``jump_px`` between 4-neighbours. Beyond ``reach_px`` it reads ``reach_px + 1``.
 
     Each dilation of the edges contains the one before it, so the distance is the reach plus one, less the number of
     dilations (the 0th to the reach-th) that cover the pixel. The 0/1 masks are exact in half precision."""
@@ -275,17 +307,25 @@ def edge_distance(disparity: torch.Tensor, jump_px: float) -> torch.Tensor:
     edge[..., :-1, :] |= jv
     grown = edge[:, None].to(torch.float16)
     covered = grown[:, 0].clone()
-    for _ in range(_RIM_REACH_PX):
+    for _ in range(reach_px):
         grown = F.max_pool2d(grown, 3, stride=1, padding=1)
         covered += grown[:, 0]
-    return (float(_RIM_REACH_PX + 1) - covered).to(disparity.dtype)
+    return (float(reach_px + 1) - covered).to(disparity.dtype)
 
 
-def _ar1(prev: torch.Tensor, fresh: torch.Tensor, rho: float) -> torch.Tensor:
-    """One AR(1) step at unit variance: ``rho`` · prev + √(1 − rho²) · fresh, which at ``rho`` 0 is ``fresh``."""
+def _ar1(prev: torch.Tensor, fresh: torch.Tensor, rho: float | torch.Tensor) -> torch.Tensor:
+    """One AR(1) step at unit variance: ``rho`` · prev + √(1 − rho²) · fresh. ``rho`` is a number, which at 0 gives
+    ``fresh``, or a tensor that broadcasts over ``prev`` (one per env)."""
+    if isinstance(rho, torch.Tensor):
+        return rho * prev + torch.sqrt(1 - rho * rho) * fresh
     if rho == 0:
         return fresh
     return rho * prev + math.sqrt(1 - rho * rho) * fresh
+
+
+_MIN_SIGMA_CELLS = 0.3
+"""Floor on a coarse field's Gaussian sigma, in coarse cells: a zero sigma would divide by zero, and at 0.3 the kernel
+is a single tap to within 1 %."""
 
 
 def _unit(x: torch.Tensor) -> torch.Tensor:
@@ -313,7 +353,8 @@ class D555NoiseProcess:
         self.s_unit = z()
         self.hole_long, self.hole_short, self.hole_static, self.graze = z(), z(), z(), z()
         self.patch = torch.zeros(num_envs, h, w, dtype=torch.bool, device=device)
-        self._lut = (torch.tensor(cfg.lattice_lut, dtype=torch.float32, device=device) / 32.0
+        self._steps = float(cfg.lattice_steps_per_px)
+        self._lut = (torch.tensor(cfg.lattice_lut, dtype=torch.float32, device=device) / self._steps
                      if cfg.lattice_lut else None)
 
     # --- unit fields -------------------------------------------------------------------------------------------------
@@ -342,8 +383,8 @@ class D555NoiseProcess:
     def _coarse(self, n: int, sigma_y: float, sigma_x: float, grid_shape) -> torch.Tensor:
         """A smooth field on the coarse grid, Gaussian-smoothed (sigmas in coarse cells), bilinearly up to the frame."""
         gh, gw = grid_shape
-        ky = _gauss_kernel(max(sigma_y, 0.3), self.device, torch.float32)
-        kx = _gauss_kernel(max(sigma_x, 0.3), self.device, torch.float32)
+        ky = _gauss_kernel(max(sigma_y, _MIN_SIGMA_CELLS), self.device, torch.float32)
+        kx = _gauss_kernel(max(sigma_x, _MIN_SIGMA_CELLS), self.device, torch.float32)
         noise = self._randn(n, gh + len(ky) - 1, gw + len(kx) - 1)
         return _conv_cols(_conv_rows(noise, kx), ky)
 
@@ -423,11 +464,12 @@ class D555NoiseProcess:
 
     # --- one frame ---------------------------------------------------------------------------------------------------
     def _quantise(self, disparity: torch.Tensor) -> torch.Tensor:
+        s = self._steps
         if self._lut is None:
-            return torch.round(disparity * 32.0) / 32.0
-        nearest = torch.floor(disparity * 32.0 + 0.5)  # the bin centred on each 1/32 px code
-        whole = torch.floor(nearest / 32.0)
-        return whole + self._lut[(nearest - 32.0 * whole).long()]
+            return torch.round(disparity * s) / s
+        nearest = torch.floor(disparity * s + 0.5)  # the bin centred on each code
+        whole = torch.floor(nearest / s)
+        return whole + self._lut[(nearest - s * whole).long()]
 
     def step(self, depth: torch.Tensor, fb: torch.Tensor, max_depth: float) -> tuple[torch.Tensor, torch.Tensor]:
         """The noisy depth and the invalid blobs of one ``(N, H, W)`` clean frame; a pixel with no return reads
@@ -456,11 +498,11 @@ class D555NoiseProcess:
         if len(decaying):
             rho = self.s_rho[decaying].reshape(-1, 1, 1)
             fresh = self._exp_field(len(decaying), c.s_length_x_px, c.s_length_y_px)
-            self.s_unit[decaying] = rho * self.s_unit[decaying] + torch.sqrt(1 - rho * rho) * fresh
+            self.s_unit[decaying] = _ar1(self.s_unit[decaying], fresh, rho)
         sigma_s = amp_s * torch.clamp(c.s_sigma0_px + c.s_slope_gain * grad_c, max=c.s_sigma_max_px)
         static = sigma_s * self.s_unit + amp_s * c.s_phase_bias_px * torch.sin(phase)
 
-        noisy = self._quantise(disparity + static + sigma_t * t_unit).clamp(min=1.0 / 32.0)
+        noisy = self._quantise(disparity + static + sigma_t * t_unit).clamp(min=1.0 / self._steps)
         z = fb.reshape(-1, 1, 1) / noisy
         if c.round_to_mm:
             z = torch.round(z * 1000.0) / 1000.0
@@ -470,8 +512,9 @@ class D555NoiseProcess:
         floor = (grad_v / c.hole_floor_grad_px).clamp(0.0, 1.0)
         base = c.hole_p_base + (c.hole_p_floor - c.hole_p_base) * floor
         if c.hole_rim_p0 > 0:
-            e = edge_distance(disparity, c.hole_edge_jump_px)
-            base = base + torch.where(e <= _RIM_REACH_PX, c.hole_rim_p0 * torch.exp(-e / c.hole_rim_length_px), 0.0)
+            e = edge_distance(disparity, c.hole_edge_jump_px, c.hole_rim_reach_px)
+            in_reach = e <= c.hole_rim_reach_px
+            base = base + torch.where(in_reach, c.hole_rim_p0 * torch.exp(-e / c.hole_rim_length_px), 0.0)
         prob = (base + c.hole_p_ref * (c.hole_c_ref / cos_c) ** c.hole_k_graze).clamp(1e-6, c.hole_p_max)
         # the base share (the surface's, the rim's) flickers in full; the ceiling holds the grazing excess's part
         p_speckle = torch.minimum(base + c.hole_f_speckle * (prob - base), base.clamp(min=c.hole_p_speckle_max))
@@ -486,7 +529,6 @@ class D555NoiseProcess:
         if c.hole_m_static > 0:
             field = math.sqrt(1 - c.hole_m_static) * field + math.sqrt(c.hole_m_static) * self.hole_static
         if c.graze_rho < 1.0:
-            g = c.graze_rho
-            self.graze = g * self.graze + math.sqrt(1 - g * g) * self._smooth_unit(n, c.graze_sigma_px)
+            self.graze = _ar1(self.graze, self._smooth_unit(n, c.graze_sigma_px), c.graze_rho)
         blobs = (field > thr_speckle) | (self.graze > thr_static) | self.patch
         return z, blobs

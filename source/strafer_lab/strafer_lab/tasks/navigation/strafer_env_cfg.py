@@ -57,6 +57,7 @@ from strafer_shared.constants import (
     POLICY_MISSION_TIMEOUT_S,
     POLICY_SIM_DT,
     TRACK_WIDTH,
+    WHEEL_AXIS_SIGNS,
     WHEEL_BASE,
     WHEEL_RADIUS,
 )
@@ -450,7 +451,7 @@ class ActionsCfg_Ideal:
     wheel_velocities = mdp.MecanumWheelActionCfg(
         asset_name="robot",
         joint_names=["wheel_1_drive", "wheel_2_drive", "wheel_3_drive", "wheel_4_drive"],
-        wheel_axis_signs=(-1.0, 1.0, -1.0, 1.0),
+        wheel_axis_signs=WHEEL_AXIS_SIGNS,
         wheel_radius=WHEEL_RADIUS,
         wheel_base=WHEEL_BASE,
         track_width=TRACK_WIDTH,
@@ -464,7 +465,7 @@ class ActionsCfg_Realistic:
     wheel_velocities = mdp.MecanumWheelActionCfg(
         asset_name="robot",
         joint_names=["wheel_1_drive", "wheel_2_drive", "wheel_3_drive", "wheel_4_drive"],
-        wheel_axis_signs=(-1.0, 1.0, -1.0, 1.0),
+        wheel_axis_signs=WHEEL_AXIS_SIGNS,
         wheel_radius=WHEEL_RADIUS,
         wheel_base=WHEEL_BASE,
         track_width=TRACK_WIDTH,
@@ -478,7 +479,7 @@ class ActionsCfg_Robust:
     wheel_velocities = mdp.MecanumWheelActionCfg(
         asset_name="robot",
         joint_names=["wheel_1_drive", "wheel_2_drive", "wheel_3_drive", "wheel_4_drive"],
-        wheel_axis_signs=(-1.0, 1.0, -1.0, 1.0),
+        wheel_axis_signs=WHEEL_AXIS_SIGNS,
         wheel_radius=WHEEL_RADIUS,
         wheel_base=WHEEL_BASE,
         track_width=TRACK_WIDTH,

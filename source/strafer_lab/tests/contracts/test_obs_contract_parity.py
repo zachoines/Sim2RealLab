@@ -1,7 +1,7 @@
 """Parity tests for the policy observation contract.
 
 The `body_velocity_xy` obs term must mirror the real-robot signal chain
-(USD wheel joint velocity -> mecanum inverse FK -> body twist), matching
+(the wheel rates in the motor frame -> mecanum inverse FK -> body twist), matching
 what the Jetson chassis driver computes for ``/strafer/odom`` from
 ``/strafer/joint_states.velocity``. Historically this term read
 ``robot.data.root_lin_vel_b`` (sim ground truth), which silently diverged
@@ -41,6 +41,7 @@ from strafer_lab.tasks.navigation.mdp.observations import (
     body_velocity_xy,
     wheel_encoder_velocities,
 )
+from strafer_shared.constants import WHEEL_AXIS_SIGNS
 from strafer_shared.mecanum_kinematics import (
     INVERSE_KINEMATIC_MATRIX,
     KINEMATIC_MATRIX,
@@ -123,11 +124,12 @@ def test_body_to_wheels_to_body_roundtrips(body_twist: tuple[float, float, float
 def test_body_velocity_xy_recovers_commanded_translation(
     vx: float, vy: float, omega: float
 ) -> None:
-    """Given the wheel rad/s that would produce ``(vx, vy, omega)`` body
-    twist, ``body_velocity_xy`` recovers ``(vx, vy)`` (the IDEAL contract
+    """Given the USD joint rad/s the action term commands for ``(vx, vy,
+    omega)`` (the motor-frame rates through ``WHEEL_AXIS_SIGNS``),
+    ``body_velocity_xy`` recovers ``(vx, vy)`` (the IDEAL contract
     self-consistency check; no encoder noise applied)."""
     body = np.array([vx, vy, omega], dtype=np.float64)
-    wheel_rad_s = KINEMATIC_MATRIX @ body  # (4,)
+    wheel_rad_s = (KINEMATIC_MATRIX @ body) * np.asarray(WHEEL_AXIS_SIGNS)  # (4,) the joints' rates
     wheel_vels = torch.from_numpy(wheel_rad_s).to(dtype=torch.float64).unsqueeze(0)  # (1, 4)
 
     env = _make_stub_env(wheel_vels)
@@ -155,7 +157,7 @@ def test_body_velocity_xy_shares_signal_chain_with_wheel_encoder_velocities() ->
     back from ticks/s to rad/s) reproduces ``body_velocity_xy(env)`` byte-
     identically."""
     body = np.array([0.4, -0.25, 0.15], dtype=np.float64)
-    wheel_rad_s = KINEMATIC_MATRIX @ body
+    wheel_rad_s = (KINEMATIC_MATRIX @ body) * np.asarray(WHEEL_AXIS_SIGNS)  # the joints' rates
     wheel_vels = torch.from_numpy(wheel_rad_s).to(dtype=torch.float64).unsqueeze(0)
 
     env = _make_stub_env(wheel_vels)

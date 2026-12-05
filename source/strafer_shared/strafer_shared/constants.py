@@ -80,11 +80,22 @@ K = (WHEEL_BASE / 2.0) + (TRACK_WIDTH / 2.0)  # ~0.375 m (lever arm)
 MAX_ANGULAR_VEL = MAX_LINEAR_VEL / K  # ~4.19 rad/s
 
 # =============================================================================
-# Per-Wheel Sign Correction
-# Matches strafer_env_cfg.py wheel_axis_signs for [FL, FR, RL, RR]
+# Per-Wheel Sign Correction, [FL, FR, RL, RR]
+# The sim's USD drive axes point -Y of body_link on the left wheels, so a forward
+# roll is a negative left joint value. The sim multiplies its wheel targets and
+# its wheel readings by these signs, so both are in the motor frame, positive
+# forward on every wheel, as on the robot. The robot needs no sign correction.
 # =============================================================================
 
 WHEEL_AXIS_SIGNS = (-1.0, 1.0, -1.0, 1.0)
+
+# The frame a policy's wheel observations are in, recorded in the training run's
+# manifest as "wheel_frame" (where every leg of its resume chain trained in it)
+# and copied from it into the export sidecar. "motor": positive forward on every
+# wheel, as the robot's driver publishes them. A policy whose sidecar records
+# another frame, or none, was trained in a convention the robot does not use, or
+# in one that was not recorded, on at least one leg.
+POLICY_WHEEL_FRAME = "motor"
 
 # Wheel ordering: index 0=FL, 1=FR, 2=RL, 3=RR
 WHEEL_NAMES = ("front_left", "front_right", "rear_left", "rear_right")

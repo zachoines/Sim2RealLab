@@ -159,8 +159,9 @@ class ActuatorModelCfg:
     min == max, fixes it at ``motor_time_constant_s``."""
     
     # Velocity limits
-    max_velocity_rad_s: float = 32.67
-    """Maximum motor velocity in rad/s. GoBilda 5203 = 312 RPM = 32.67 rad/s."""
+    max_velocity_rad_s: float = MAX_WHEEL_ANGULAR_VEL
+    """Maximum motor velocity in rad/s: the GoBilda 5203's rated 312 RPM, ``MAX_WHEEL_ANGULAR_VEL``. It sets the
+    action's scale, so an action of 1.0 commands the same wheel speed as the deploy node's."""
 
     wheel_speed_limit_rad_s: float | None = None
     """Per-wheel limit in rad/s on the wheel targets. None uses ``max_velocity_rad_s``,
@@ -675,7 +676,7 @@ def create_real_robot_contract() -> SimRealContractCfg:
             motor_time_constant_s=0.21623864,  # alpha = 1/7 at the 1/30 s control step
             motor_time_constant_range=(0.21623864, 0.21623864),
             wheel_speed_limit_rad_s=MAX_WHEEL_ANGULAR_VEL,
-            max_velocity_rad_s=32.67,  # 312 RPM
+            max_velocity_rad_s=MAX_WHEEL_ANGULAR_VEL,
             max_acceleration_rad_s2=225.0,
             max_acceleration_range=(175.0, 275.0),  # a design spread
         ),

@@ -46,8 +46,9 @@ The noise models are in
 per control step to the policy's observation. The depth term's sensor function (the stereo validity and the sensor
 noise, [`mdp/d555_sensor.py`](../../source/strafer_lab/strafer_lab/tasks/navigation/mdp/d555_sensor.py)) runs inside
 the term, not as a noise model. Where it is on, the group's `enable_corruption = False` does not give clean depth;
-only the term's `perceived=False` does, as the critic reads it. A variant drops the function whole with
-`RealismCfg(depth_sensor=False)`, as the bridge variants do; that does not change what the bridge publishes, which is the camera's raw render, with no D555 effects.
+only the term's `perceived=False` does, as the critic reads it. The sim-in-the-loop bridge does not yet publish its
+sensors through these models: its depth and colour are the camera's render, and its IMU and wheel readings are clean.
+That gap is tracked as a brief in the task repository, not here.
 
 | perturbation | ideal | real | robust | models | basis |
 |---|---|---|---|---|---|
@@ -63,7 +64,7 @@ only the term's `perceived=False` does, as the critic reads it. A variant drops 
 | Depth latency | off | 0–2 control steps, drawn per env at each reset | 1–3 | the age of the depth frame at the policy | design: a per-env spread centred on one control step (two on `robust`); not measured as the age at the policy |
 | [Depth range and grid](../../source/strafer_lab/strafer_lab/tasks/navigation/mdp/observations.py#L46) | a block median under 0.4 m reads 0.2 m; far clamp 6.0 m; 640×360 block-reduced to 80×45 | same; before the median, a surface nearer than the sensor's minimum depth reads the far clamp (the stereo validity) | same | the deploy node's near fill and its reduction (the same operator); the sensor's minimum depth on the realistic and robust tiers | design |
 | [Camera lens](../../source/strafer_lab/strafer_lab/tasks/navigation/d555_cfg.py#L145) | fx = fy = 321.522 px at 640×360, the principal point at the image centre | same | same | the real unit's intrinsics | measured (the unit's factory calibration); the principal point is not matched |
-| [Re-render after reset](../../source/strafer_lab/strafer_lab/tasks/navigation/composed_env_cfg.py#L588) | 1 on every stack that reads a camera, 0 on the camera-free stack | same | same | a fresh frame at an episode's start | design |
+| [Re-render after reset](../../source/strafer_lab/strafer_lab/tasks/navigation/composed_env_cfg.py#L579) | 1 on every stack that reads a camera, 0 on the camera-free stack | same | same | a fresh frame at an episode's start | design |
 | [Mount misalignment](../../source/strafer_lab/strafer_lab/tasks/navigation/mdp/events.py#L633) | off | ±1° per axis per reset, shared by the IMU readings and the rendered camera; a translation of the housing (the IMU's lever arm, and the camera's position on the variants that carry it) is built, off | ±3° | the D555's mounting tolerance | design |
 | [Subgoal-frame drift](../../source/strafer_lab/strafer_lab/tasks/navigation/mdp/events.py#L431) | off | gain U(0, 0.5) per env × 0.166 m RMS and 6.7° heading, correlation time 2 s; loop-closure snaps at 0.04 Hz, 0–0.04 m in a random direction and 0–1.2° with a random sign, not scaled by the gain, relaxing on the same correlation time | same | the SLAM map frame drifting under the subgoal, and its loop closures landing in one step; on the goal-objective IDs it moves the goal. A TF-age delay on the goal-shaped observations (the pose the goal is projected with, some control steps old) and a periodic replan of the subgoal path are built, both off | the RMS and heading measured on the sim-in-the-loop rig's SLAM, not on the robot; the gain band, τ and the snaps are design, the snaps about the closures that rig's SLAM configuration accepted |
 | [Path and lookahead](../../source/strafer_lab/strafer_lab/tasks/navigation/path_planner/planner.py#L251) | no subgoal ID | subgoal IDs only: waypoint noise 0.025 m; lookahead U(0.9, 1.1) m | subgoal IDs only: waypoint noise 0.025 m; lookahead U(0.7, 1.3) m | the deployed planner's path and lookahead | design |

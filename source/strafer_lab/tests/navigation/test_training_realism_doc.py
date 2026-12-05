@@ -1039,7 +1039,7 @@ ANCHORS = {
     "noise_models.py#L492": "class DepthNoiseModel(", "d555_noise.py#L75": "class D555NoiseCfg",
     "d555_sensor.py#L71": "def stereo_validity",
     "observations.py#L46": "def reduce_depth_to_policy_grid", "d555_cfg.py#L145": "focal_length=",
-    "composed_env_cfg.py#L588": "num_rerenders_on_reset = 1", "planner.py#L251": "def perturb_waypoints(",
+    "composed_env_cfg.py#L579": "num_rerenders_on_reset = 1", "planner.py#L251": "def perturb_waypoints(",
     "proc_room.py#L990": "def generate_proc_room", "sim_real_cfg.py#L868": "IDEAL_SIM_CONTRACT",
 }
 

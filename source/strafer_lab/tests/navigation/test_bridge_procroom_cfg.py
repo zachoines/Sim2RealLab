@@ -146,16 +146,21 @@ def test_scene_class_keeps_both_cameras_and_procroom_replication(cfg):
     assert scene.replicate_physics is True
 
 
-def test_the_bridge_variants_run_no_sensor_function_and_the_training_ids_keep_it(cfg):
-    """The bridge publishes the clean render to the deploy stack and reads no policy observation, so neither bridge
-    variant carries the D555's sensor function; the realistic training ID with the same camera keeps it. The
-    Infinigen variant is read by its declared realism, since building it needs the scene corpus."""
-    import dataclasses
+def test_the_sim_in_the_loop_override_drops_the_policy_depth_terms_sensor_function(cfg):
+    """The variant composes the depth term's sensor function as its tier does, and the sim-in-the-loop runtime override,
+    which reads no policy observation, drops it."""
+    import copy
+    import sys
+    from pathlib import Path
 
-    from strafer_lab.tasks.navigation import composed_env_cfg as composed
+    scripts = Path(__file__).resolve().parents[2] / "scripts"
+    if str(scripts) not in sys.path:
+        sys.path.insert(0, str(scripts))
+    import run_sim_in_the_loop as rsil
 
-    assert cfg.realism.depth_sensor is False
-    assert getattr(cfg.events, "randomize_d555_sensor", None) is None
-    realism = next(f for f in dataclasses.fields(composed.StraferNavCfg_BridgeAutonomy) if f.name == "realism")
-    assert realism.default_factory().depth_sensor is False
-    assert composed.StraferNavCfg_RLDepthSubgoal_Real().events.randomize_d555_sensor is not None
+    assert cfg.events.randomize_d555_sensor is not None
+    bridged = copy.deepcopy(cfg)
+    rsil._apply_sim_in_the_loop_overrides(
+        bridged, pin_yaw=0.0, disable_terminations=False, decimation=bridged.decimation, render_interval=None
+    )
+    assert bridged.events.randomize_d555_sensor is None

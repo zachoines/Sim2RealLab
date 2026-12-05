@@ -698,7 +698,7 @@ def _apply_sim_in_the_loop_overrides(
 ) -> None:
     """Adapt an RL env cfg for sim-in-the-loop use.
 
-    Three overrides, all safe to apply to any Strafer nav env cfg:
+    The overrides, all safe to apply to any Strafer nav env cfg:
 
     - **Pin spawn yaw** to a fixed value. The reset event either exposes
       ``yaw_range`` (Infinigen floor-spawn variant) or
@@ -719,6 +719,9 @@ def _apply_sim_in_the_loop_overrides(
       sim-time compression: ``decimation=1`` runs one physics tick per
       env-step, so each step costs less wall time. How much less depends on
       the platform.
+    - **Drop the policy depth term's sensor function.** Nothing reads the
+      env's policy observation here, so the function would run at every
+      env-step for nothing.
     """
     reset_term = getattr(env_cfg.events, "reset_robot", None)
     if reset_term is not None and getattr(reset_term, "params", None):
@@ -743,6 +746,11 @@ def _apply_sim_in_the_loop_overrides(
         prev = env_cfg.sim.render_interval
         env_cfg.sim.render_interval = render_interval
         print(f"[sim_in_the_loop] sim.render_interval {prev} -> {render_interval}")
+
+    # Sim-in-the-loop reads no policy observation, so the depth term's sensor function would run for nothing
+    if getattr(env_cfg.events, "randomize_d555_sensor", None) is not None:
+        env_cfg.events.randomize_d555_sensor = None
+        print("[sim_in_the_loop] the policy depth term's sensor function dropped (no policy observation is read)")
 
 
 # ---------------------------------------------------------------------------

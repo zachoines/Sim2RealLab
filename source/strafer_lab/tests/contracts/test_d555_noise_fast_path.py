@@ -34,7 +34,6 @@ import torch.nn.functional as F
 from strafer_lab.tasks.navigation import sim_real_cfg as src
 from strafer_lab.tasks.navigation.mdp import d555_noise
 from strafer_lab.tasks.navigation.mdp.d555_noise import D555NoiseCfg, D555NoiseProcess, edge_distance, surface_geometry
-from strafer_lab.tasks.navigation.mdp.d555_noise import _RIM_REACH_PX
 from strafer_shared.constants import POLICY_PERIOD_S
 
 SHAPE = (48, 64)  # the coarse grid (4 px) divides it
@@ -46,7 +45,7 @@ DEVICES = ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(not torch.cuda.i
                                                                  reason="no CUDA device"))]
 
 
-def _plain_edge_distance(disparity: torch.Tensor, jump_px: float) -> torch.Tensor:
+def _plain_edge_distance(disparity: torch.Tensor, jump_px: float, reach: int) -> torch.Tensor:
     edge = torch.zeros_like(disparity, dtype=torch.bool)
     jh = (disparity[..., :, 1:] - disparity[..., :, :-1]).abs() > jump_px
     jv = (disparity[..., 1:, :] - disparity[..., :-1, :]).abs() > jump_px
@@ -54,7 +53,6 @@ def _plain_edge_distance(disparity: torch.Tensor, jump_px: float) -> torch.Tenso
     edge[..., :, :-1] |= jh
     edge[..., 1:, :] |= jv
     edge[..., :-1, :] |= jv
-    reach = _RIM_REACH_PX
     dist = torch.where(edge, 0.0, float(reach + 1)).to(disparity.dtype)
     grown = edge[:, None].to(disparity.dtype)
     for k in range(1, reach + 1):
@@ -108,8 +106,9 @@ class _PlainProcess(D555NoiseProcess):
         floor = (grad_v / c.hole_floor_grad_px).clamp(0.0, 1.0)
         base = c.hole_p_base + (c.hole_p_floor - c.hole_p_base) * floor
         if c.hole_rim_p0 > 0:
-            e = _plain_edge_distance(disparity, c.hole_edge_jump_px)
-            base = base + torch.where(e <= _RIM_REACH_PX, c.hole_rim_p0 * torch.exp(-e / c.hole_rim_length_px), 0.0)
+            e = _plain_edge_distance(disparity, c.hole_edge_jump_px, c.hole_rim_reach_px)
+            base = base + torch.where(e <= c.hole_rim_reach_px,
+                                      c.hole_rim_p0 * torch.exp(-e / c.hole_rim_length_px), 0.0)
         prob = (base + c.hole_p_ref * (c.hole_c_ref / cos_c) ** c.hole_k_graze).clamp(1e-6, c.hole_p_max)
         # the base share (the surface's, the rim's) flickers in full; the ceiling holds the grazing excess's part
         p_speckle = torch.minimum(base + c.hole_f_speckle * (prob - base), base.clamp(min=c.hole_p_speckle_max))
@@ -221,6 +220,7 @@ def test_the_fast_step_equals_the_plain_step_bit_for_bit(variant, device, monkey
 
 @pytest.mark.parametrize("device", DEVICES)
 def test_the_counted_edge_distance_equals_the_grown_one(device):
+    reach = D555NoiseCfg().hole_rim_reach_px
     gen = torch.Generator().manual_seed(3)
     frames = [
         torch.full((2, 20, 30), 10.0),  # no edge
@@ -232,7 +232,7 @@ def test_the_counted_edge_distance_equals_the_grown_one(device):
     frames.append(step)
     for disparity in frames:
         d = disparity.to(device)
-        fast, plain = edge_distance(d, 2.0), _plain_edge_distance(d, 2.0)
+        fast, plain = edge_distance(d, 2.0, reach), _plain_edge_distance(d, 2.0, reach)
         assert fast.dtype == plain.dtype == d.dtype
         assert torch.equal(fast, plain)
-    assert int(edge_distance(step.to(device), 2.0).max()) == _RIM_REACH_PX + 1
+    assert int(edge_distance(step.to(device), 2.0, reach).max()) == reach + 1

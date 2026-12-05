@@ -37,8 +37,10 @@ from strafer_shared.constants import (
 STEREO_MARGIN_PX = 6.5
 STEREO_OCCLUSION_TOL_PX = 0.5
 
-# The band jitter's shape, measured on the robot's recorded floor rows with no range to give: the flicker's white
-# share, the 1/e length (rows) of its row-correlated part, and the 1/e length (rows) of its per-row sd's field
+# The band jitter's shape, fitted to the robot's recorded floor rows: the flicker's white share and the length of its
+# row-correlated part, picked on a grid to match the flicker's correlation between rows, and the length of its per-row
+# sd's field. A length is the row-field synthesis's 1/e parameter, not the field's realized 1/e: the realized lag-1
+# correlation is 0.604 at 1.5 rows (exp(-1/1.5) = 0.513) and 0.732 at 2.5 rows (exp(-1/2.5) = 0.670)
 BAND_FLICKER_WHITE_SHARE = 0.25
 BAND_FLICKER_LENGTH_ROWS = 2.5
 BAND_FLICKER_SD_LENGTH_ROWS = 1.5
@@ -77,7 +79,8 @@ class D555SensorCfg:
     a range to draw the sd from. None leaves it off."""
 
     band_static_length_range_rows: tuple[float, float] | None = None
-    """The static part's 1/e row length, a range drawn per env at each reset; needed with the static part on."""
+    """The static part's row length, the 1/e parameter of its row field's synthesis, a range drawn per env at each
+    reset, both ends above 0; needed with the static part on."""
 
     band_flicker_sd_range_px: tuple[float, float] | None = None
     """The band jitter's flicker: the median, in px, of the per-row sd of an offset drawn each policy step, a range
@@ -90,6 +93,8 @@ class D555SensorCfg:
     def __post_init__(self):
         if self.band_static_sd_range_px is not None and self.band_static_length_range_rows is None:
             raise ValueError("the band jitter's static part needs band_static_length_range_rows")
+        if self.band_static_length_range_rows is not None and min(self.band_static_length_range_rows) <= 0:
+            raise ValueError("band_static_length_range_rows must lie above 0 rows")
         if self.band_flicker_sd_range_px is not None and self.band_flicker_spread_range is None:
             raise ValueError("the band jitter's flicker needs band_flicker_spread_range")
 
@@ -135,8 +140,8 @@ def stereo_validity(depth: torch.Tensor, fb: torch.Tensor | float, cfg: D555Sens
 
 def _unit_row_field(n: int, rows: int, length: torch.Tensor | float, generator: torch.Generator,
                     device) -> torch.Tensor:
-    """``(n, rows)`` fields with an exponential row autocorrelation of 1/e ``length`` rows (one value or ``(n,)``), each
-    shifted and scaled to mean 0 and sd 1 along its rows: spectral synthesis on ``2 * rows`` points."""
+    """``(n, rows)`` fields synthesised from an exponential row autocorrelation of 1/e ``length`` rows (one value or
+    ``(n,)``) on ``2 * rows`` points, each shifted and scaled to mean 0 and sd 1 along its rows."""
     k = torch.fft.rfftfreq(2 * rows, device=device)
     lam = 1.0 / torch.as_tensor(length, dtype=torch.float32, device=device).reshape(-1, 1)
     psd = 2.0 * lam / (lam ** 2 + (2.0 * math.pi * k) ** 2)
@@ -166,6 +171,7 @@ class D555SensorProcess:
             self.band_flicker_sd = torch.zeros(num_envs, rows, device=device)
             self.band_flicker = torch.zeros(num_envs, rows, device=device)
             self._flicker_step = None
+            self._flicker_stale = torch.zeros(num_envs, dtype=torch.bool, device=device)
 
     def reset(self, env_ids: Sequence[int] | torch.Tensor | None = None) -> None:
         """Redraw the reset envs' ``f·B`` scale (a range of one value draws nothing), then, with the band jitter on,
@@ -196,27 +202,40 @@ class D555SensorProcess:
             spread = self._uniform(c.band_flicker_spread_range, n)
             field = _unit_row_field(n, self.rows, BAND_FLICKER_SD_LENGTH_ROWS, g, self.device)
             self.band_flicker_sd[ids] = med[:, None] * torch.exp(spread[:, None] * field)
+            # Their flicker was drawn with the old sd: a read at the same step redraws it
+            self._flicker_stale[ids] = True
 
-    def _draw_flicker(self) -> None:
-        """Every env's flicker for one step: ``sd · λ · (√w·ε + √(1-w)·f)``, ε white, f a row field of 1/e
-        ``BAND_FLICKER_LENGTH_ROWS`` and λ = sqrt(Exp(1)), which makes the marginal a unit-variance Laplace."""
-        n, rows, g, w = self.num_envs, self.rows, self._band_generator, BAND_FLICKER_WHITE_SHARE
+    def _draw_flicker(self, ids: torch.Tensor | None = None) -> None:
+        """The flicker of every env, or of ``ids``, for one step: ``sd · λ · (√w·ε + √(1-w)·f)``, ε white, f a row
+        field of length ``BAND_FLICKER_LENGTH_ROWS`` and λ = sqrt(Exp(1)), which makes the marginal a unit-variance
+        Laplace."""
+        n = self.num_envs if ids is None else len(ids)
+        rows, g, w = self.rows, self._band_generator, BAND_FLICKER_WHITE_SHARE
         white = torch.randn(n, rows, generator=g, device=self.device)
         field = _unit_row_field(n, rows, BAND_FLICKER_LENGTH_ROWS, g, self.device)
         scale = torch.empty(n, rows, device=self.device).exponential_(generator=g).sqrt()
-        self.band_flicker = self.band_flicker_sd * scale * (math.sqrt(w) * white + math.sqrt(1.0 - w) * field)
+        draw = scale * (math.sqrt(w) * white + math.sqrt(1.0 - w) * field)
+        if ids is None:
+            self.band_flicker = self.band_flicker_sd * draw
+        else:
+            self.band_flicker[ids] = self.band_flicker_sd[ids] * draw
 
     def band_margin(self, step=None) -> torch.Tensor | None:
         """The left band's ``(N, rows)`` margin, ``max(margin_px + static + flicker, 0)``, or None with the jitter off.
 
         The flicker is drawn once per ``step`` (the env's policy-step counter): a second read in the same step sees the
-        same margin. With ``step`` None every read draws anew.
+        same margin, except for envs reset since the first read, whose flicker is redrawn with their new sd. With
+        ``step`` None every read draws anew.
         """
         if not self.cfg.band_jitter:
             return None
-        if self.cfg.band_flicker_sd_range_px is not None and (step is None or step != self._flicker_step):
-            self._draw_flicker()
-            self._flicker_step = step
+        if self.cfg.band_flicker_sd_range_px is not None:
+            if step is None or step != self._flicker_step:
+                self._draw_flicker()
+                self._flicker_step = step
+            elif bool(self._flicker_stale.any()):
+                self._draw_flicker(self._flicker_stale.nonzero().flatten())
+            self._flicker_stale.zero_()
         return torch.clamp(self.cfg.margin_px + self.band_static + self.band_flicker, min=0.0)
 
 

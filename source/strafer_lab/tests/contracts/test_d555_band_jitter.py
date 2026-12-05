@@ -7,8 +7,8 @@ at each reset and a flicker drawn once per policy step. It is off by default.
 Off, the mask is the scalar-margin rule and the process draws nothing beyond the ``f·B`` scale. On, the band's first
 valid column on synthetic floor rows reproduces, through the band fit's estimator, the statistics the term was fitted
 to: the static part's sd across rows, the share of steps off each row's mode (by 1 px, by 4 px or more), and the
-flicker's correlation between rows. The state is per env through partial resets, and every draw comes from the
-process's own generator.
+flicker's correlation between rows; and each row field's correlation is its synthesis's. The state is per env through
+partial resets, the depth term reads it once per policy step, and every draw comes from the process's own generators.
 
 No Kit / GPU. Run with the pure-Python lab tests.
 """
@@ -16,6 +16,8 @@ No Kit / GPU. Run with the pure-Python lab tests.
 from __future__ import annotations
 
 import copy
+import math
+import types
 
 import numpy as np
 import pytest
@@ -27,7 +29,8 @@ from strafer_lab.tasks.navigation.mdp.d555_sensor import (
     sensor_frame,
     stereo_validity,
 )
-from strafer_shared.constants import PERCEPTION_HEIGHT, PERCEPTION_WIDTH
+from strafer_lab.tasks.navigation.mdp.observations import depth_image
+from strafer_shared.constants import DEPTH_MAX, PERCEPTION_HEIGHT, PERCEPTION_WIDTH
 
 H, W = PERCEPTION_HEIGHT, PERCEPTION_WIDTH
 JITTER = dict(band_static_sd_range_px=(1.4, 1.9), band_static_length_range_rows=(4.0, 7.0),
@@ -99,12 +102,35 @@ def test_a_partial_reset_redraws_only_its_envs():
     for before, after in ((fb, process.fb), (static, process.band_static), (sd, process.band_flicker_sd)):
         changed = (before != after).reshape(16, -1).any(dim=-1).nonzero().flatten().tolist()
         assert changed == [3, 9]
-    assert torch.equal(process.band_flicker, flicker)  # the flicker moves with the step, not the reset
+    # A read at the same step redraws only the reset envs' flicker, with their new sd; the others keep this step's
+    process.band_margin(0)
+    changed = (process.band_flicker != flicker).any(dim=-1).nonzero().flatten().tolist()
+    assert changed == [3, 9]
+    again = process.band_flicker.clone()
+    process.band_margin(0)
+    assert torch.equal(process.band_flicker, again)  # and once only
     # each env's static part is a row field with its own sd, drawn from the range
     sds = process.band_static.std(dim=-1, correction=0)
     assert float(sds.min()) >= 1.4 - 1e-4 and float(sds.max()) <= 1.9 + 1e-4
     assert process.band_static.mean(dim=-1).abs().max() < 1e-4
     assert float(process.band_flicker_sd.min()) > 0  # the per-row flicker sd
+
+
+def test_each_envs_flicker_is_its_own_draw():
+    cfg = D555SensorCfg(band_flicker_sd_range_px=(0.65, 1.0), band_flicker_spread_range=(0.5, 0.6))
+    process = D555SensorProcess(32, "cpu", cfg, seed=6)
+    process.reset(None)
+    for step in range(3):
+        process.band_margin(step)
+        unit = process.band_flicker / process.band_flicker_sd
+        same = (unit[:, None, :] == unit[None, :, :]).all(dim=-1)
+        assert torch.equal(same, torch.eye(32, dtype=torch.bool)), step  # no two envs share a draw
+
+
+def test_the_band_draws_on_its_own_seed():
+    process = D555SensorProcess(4, "cpu", D555SensorCfg(**JITTER), seed=7)
+    # the band's stream is seed + 2, apart from the scale's (seed) and from seed + 1, the sensor's other stream
+    assert process._band_generator.initial_seed() == 9 and process._generator.initial_seed() == 7
 
 
 def test_the_scale_draws_are_the_same_with_the_jitter_on_or_off():
@@ -142,16 +168,23 @@ def test_the_margin_never_falls_below_zero():
     assert float(m.min()) == 0.0 and float((cfg.margin_px + process.band_static).min()) < 0
 
 
-def test_an_incomplete_jitter_raises_at_composition():
+def test_an_incomplete_or_invalid_jitter_raises_at_composition():
     from strafer_lab.tasks.navigation import sim_real_cfg as src
 
     with pytest.raises(ValueError, match="band_static_length_range_rows"):
         D555SensorCfg(band_static_sd_range_px=(1.4, 1.9))
+    with pytest.raises(ValueError, match="above 0"):
+        D555SensorCfg(band_static_sd_range_px=(1.4, 1.9), band_static_length_range_rows=(0.0, 7.0))
     with pytest.raises(ValueError, match="band_flicker_spread_range"):
         D555SensorCfg(band_flicker_sd_range_px=(0.65, 1.0))
     contract = copy.deepcopy(src.REAL_ROBOT_CONTRACT)
     contract.sensors.depth_camera.stereo_band_flicker_sd_range_px = (0.65, 1.0)
     with pytest.raises(ValueError, match="band_flicker_spread_range"):
+        src.get_d555_sensor_params(contract)
+    contract.sensors.depth_camera.stereo_band_flicker_sd_range_px = None
+    contract.sensors.depth_camera.stereo_band_static_sd_range_px = (1.4, 1.9)
+    contract.sensors.depth_camera.stereo_band_static_length_range_rows = (0.0, 7.0)
+    with pytest.raises(ValueError, match="above 0"):
         src.get_d555_sensor_params(contract)
 
 
@@ -172,8 +205,58 @@ def test_the_contract_passes_the_jitter_only_where_set_and_the_event_builds_it()
         "band_flicker_sd_range_px": (0.6, 0.9), "band_flicker_spread_range": (0.4, 0.7)}
     env = type("Env", (), {"num_envs": 4, "device": "cpu", "cfg": type("Cfg", (), {"seed": 3})()})()
     events.randomize_d555_sensor(env, torch.arange(4), **params)
-    assert env._d555_sensor.cfg == D555SensorCfg(**params)
+    band = {k: v for k, v in params.items() if k.startswith("band_")}
+    assert {k: getattr(env._d555_sensor.cfg, k) for k in band} == band
     assert float(env._d555_sensor.band_static.std()) > 0 and float(env._d555_sensor.band_flicker_sd.min()) > 0
+
+
+def test_the_depth_term_reads_one_margin_per_policy_step():
+    raw = _scene(2)[..., None]
+    sensor = types.SimpleNamespace(data=types.SimpleNamespace(output={"distance_to_image_plane": raw}))
+    env = types.SimpleNamespace(num_envs=2, device="cpu", scene=types.SimpleNamespace(sensors={"cam": sensor}),
+                                common_step_counter=4)
+    env._d555_sensor = D555SensorProcess(2, "cpu", D555SensorCfg(**JITTER), seed=1)
+    env._d555_sensor.reset(None)
+
+    def read():
+        from isaaclab.managers import SceneEntityCfg
+
+        return depth_image(env, SceneEntityCfg("cam"), max_depth=DEPTH_MAX, perceived=True)
+
+    first = read()
+    margin = env._d555_sensor.band_margin(4)
+    assert torch.equal(read(), first)  # a second read in the step, as a recorder or a runner's first read makes
+    assert env._d555_sensor._flicker_step == 4  # the term passes the env's counter
+    env.common_step_counter = 5
+    read()
+    assert env._d555_sensor._flicker_step == 5 and not torch.equal(env._d555_sensor.band_margin(5), margin)
+
+
+def _lag1(fields: torch.Tensor) -> float:
+    """The lag-1 row correlation of unit fields (mean 0, sd 1 along rows), pooled over fields."""
+    return float((fields[:, 1:] * fields[:, :-1]).double().mean())
+
+
+# Each row field's lag-1 correlation against its synthesis's: the reference is a second, numpy implementation of the
+# same spectral synthesis over 20000 fields, and a bound is the calibrated distance plus five seed-to-seed sd (40
+# seeds of 256 envs). The test's false-fail rate is 9.5e-7, 2.0e-4 if each sd sits at its 95 % upper limit. A length
+# x3 or x0.5 lies 0.067-0.22 from its reference, and a static length of 4 drawn as 3.5 or 4.5, 0.022 and 0.017.
+ROW_FIELDS = {4.0: (0.8190, 0.0095), 7.0: (0.8879, 0.0074)}
+SD_FIELD = (0.6028, 0.012)
+
+
+def test_each_row_field_has_its_synthesis_correlation():
+    for length, (reference, bound) in ROW_FIELDS.items():
+        cfg = D555SensorCfg(band_static_sd_range_px=(1.5, 1.5), band_static_length_range_rows=(length, length))
+        process = D555SensorProcess(256, "cpu", cfg, seed=3)
+        process.reset(None)
+        got = _lag1(process.band_static / 1.5)
+        assert abs(got - reference) <= bound, (length, got)
+    cfg = D555SensorCfg(band_flicker_sd_range_px=(0.8, 0.8), band_flicker_spread_range=(0.5, 0.5))
+    process = D555SensorProcess(256, "cpu", cfg, seed=3)
+    process.reset(None)
+    got = _lag1((torch.log(process.band_flicker_sd) - math.log(0.8)) / 0.5)
+    assert abs(got - SD_FIELD[0]) <= SD_FIELD[1], got
 
 
 # The floor rows: depth constant along each row, 1/z linear from 1.0 m at row 275 to 0.52 m at row 359, as the robot's
@@ -184,8 +267,9 @@ COLS = 128
 
 # Each statistic is (target, bound). The target is the fitted term's value on the robot's floor rows in its render.
 # The bound is this test's calibrated distance from the target plus five of its seed-to-seed sd at the test's size
-# (40 seeds), so a correct term fails it with probability below 1e-6 whatever the seed. The static part is read on more
-# envs over fewer steps, since its spread comes from the per-env draw.
+# (40 seeds). Per test, the false-fail rate whatever the seed is 1.9e-6 for the flicker's seven statistics and 3.4e-8
+# for the static sd; 3.8e-4 and 1.3e-5 if each sd sits at its 95 % upper limit. The static part is read on more envs
+# over fewer steps, since its spread comes from the per-env draw.
 # Power, as the distance beyond the bound in the alternative's own sd: a Gaussian per-step marginal, 5.6 on the
 # off-mode share and 15 on the off-by-1 share; a flicker with no row field, 220 or more on the row correlations; the
 # flicker's sd range x1.25, 4.5 on the off-mode share, 3.3 on the >= 4 px share and 2.3 on the >= 8 px share; the

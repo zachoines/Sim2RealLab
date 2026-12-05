@@ -16,23 +16,34 @@ The deploy node writes every invalid pixel as the far clamp before the 8×8 bloc
 (``observations.reduce_depth_to_policy_grid``), so the training field reads what the node's would.
 
 The per-env state is a scale on ``f·B`` drawn at each reset from the process's own generator, seeded from the env's
-seed, so no other term's random stream moves.
+seed, so no other term's random stream moves. With the band jitter on, the left band's per-row margin adds a static row
+field drawn at each reset and a flicker drawn once per policy step, from a generator of its own, so the ``f·B`` draws
+are the same with the jitter on or off.
 """
 
 from __future__ import annotations
 
+import math
 from collections.abc import Sequence
 from dataclasses import dataclass
 
 import torch
 
 from strafer_shared.constants import (
-    D555_BASELINE_M, D555_MEASURED_FX_PX, D555_MIN_DEPTH_M, D555_RENDER_FAR_CLIP_M, DEPTH_MAX,
+    D555_BASELINE_M, D555_MEASURED_FX_PX, D555_MIN_DEPTH_M, D555_RENDER_FAR_CLIP_M, DEPTH_MAX, PERCEPTION_HEIGHT,
 )
 
 # The mask's band margin and occlusion tolerance, fitted on the robot's frames at mount height
 STEREO_MARGIN_PX = 6.5
 STEREO_OCCLUSION_TOL_PX = 0.5
+
+# The band jitter's shape, fitted to the robot's recorded floor rows: the flicker's white share and the length of its
+# row-correlated part, picked on a grid to match the flicker's correlation between rows, and the length of its per-row
+# sd's field. A length is the row-field synthesis's 1/e parameter, not the field's realized 1/e: the realized lag-1
+# correlation is 0.604 at 1.5 rows (exp(-1/1.5) = 0.513) and 0.732 at 2.5 rows (exp(-1/2.5) = 0.670)
+BAND_FLICKER_WHITE_SHARE = 0.25
+BAND_FLICKER_LENGTH_ROWS = 2.5
+BAND_FLICKER_SD_LENGTH_ROWS = 1.5
 
 
 @dataclass(frozen=True)
@@ -63,9 +74,39 @@ class D555SensorCfg:
     max_return_m: float = D555_RENDER_FAR_CLIP_M
     """Depth beyond which nothing returns, the render's far clip."""
 
+    band_static_sd_range_px: tuple[float, float] | None = None
+    """The band jitter's static part: the sd, in px, of a per-row offset on ``margin_px`` drawn per env at each reset,
+    a range to draw the sd from. None leaves it off."""
 
-def stereo_validity(depth: torch.Tensor, fb: torch.Tensor | float, cfg: D555SensorCfg) -> torch.Tensor:
-    """Pixels the sensor returns depth for, on ``(N, H, W)`` depth in metres with ``fb`` per env (``(N,)``) or one value.
+    band_static_length_range_rows: tuple[float, float] | None = None
+    """The static part's row length, the 1/e parameter of its row field's synthesis, a range drawn per env at each
+    reset, both ends above 0; needed with the static part on."""
+
+    band_flicker_sd_range_px: tuple[float, float] | None = None
+    """The band jitter's flicker: the median, in px, of the per-row sd of an offset drawn each policy step, a range
+    drawn per env at each reset. None leaves it off."""
+
+    band_flicker_spread_range: tuple[float, float] | None = None
+    """The flicker's per-row sd spread: the sd of its log across rows, a range drawn per env at each reset; needed with
+    the flicker on."""
+
+    def __post_init__(self):
+        if self.band_static_sd_range_px is not None and self.band_static_length_range_rows is None:
+            raise ValueError("the band jitter's static part needs band_static_length_range_rows")
+        if self.band_static_length_range_rows is not None and min(self.band_static_length_range_rows) <= 0:
+            raise ValueError("band_static_length_range_rows must lie above 0 rows")
+        if self.band_flicker_sd_range_px is not None and self.band_flicker_spread_range is None:
+            raise ValueError("the band jitter's flicker needs band_flicker_spread_range")
+
+    @property
+    def band_jitter(self) -> bool:
+        """Whether either part of the band jitter is on."""
+        return self.band_static_sd_range_px is not None or self.band_flicker_sd_range_px is not None
+
+
+def stereo_validity(depth: torch.Tensor, fb: torch.Tensor | float, cfg: D555SensorCfg,
+                    margin: torch.Tensor | None = None) -> torch.Tensor:
+    """Pixels the sensor returns depth for, on ``(N, H, W)`` depth in metres, ``fb`` per env (``(N,)``) or one value.
 
     Invalid: the left band, the occlusion shadows, depth below ``min_depth_m``, and no return (non-finite, not positive,
     or beyond ``max_return_m``). A pixel with no return has zero disparity, so it casts no shadow.
@@ -78,13 +119,16 @@ def stereo_validity(depth: torch.Tensor, fb: torch.Tensor | float, cfg: D555Sens
     its step, which happens only for an object of width ``W < B·(1 - z_f/z_b)``, B the baseline: never for an object
     wider than B, whatever the depths. Below that, for an object seen face-on, the rule over-marks by
     ``(f / z_f)·(B·(1 - z_f/z_b) - W)`` px.
+
+    The band's margin is ``cfg.margin_px``, or with the band jitter on a per-env, per-row ``margin`` (``(N, H)``) that
+    moves the band's edge from row to row and from step to step, as the sensor's own edge does.
     """
     width = depth.shape[-1]
     fb = torch.as_tensor(fb, dtype=depth.dtype, device=depth.device).reshape(-1, 1, 1)
     returned = torch.isfinite(depth) & (depth > 0) & (depth <= cfg.max_return_m)
     disparity = torch.where(returned, fb / depth.clamp(min=1e-3), torch.zeros_like(depth))
     u = torch.arange(width, dtype=depth.dtype, device=depth.device)
-    band = (u < cfg.core_px) | (u < disparity + cfg.margin_px)
+    band = (u < cfg.core_px) | (u < disparity + (cfg.margin_px if margin is None else margin[..., None]))
     r = u - disparity
     # The minimum of r over the pixels strictly right of each pixel. Along a row r rises across a surface both imagers
     # see; a smaller r further right means a nearer surface covers this pixel's match
@@ -94,37 +138,116 @@ def stereo_validity(depth: torch.Tensor, fb: torch.Tensor | float, cfg: D555Sens
     return returned & ~band & ~occluded & (depth >= cfg.min_depth_m)
 
 
-class D555SensorProcess:
-    """Per-env stereo-validity state: the ``f·B`` each env's mask is computed with."""
+def _unit_row_field(n: int, rows: int, length: torch.Tensor | float, generator: torch.Generator,
+                    device) -> torch.Tensor:
+    """``(n, rows)`` fields synthesised from an exponential row autocorrelation of 1/e ``length`` rows (one value or
+    ``(n,)``) on ``2 * rows`` points, each shifted and scaled to mean 0 and sd 1 along its rows."""
+    k = torch.fft.rfftfreq(2 * rows, device=device)
+    lam = 1.0 / torch.as_tensor(length, dtype=torch.float32, device=device).reshape(-1, 1)
+    psd = 2.0 * lam / (lam ** 2 + (2.0 * math.pi * k) ** 2)
+    re = torch.randn(n, k.numel(), generator=generator, device=device)
+    im = torch.randn(n, k.numel(), generator=generator, device=device)
+    f = torch.fft.irfft(torch.complex(re, im) * torch.sqrt(psd / 2.0), 2 * rows, dim=-1)[:, :rows]
+    f = f - f.mean(dim=-1, keepdim=True)
+    return f / f.std(dim=-1, keepdim=True, correction=0)
 
-    def __init__(self, num_envs: int, device, cfg: D555SensorCfg, seed: int = 0):
+
+class D555SensorProcess:
+    """Per-env stereo-validity state: the ``f·B`` each env's mask is computed with, and with the band jitter on the
+    left band's per-row margin (``rows`` the frame's rows)."""
+
+    def __init__(self, num_envs: int, device, cfg: D555SensorCfg, seed: int = 0, rows: int = PERCEPTION_HEIGHT):
         self.cfg = cfg
         self.num_envs = num_envs
         self.device = device
+        self.rows = rows
         self._generator = torch.Generator(device=device)
         self._generator.manual_seed(int(seed))
         self.fb = torch.full((num_envs,), float(cfg.fb_px_m), device=device)
+        if cfg.band_jitter:
+            self._band_generator = torch.Generator(device=device)
+            self._band_generator.manual_seed(int(seed) + 2)
+            self.band_static = torch.zeros(num_envs, rows, device=device)
+            self.band_flicker_sd = torch.zeros(num_envs, rows, device=device)
+            self.band_flicker = torch.zeros(num_envs, rows, device=device)
+            self._flicker_step = None
+            self._flicker_stale = torch.zeros(num_envs, dtype=torch.bool, device=device)
 
     def reset(self, env_ids: Sequence[int] | torch.Tensor | None = None) -> None:
-        """Redraw the reset envs' ``f·B`` scale; a band of one value draws nothing."""
+        """Redraw the reset envs' ``f·B`` scale (a range of one value draws nothing), then, with the band jitter on,
+        their band's static part and flicker sd."""
+        ids = (torch.arange(self.num_envs, device=self.device) if env_ids is None
+               else torch.as_tensor(env_ids, dtype=torch.long, device=self.device))
         lo, hi = (float(x) for x in self.cfg.fb_scale_range)
         if lo == hi:
             self.fb.fill_(self.cfg.fb_px_m * lo)
-            return
-        ids = (torch.arange(self.num_envs, device=self.device) if env_ids is None
-               else torch.as_tensor(env_ids, dtype=torch.long, device=self.device))
-        draw = torch.rand(len(ids), generator=self._generator, device=self.device)
-        self.fb[ids] = self.cfg.fb_px_m * (lo + (hi - lo) * draw)
+        else:
+            draw = torch.rand(len(ids), generator=self._generator, device=self.device)
+            self.fb[ids] = self.cfg.fb_px_m * (lo + (hi - lo) * draw)
+        if self.cfg.band_jitter and len(ids) > 0:
+            self._reset_band(ids)
+
+    def _uniform(self, band: tuple[float, float], n: int) -> torch.Tensor:
+        lo, hi = (float(x) for x in band)
+        return lo + (hi - lo) * torch.rand(n, generator=self._band_generator, device=self.device)
+
+    def _reset_band(self, ids: torch.Tensor) -> None:
+        c, n, g = self.cfg, len(ids), self._band_generator
+        if c.band_static_sd_range_px is not None:
+            sd = self._uniform(c.band_static_sd_range_px, n)
+            length = self._uniform(c.band_static_length_range_rows, n)
+            self.band_static[ids] = sd[:, None] * _unit_row_field(n, self.rows, length, g, self.device)
+        if c.band_flicker_sd_range_px is not None:
+            med = self._uniform(c.band_flicker_sd_range_px, n)
+            spread = self._uniform(c.band_flicker_spread_range, n)
+            field = _unit_row_field(n, self.rows, BAND_FLICKER_SD_LENGTH_ROWS, g, self.device)
+            self.band_flicker_sd[ids] = med[:, None] * torch.exp(spread[:, None] * field)
+            # Their flicker was drawn with the old sd: a read at the same step redraws it
+            self._flicker_stale[ids] = True
+
+    def _draw_flicker(self, ids: torch.Tensor | None = None) -> None:
+        """The flicker of every env, or of ``ids``, for one step: ``sd · λ · (√w·ε + √(1-w)·f)``, ε white, f a row
+        field of length ``BAND_FLICKER_LENGTH_ROWS`` and λ = sqrt(Exp(1)), which makes the marginal a unit-variance
+        Laplace."""
+        n = self.num_envs if ids is None else len(ids)
+        rows, g, w = self.rows, self._band_generator, BAND_FLICKER_WHITE_SHARE
+        white = torch.randn(n, rows, generator=g, device=self.device)
+        field = _unit_row_field(n, rows, BAND_FLICKER_LENGTH_ROWS, g, self.device)
+        scale = torch.empty(n, rows, device=self.device).exponential_(generator=g).sqrt()
+        draw = scale * (math.sqrt(w) * white + math.sqrt(1.0 - w) * field)
+        if ids is None:
+            self.band_flicker = self.band_flicker_sd * draw
+        else:
+            self.band_flicker[ids] = self.band_flicker_sd[ids] * draw
+
+    def band_margin(self, step=None) -> torch.Tensor | None:
+        """The left band's ``(N, rows)`` margin, ``max(margin_px + static + flicker, 0)``, or None with the jitter off.
+
+        The flicker is drawn once per ``step`` (the env's policy-step counter): a second read in the same step sees the
+        same margin, except for envs reset since the first read, whose flicker is redrawn with their new sd. With
+        ``step`` None every read draws anew.
+        """
+        if not self.cfg.band_jitter:
+            return None
+        if self.cfg.band_flicker_sd_range_px is not None:
+            if step is None or step != self._flicker_step:
+                self._draw_flicker()
+                self._flicker_step = step
+            elif bool(self._flicker_stale.any()):
+                self._draw_flicker(self._flicker_stale.nonzero().flatten())
+            self._flicker_stale.zero_()
+        return torch.clamp(self.cfg.margin_px + self.band_static + self.band_flicker, min=0.0)
 
 
-def sensor_frame(depth: torch.Tensor, process: D555SensorProcess) -> tuple[torch.Tensor, torch.Tensor]:
+def sensor_frame(depth: torch.Tensor, process: D555SensorProcess, step=None) -> tuple[torch.Tensor, torch.Tensor]:
     """The frame the sensor returns: invalid pixels written ``invalid_depth_m``, and the validity mask.
 
-    Takes ``(N, H, W)`` or ``(N, H, W, 1)`` depth in metres and returns both in that shape.
+    Takes ``(N, H, W)`` or ``(N, H, W, 1)`` depth in metres and returns both in that shape. ``step`` is the env's
+    policy-step counter, which the band jitter's flicker advances on.
     """
     squeeze = depth.dim() == 4
     z = depth[..., 0] if squeeze else depth
-    valid = stereo_validity(z, process.fb, process.cfg)
+    valid = stereo_validity(z, process.fb, process.cfg, process.band_margin(step))
     out = torch.where(valid, z, torch.full_like(z, process.cfg.invalid_depth_m))
     if squeeze:
         return out.unsqueeze(-1), valid.unsqueeze(-1)

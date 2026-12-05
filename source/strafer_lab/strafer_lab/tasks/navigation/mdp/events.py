@@ -543,8 +543,12 @@ def randomize_d555_sensor(
     occlusion_tol_px: float,
     invalid_depth_m: float,
     max_return_m: float,
+    band_static_sd_range_px: tuple[float, float] | None = None,
+    band_static_length_range_rows: tuple[float, float] | None = None,
+    band_flicker_sd_range_px: tuple[float, float] | None = None,
+    band_flicker_spread_range: tuple[float, float] | None = None,
 ) -> None:
-    """Redraw the reset envs' stereo-validity scale.
+    """Redraw the reset envs' stereo-validity state: the ``f·B`` scale, and with the band jitter on the band's draws.
 
     The process is created on the first call and lives on the env, where the perceived depth term reads it
     (``mdp.d555_sensor``). Its draws come from its own generator, seeded from the env's seed, so no other term's
@@ -561,12 +565,23 @@ def randomize_d555_sensor(
         occlusion_tol_px: Right-image overlap beyond which a pixel is occluded, in px.
         invalid_depth_m: Depth written at an invalid pixel.
         max_return_m: Depth beyond which nothing returns.
+        band_static_sd_range_px: The band jitter's static sd range, in px; None leaves it off.
+        band_static_length_range_rows: The static part's 1/e row-length range.
+        band_flicker_sd_range_px: The band jitter's flicker median-sd range, in px; None leaves it off.
+        band_flicker_spread_range: The range of the sd of the log of the flicker's per-row sd.
     """
     process = getattr(env, "_d555_sensor", None)
     if process is None:
+        def band(r):
+            return None if r is None else tuple(r)
+
         cfg = D555SensorCfg(fb_px_m=fb_px_m, fb_scale_range=tuple(fb_scale_range), margin_px=margin_px,
                             core_px=core_px, min_depth_m=min_depth_m, occlusion_tol_px=occlusion_tol_px,
-                            invalid_depth_m=invalid_depth_m, max_return_m=max_return_m)
+                            invalid_depth_m=invalid_depth_m, max_return_m=max_return_m,
+                            band_static_sd_range_px=band(band_static_sd_range_px),
+                            band_static_length_range_rows=band(band_static_length_range_rows),
+                            band_flicker_sd_range_px=band(band_flicker_sd_range_px),
+                            band_flicker_spread_range=band(band_flicker_spread_range))
         seed = getattr(getattr(env, "cfg", None), "seed", None)
         process = D555SensorProcess(env.num_envs, env.device, cfg, seed=0 if seed is None else int(seed))
         env._d555_sensor = process

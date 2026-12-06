@@ -108,19 +108,19 @@ def _hash(obj):
 # exists: it is the half a deployed checkpoint depends on, and it must not move.
 _CONTRACT_GOLDENS = {
     "RLDepth_Real": "162e96e511cf492b8ff5630f258a956784835e89102e257231d2cb1ffe86a897",
-    "RLDepth_Robust": "f3da0682614b7db34e922f1004457b514e51a86d2f6d30dc5d970827e08c614a",
+    "RLDepth_Robust": "e3a7dec0fd4737a633d80fa906e8341965af1c5d63779a1c6d7012ccaae1940c",
     "RLNoCam": "2414f262ad23189c29c43197bc6c0bd48c4c204ac26631806d393905e04d5331",
     "RLDepth_Real_PLAY": "e60e82cbd0d843e23826afd911e01d2c1dd496563ac2c7e28eea666f7ba96d5e",
-    "RLDepth_Robust_PLAY": "e220f89202e9eb9d552db9948807a38fbaa2efb0c205b92f43fa26e1aad0a367",
+    "RLDepth_Robust_PLAY": "e97a049c565cfc1c60f862dd9fd3ed6925c84a79946a07f7c7fcaf628413ae81",
     "RLNoCam_PLAY": "4d37839fe80944666adfb8856ef347fabd2c779b949935218ab0c70aecb4e206",
     "RLNoCamSubgoal_Real": "a01b0005f20df95c01053b2fccae1343750a83b422caae0cb50e17f0796cd8b4",
     "RLNoCamSubgoal_Robust": "d9ca5ebaa2c34c3f55fc818179de927c2282d13fff62ad5e3b3ff82ef7818a21",
     "RLNoCamSubgoal_Real_PLAY": "e8e5417e93b6fda5530c4a6db3453beed14dd9819e0de676610daed3edf92c9f",
     "RLNoCamSubgoal_Robust_PLAY": "2e7380a3efbbae425cdbcb0badce343755dc51f9d0807b36608eb350a82fcfa0",
     "RLDepthSubgoal_Real": "aada5aa5eba0d242d430b7cce50404d92ce3a05b0890c915aceab04e33892a6b",
-    "RLDepthSubgoal_Robust": "8bdce526204ff1a0615ff33bac9e43af81c0ee00cfe63e153316e678150562c9",
+    "RLDepthSubgoal_Robust": "4126552ad27eb7d6ed8330ffc22c5e5dc53c201ae6ea4e6ff6fa17af3c63893a",
     "RLDepthSubgoal_Real_PLAY": "ff581314c8681b62ca7bad7e9902123de6881335b0c44bc4eec72ef027dd56b4",
-    "RLDepthSubgoal_Robust_PLAY": "2f2a37bf1cf310a5cb5de4d46daffee8d5790a68971b3148d6cd7af833e35d4e",
+    "RLDepthSubgoal_Robust_PLAY": "8fe49236accace41a9ae852403246fdf1282b3b7583213384835397d9a4274d1",
 }
 
 # Frozen signature (slot name set + spawn sizes) of the open-top room's 44-object

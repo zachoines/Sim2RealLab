@@ -822,13 +822,13 @@ def create_robust_training_contract() -> SimRealContractCfg:
                 # Design, not measured: the two fields scaled per env over [0.5, 2] each, a tenth of envs at zero;
                 # the temporal field's geometry factor raised to a per-env exponent over [0.65, 1.3] and the
                 # gradient at which a surface takes the floor's shapes scaled per env over [0.5, 2]; the static
-                # field held in the image for half the envs and decaying over 1-10 s for the rest, the blobs' held
-                # pattern held in every env; a per-episode invalid patch field on up to 4 % of the pixels, none for a
-                # quarter of the envs
+                # field and the blobs' held pattern held in the image for half the envs and decaying over 1-10 s
+                # for the rest; a per-episode invalid patch field on up to 4 % of the pixels, none for a quarter of
+                # the envs
                 stereo_noise_amp_range=(0.5, 2.0),
                 stereo_noise_geometry_scale_range=(0.65, 1.3),
                 stereo_noise_shape_grad_scale_range=(0.5, 2.0),
-                stereo_noise_hole_static_decay=False,
+                stereo_noise_hole_static_decay=True,
                 stereo_noise_clean_fraction=0.1,
                 stereo_noise_s_static_probability=0.5,
                 stereo_noise_s_tau_range_s=(1.0, 10.0),

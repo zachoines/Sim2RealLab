@@ -135,9 +135,10 @@ class D555NoiseCfg:
     """The second box down the columns, in px, that T's box sums are summed over on a surface with no vertical
     disparity gradient; its share falls to none as the gradient grows to ``shape_grad_px`` (0: none)."""
 
-    shape_grad_px: float = 0.34
-    """The vertical disparity gradient, in px per row, at which T and S take their floor shapes in full: the floor's
-    on the robot (B / h: 0.095 m over the camera's measured 0.279 m)."""
+    shape_grad_px: float = 0.3
+    """The vertical disparity gradient, in px per row, at which T and S take their floor shapes in full: under the
+    floor's on the robot (B / h: 0.095 m over the camera's measured 0.279 m, 0.34) and the floor's in the render (the
+    lens 0.298 m up, 0.32)."""
 
     shape_grad_scale_range: tuple[float, float] = (1.0, 1.0)
     """Per-env scale on ``shape_grad_px``, drawn log-uniformly at each reset."""
@@ -286,6 +287,10 @@ class D555NoiseCfg:
     def __post_init__(self):
         if self.lattice_lut and len(self.lattice_lut) != self.lattice_steps_per_px:
             raise ValueError("lattice_lut needs one entry per lattice code")
+        if (self.t_box_x_px[0] > 0) != (self.t_box_x_px[1] > 0):
+            raise ValueError("t_box_x_px needs both widths, or (0, 0)")
+        if self.shape_grad_px <= 0:
+            raise ValueError("shape_grad_px must be positive")
 
 
 def surface_geometry(depth: torch.Tensor, fb: torch.Tensor, cfg: D555NoiseCfg):
@@ -608,9 +613,11 @@ class D555NoiseProcess:
         if self._t_geometry_scaled:
             gain.pow_(self.t_geometry_scale.reshape(-1, 1, 1))
         sigma_t = amp_t * c.t_sigma0_px * gain * (1.0 + c.t_phase_ripple * torch.cos(phase))
+        del gain
         floor_w = None  # 1 on a floor, 0 on a surface with no vertical disparity gradient
         if c.t_facing_box_y_px > 1 or self.s_facing is not None:
             floor_w = (slope / (c.shape_grad_px * self.shape_scale.reshape(-1, 1, 1))).clamp(max=1.0)
+        del slope
         t_unit = self._t_field(n, floor_w)
         if c.t_white_share > 0:
             t_unit = math.sqrt(1 - c.t_white_share) * t_unit + math.sqrt(c.t_white_share) * self._randn(n, *self.shape)
@@ -631,6 +638,7 @@ class D555NoiseProcess:
         if self.s_facing is not None:
             s_unit = torch.sqrt(floor_w) * s_unit + torch.sqrt(1.0 - floor_w) * self.s_facing
         static = sigma_s * s_unit + amp_s * c.s_phase_bias_px * torch.sin(phase)
+        del floor_w, s_unit
 
         noisy = self._quantise(disparity + static + sigma_t * t_unit).clamp(min=1.0 / self._steps)
         z = fb.reshape(-1, 1, 1) / noisy

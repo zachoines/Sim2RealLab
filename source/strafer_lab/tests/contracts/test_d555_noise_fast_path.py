@@ -14,15 +14,17 @@ The plain forms live here: the step as it was before the fast forms, verbatim bu
 the plain edge distance and uncached taps. So an edit at any of the step's call sites shows too. Each case runs both
 in one process on the same seeded frames. The compared outputs are the depth as int32 bits, the invalid mask, the
 held fields and the generator's state, at both training tiers' noise cfgs and at two with a held hole field
-(``hole_rho`` 0.3), one of them with grazing memory and a decaying S on the realistic tier. The frames carry pixels
-with no return, pixels at the far clamp and a moving depth edge. Resets of a few envs come mid-episode.
+(``hole_rho`` 0.3): one on the realistic tier with grazing memory and a decaying S, the other on the robust tier with
+the held blobs' decay on (``hole_static_decay``). The frames carry pixels with no return, pixels at the far clamp and
+a moving depth edge. Resets of a few envs at a time come mid-episode, each env three times or more.
 
 A deliberate change to ``D555NoiseProcess.step`` is mirrored in ``_PlainProcess.step``, which otherwise holds the step
 as it was before the fast forms.
 
-``_WithoutGeometry.step`` is the step without the geometry terms: T's amplitude by range, the ray's angle and the
-slant, the fields' shape by the vertical gradient, the per-env scales on both and the held blobs' decay. At
-``GEOMETRY_OFF`` the step equals it bit for bit, so those terms add to the step and change nothing else in it.
+``_WithoutGeometry`` holds the reset and the step without the geometry terms: T's amplitude by range, the ray's
+angle and the slant, the fields' shape by the vertical gradient, the per-env scales on both and the held blobs'
+decay. At ``GEOMETRY_OFF`` the process equals it bit for bit, so those terms add to the reset and the step and
+change nothing else in them.
 
 No Kit / GPU. A CUDA device, when present, runs each case as well; without one those cases report as skipped.
 Run with the pure-Python lab tests.
@@ -45,7 +47,11 @@ from strafer_shared.constants import POLICY_PERIOD_S
 SHAPE = (48, 64)  # the coarse grid (4 px) divides it
 N_ENVS = 8
 STEPS = 30
-RESETS = {7: [1, 3], 14: [0], 21: [2, 5, 6]}  # a few envs, mid-episode
+# A few envs at a time, mid-episode, each env three times or more. That no reset moves an env into or out of decay
+# has the chance (p^(k+1) + (1 - p)^(k+1)) multiplied over the envs, p the share held and k the env's resets: 1.9e-7
+# at p 0.4 and 3.0e-8 at 0.5, 2.5e-7 over the three cases that decay.
+RESETS = {4: [0, 2, 4, 6], 7: [1, 3], 10: [4, 5, 7], 14: [0], 17: [0, 1, 4, 7], 21: [2, 5, 6], 24: [1, 2, 3, 6, 7],
+          27: [0, 3, 5]}
 MAX_DEPTH = 6.0
 DEVICES = ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(not torch.cuda.is_available(),
                                                                  reason="no CUDA device"))]
@@ -96,9 +102,11 @@ class _PlainProcess(D555NoiseProcess):
         if self._t_geometry_scaled:
             gain.pow_(self.t_geometry_scale.reshape(-1, 1, 1))
         sigma_t = amp_t * c.t_sigma0_px * gain * (1.0 + c.t_phase_ripple * torch.cos(phase))
+        del gain
         floor_w = None  # 1 on a floor, 0 on a surface with no vertical disparity gradient
         if c.t_facing_box_y_px > 1 or self.s_facing is not None:
             floor_w = (slope / (c.shape_grad_px * self.shape_scale.reshape(-1, 1, 1))).clamp(max=1.0)
+        del slope
         t_unit = self._t_field(n, floor_w)
         if c.t_white_share > 0:
             t_unit = math.sqrt(1 - c.t_white_share) * t_unit + math.sqrt(c.t_white_share) * self._randn(n, *self.shape)
@@ -120,8 +128,9 @@ class _PlainProcess(D555NoiseProcess):
         if self.s_facing is not None:
             s_unit = torch.sqrt(floor_w) * s_unit + torch.sqrt(1.0 - floor_w) * self.s_facing
         static = sigma_s * s_unit + amp_s * c.s_phase_bias_px * torch.sin(phase)
+        del floor_w, s_unit
 
-        noisy = self._quantise(disparity + static + sigma_t * t_unit).clamp(min=1.0 / 32.0)
+        noisy = self._quantise(disparity + static + sigma_t * t_unit).clamp(min=1.0 / self._steps)
         z = fb.reshape(-1, 1, 1) / noisy
         if c.round_to_mm:
             z = torch.round(z * 1000.0) / 1000.0
@@ -165,7 +174,49 @@ GEOMETRY_OFF = dict(t_range_exponent=0.0, t_offaxis_exponent=0.0, t_slant_gain=0
 
 
 class _WithoutGeometry(D555NoiseProcess):
-    """The step without the geometry terms."""
+    """The reset and the step without the geometry terms."""
+
+    def reset(self, env_ids=None) -> None:
+        c = self.cfg
+        ids = (torch.arange(self.num_envs, device=self.device) if env_ids is None
+               else torch.as_tensor(env_ids, dtype=torch.long, device=self.device))
+        n = len(ids)
+        if n == 0:
+            return
+
+        def log_uniform(band):
+            lo, hi = (float(x) for x in band)
+            if lo == hi:
+                return torch.full((n,), lo, device=self.device)
+            return torch.exp(math.log(lo) + (math.log(hi) - math.log(lo)) * self._rand(n))
+
+        amp_t, amp_s = log_uniform(c.amp_t_range), log_uniform(c.amp_s_range)
+        if c.clean_fraction > 0:
+            clean = self._rand(n) < c.clean_fraction
+            amp_t, amp_s = amp_t.masked_fill(clean, 0.0), amp_s.masked_fill(clean, 0.0)
+        self.amp_t[ids], self.amp_s[ids] = amp_t, amp_s
+        if c.s_static_probability < 1.0:
+            lo, hi = c.s_tau_range_s
+            tau = lo + (hi - lo) * self._rand(n)
+            decaying = self._rand(n) >= c.s_static_probability
+            self.s_rho[ids] = torch.where(decaying, torch.exp(-self.step_dt / tau), torch.ones_like(tau))
+            self._decaying = (self.s_rho < 1.0).nonzero().flatten()
+        self.s_unit[ids] = self._exp_field(n, c.s_length_x_px, c.s_length_y_px)
+        self.hole_long[ids] = self._hole_long(n)
+        self.hole_short[ids] = self._hole_short(n)
+        if c.hole_m_static > 0:
+            self.hole_static[ids] = (math.sqrt(1 - c.hole_m_short) * self._hole_long(n)
+                                     + math.sqrt(c.hole_m_short) * self._hole_short(n))
+        self.graze[ids] = self._smooth_unit(n, c.graze_sigma_px)
+        lo, hi = c.patch_share_range
+        if hi > 0:
+            share = lo + (hi - lo) * self._rand(n)
+            share = torch.where(self._rand(n) < c.patch_zero_probability, torch.zeros_like(share), share)
+            field = self._smooth_unit(n, c.patch_sigma_px)
+            ordered = field.flatten(1).sort(dim=1).values
+            rank = ((1.0 - share) * (ordered.shape[1] - 1)).long().clamp(0, ordered.shape[1] - 1)
+            cut = ordered.gather(1, rank[:, None])
+            self.patch[ids] = (field > cut.reshape(-1, 1, 1)) & (share > 0).reshape(-1, 1, 1)
 
     def step(self, depth: torch.Tensor, fb: torch.Tensor, max_depth: float) -> tuple[torch.Tensor, torch.Tensor]:
         c = self.cfg
@@ -310,6 +361,7 @@ def test_the_fast_step_equals_the_plain_step_bit_for_bit(variant, device, monkey
     assert bool((z0 == MAX_DEPTH).any()), "no pixel at the far clamp"
     assert any(bool(b.any()) for _, b in fast_outs), "no invalid pixel"
     if cfg.s_static_probability < 1.0:
+        # a false failure under 1e-6: see RESETS
         assert any(fast_sets) and len({tuple(s) for s in fast_sets}) > 1, "the resets moved no env into or out of decay"
     if variant.startswith("robust"):
         assert len(fast.t_geometry_scale.unique()) > 1 and len(fast.shape_scale.unique()) > 1  # the per-env scales

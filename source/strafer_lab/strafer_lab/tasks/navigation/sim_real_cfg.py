@@ -331,8 +331,8 @@ class DepthCameraNoiseCfg:
     stereo_noise_enable: bool = False
     """Add the D555's depth noise on the rendered frame, in disparity before the block median: a temporal field
     correlated in space, a static field held per episode, the 1/32 px disparity lattice with millimetre rounding, and
-    invalid blobs. Its centres are fitted to one unit; this tier draws its spread around them. The 80×45 disparity
-    noise must be off with it on."""
+    invalid pixels: the floor's fine flicker and rims at depth edges. Its centres are fitted to one unit; this tier
+    draws its spread around them. The 80×45 disparity noise must be off with it on."""
 
     stereo_noise_amp_range: tuple[float, float] = (1.0, 1.0)
     """Per-env scales on the temporal and the static field, each drawn log-uniformly at each reset."""
@@ -340,13 +340,6 @@ class DepthCameraNoiseCfg:
     stereo_noise_geometry_scale_range: tuple[float, float] = (1.0, 1.0)
     """Per-env exponent on the temporal field's geometry factor (its growth with incidence, range, the ray's angle off
     the optical axis and the vertical disparity gradient), drawn log-uniformly at each reset."""
-
-    stereo_noise_shape_grad_scale_range: tuple[float, float] = (1.0, 1.0)
-    """Per-env scale on the vertical disparity gradient at which the two fields take their floor shapes in full,
-    drawn log-uniformly at each reset."""
-
-    stereo_noise_hole_static_decay: bool = False
-    """The invalid blobs' held pattern decays with the static field in the envs whose static field decays."""
 
     stereo_noise_clean_fraction: float = 0.0
     """Share of envs drawn with both fields at zero."""
@@ -356,12 +349,6 @@ class DepthCameraNoiseCfg:
 
     stereo_noise_s_tau_range_s: tuple[float, float] = (1.0, 10.0)
     """The decaying static field's time constant, in s, drawn uniformly per env."""
-
-    stereo_noise_patch_share_range: tuple[float, float] = (0.0, 0.0)
-    """Share of pixels in a per-episode invalid patch field, drawn uniformly per env."""
-
-    stereo_noise_patch_zero_probability: float = 0.0
-    """Probability an env draws no patch field."""
 
     # Range limits
     min_range_m: float = DEPTH_NEARFIELD_FILL
@@ -817,23 +804,16 @@ def create_robust_training_contract() -> SimRealContractCfg:
                 # (about 31.8) and the depth lattice's estimate (31.2-32.2)
                 stereo_fb_scale_range=(0.98, 1.06),
                 # The sensor's depth noise on the rendered frame, at its centres: fitted to one unit, one glossy
-                # floor and static poses (the temporal and static fields, the lattice, the invalid blobs)
+                # floor and static poses (the temporal and static fields, the lattice, the invalid pixels)
                 stereo_noise_enable=True,
                 # Design, not measured: the two fields scaled per env over [0.5, 2] each, a tenth of envs at zero;
-                # the temporal field's geometry factor raised to a per-env exponent over [0.65, 1.3] and the
-                # gradient at which a surface takes the floor's shapes scaled per env over [0.5, 2]; the static
-                # field and the blobs' held pattern held in the image for half the envs and decaying over 1-10 s
-                # for the rest; a per-episode invalid patch field on up to 4 % of the pixels, none for a quarter of
-                # the envs
+                # the temporal field's geometry factor raised to a per-env exponent over [0.65, 1.3]; the static
+                # field held in the image for half the envs and decaying over 1-10 s for the rest
                 stereo_noise_amp_range=(0.5, 2.0),
                 stereo_noise_geometry_scale_range=(0.65, 1.3),
-                stereo_noise_shape_grad_scale_range=(0.5, 2.0),
-                stereo_noise_hole_static_decay=True,
                 stereo_noise_clean_fraction=0.1,
                 stereo_noise_s_static_probability=0.5,
                 stereo_noise_s_tau_range_s=(1.0, 10.0),
-                stereo_noise_patch_share_range=(0.0, 0.04),
-                stereo_noise_patch_zero_probability=0.25,
                 hole_probability=0.0,
                 # 10x typical, plus the 0.001 of a failed frame, which repeats the previous one as a drop does
                 frame_drop_probability=0.011,
@@ -1112,13 +1092,9 @@ def get_d555_sensor_params(contract: SimRealContractCfg) -> dict | None:
             "amp_t_range": d.stereo_noise_amp_range,
             "amp_s_range": d.stereo_noise_amp_range,
             "t_geometry_scale_range": d.stereo_noise_geometry_scale_range,
-            "shape_grad_scale_range": d.stereo_noise_shape_grad_scale_range,
-            "hole_static_decay": d.stereo_noise_hole_static_decay,
             "clean_fraction": d.stereo_noise_clean_fraction,
             "s_static_probability": d.stereo_noise_s_static_probability,
             "s_tau_range_s": d.stereo_noise_s_tau_range_s,
-            "patch_share_range": d.stereo_noise_patch_share_range,
-            "patch_zero_probability": d.stereo_noise_patch_zero_probability,
         }
     return params
 

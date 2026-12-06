@@ -107,20 +107,20 @@ def _hash(obj):
 # training distribution did change — and it is why the layout golden below
 # exists: it is the half a deployed checkpoint depends on, and it must not move.
 _CONTRACT_GOLDENS = {
-    "RLDepth_Real": "162e96e511cf492b8ff5630f258a956784835e89102e257231d2cb1ffe86a897",
-    "RLDepth_Robust": "e3a7dec0fd4737a633d80fa906e8341965af1c5d63779a1c6d7012ccaae1940c",
+    "RLDepth_Real": "d9c2600a956c693934626d2c0e74f1766fc327280878894908fa3485eb36a77c",
+    "RLDepth_Robust": "5f4fef18142e34e74c46c57f1e55b517eb0a8ebf0204bfbf8b7d1837c5554c22",
     "RLNoCam": "2414f262ad23189c29c43197bc6c0bd48c4c204ac26631806d393905e04d5331",
-    "RLDepth_Real_PLAY": "e60e82cbd0d843e23826afd911e01d2c1dd496563ac2c7e28eea666f7ba96d5e",
-    "RLDepth_Robust_PLAY": "e97a049c565cfc1c60f862dd9fd3ed6925c84a79946a07f7c7fcaf628413ae81",
+    "RLDepth_Real_PLAY": "07edfbe7705c81b667752909d2d3c3b31aa076432237a5f2494fcea5270eb658",
+    "RLDepth_Robust_PLAY": "8bb19d7e277ed159c8ea70e3434ea6e8e83af275ec9e51810766be10e30f52ea",
     "RLNoCam_PLAY": "4d37839fe80944666adfb8856ef347fabd2c779b949935218ab0c70aecb4e206",
     "RLNoCamSubgoal_Real": "a01b0005f20df95c01053b2fccae1343750a83b422caae0cb50e17f0796cd8b4",
     "RLNoCamSubgoal_Robust": "d9ca5ebaa2c34c3f55fc818179de927c2282d13fff62ad5e3b3ff82ef7818a21",
     "RLNoCamSubgoal_Real_PLAY": "e8e5417e93b6fda5530c4a6db3453beed14dd9819e0de676610daed3edf92c9f",
     "RLNoCamSubgoal_Robust_PLAY": "2e7380a3efbbae425cdbcb0badce343755dc51f9d0807b36608eb350a82fcfa0",
-    "RLDepthSubgoal_Real": "aada5aa5eba0d242d430b7cce50404d92ce3a05b0890c915aceab04e33892a6b",
-    "RLDepthSubgoal_Robust": "4126552ad27eb7d6ed8330ffc22c5e5dc53c201ae6ea4e6ff6fa17af3c63893a",
-    "RLDepthSubgoal_Real_PLAY": "ff581314c8681b62ca7bad7e9902123de6881335b0c44bc4eec72ef027dd56b4",
-    "RLDepthSubgoal_Robust_PLAY": "8fe49236accace41a9ae852403246fdf1282b3b7583213384835397d9a4274d1",
+    "RLDepthSubgoal_Real": "af4e0ec685007875704a6c1230eed6d187442d11c620cd49958a4f9747ad5ded",
+    "RLDepthSubgoal_Robust": "4a9c524211c4ecee6b2c705425a7977bc79a4ee802a895a649bc0f2d6a07dd42",
+    "RLDepthSubgoal_Real_PLAY": "fdceb30de00b2258f8364dcd6a7387635a8e00797cec582ff42fedf05888ef92",
+    "RLDepthSubgoal_Robust_PLAY": "52970749b2dcb76fb2784147602470ba5701c4e7b5775da18659c0ce68beced6",
 }
 
 # Frozen signature (slot name set + spawn sizes) of the open-top room's 44-object

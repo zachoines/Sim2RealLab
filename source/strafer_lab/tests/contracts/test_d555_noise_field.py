@@ -1,12 +1,14 @@
 # Copyright (c) 2025, Strafer Lab Project
 # SPDX-License-Identifier: BSD-3-Clause
 
-"""The D555's depth noise in the stereo validity's function: the temporal and static fields, the lattice, the blobs.
+"""The D555's depth noise in the stereo validity's function: the temporal and static fields, the lattice, the invalid
+pixels.
 
 On the clean render, in disparity of the 640-wide stream: a temporal field T fresh each step, a static field S held for
 the episode, the disparity rounded to the 1/32 px lattice through the measured sub-pixel occupancy and the depth to
-the millimetre, and invalid blobs on the floor at fixed pixels, with no memory between steps. Off, the function is the stereo
-validity alone. The noise draws from its own generator, so neither the global stream nor the ``f·B`` draws move.
+the millimetre, and invalid pixels: the floor's fine flicker at fixed pixels with no memory between steps, and a rim
+at depth edges by side. Off, the function is the stereo validity alone. The noise draws from its own generator, so
+neither the global stream nor the ``f·B`` draws move.
 
 No Kit / GPU. Run with the pure-Python lab tests.
 """
@@ -25,10 +27,9 @@ from strafer_lab.tasks.navigation.mdp.d555_noise import (
     LATTICE_OCCUPANCY_LUT,
     D555NoiseCfg,
     D555NoiseProcess,
-    edge_distance,
     surface_geometry,
 )
-from strafer_lab.tasks.navigation.mdp.d555_sensor import D555SensorCfg, D555SensorProcess, sensor_frame
+from strafer_lab.tasks.navigation.mdp.d555_sensor import D555SensorCfg, D555SensorProcess, sensor_frame, stereo_masks
 from strafer_shared.constants import D555_MEASURED_FX_PX, PERCEPTION_HEIGHT, PERCEPTION_WIDTH, POLICY_PERIOD_S
 
 H, W = PERCEPTION_HEIGHT, PERCEPTION_WIDTH
@@ -91,7 +92,7 @@ def _disparity(frame):
 
 
 def test_the_static_field_is_held_within_an_episode_and_redrawn_at_a_reset():
-    p = _process(t_sigma0_px=0.0, hole_p_base=0.0, hole_p_floor=0.0, hole_p_ref=0.0)  # S and the lattice only
+    p = _process(t_sigma0_px=0.0, hole_p_base=0.0, hole_p_floor=0.0)  # S and the lattice only
     z = _wall(2.0)[..., None]
     a, va = sensor_frame(z, p)
     b, vb = sensor_frame(z, p)
@@ -104,7 +105,7 @@ def test_the_static_field_is_held_within_an_episode_and_redrawn_at_a_reset():
 
 def test_the_temporal_field_is_fresh_each_step_and_white_in_time():
     p = _process(s_sigma0_px=0.0, s_slope_gain=0.0, s_phase_bias_px=0.0, hole_p_base=0.0, hole_p_floor=0.0,
-                 hole_p_ref=0.0, lattice_lut=(), round_to_mm=False)
+                 lattice_lut=(), round_to_mm=False)
     z = _wall(2.0)[..., None]
     frames = torch.stack([_disparity(sensor_frame(z, p)[0][0, 40:320, 60:600, 0]) for _ in range(12)])
     resid = frames - frames.mean(0)
@@ -115,8 +116,9 @@ def test_the_temporal_field_is_fresh_each_step_and_white_in_time():
     assert float(resid.std()) > 0.02  # T's amplitude on a wall at 2 m, 0.04 px on the axis
 
 
-_ERROR_ONLY = dict(hole_p_base=0.0, hole_p_floor=0.0, hole_p_ref=0.0, hole_rim_p0=0.0, lattice_lut=(),
-                   lattice_steps_per_px=4096, round_to_mm=False)  # no blobs; the disparity error to 1/4096 px
+_NO_RIM = {f"hole_rim_{side}": (0.0, 1.0) for side in ("near_left", "near_right", "far_right", "far_left", "cols")}
+_ERROR_ONLY = dict(hole_p_base=0.0, hole_p_floor=0.0, lattice_lut=(), lattice_steps_per_px=4096, round_to_mm=False,
+                   **_NO_RIM)  # no invalid pixels; the disparity error to 1/4096 px
 _INSIDE = (slice(None), slice(120, 600))  # columns clear of the left band
 
 
@@ -125,7 +127,7 @@ def _t_readings(seed, exponent=None):
     4 m near the axis, the wall at 1 m off the axis, and the floor. S, the ripple and the tail are off. With
     ``exponent``, it is every env's exponent on the geometry factor."""
     band = (1.0, 1.0) if exponent is None else (0.65, 1.3)
-    cfg = D555NoiseCfg(s_sigma0_px=0.0, s_slope_gain=0.0, s_phase_bias_px=0.0, t_phase_ripple=0.0, t_tail_alpha=0.0,
+    cfg = D555NoiseCfg(s_sigma0_px=0.0, s_slope_gain=0.0, s_phase_bias_px=0.0, t_phase_ripple=0.0,
                        t_geometry_scale_range=band, **_ERROR_ONLY)
     p = D555SensorProcess(3, "cpu", D555SensorCfg(), seed=seed, noise=cfg)
     p.reset(None)
@@ -245,32 +247,14 @@ def test_the_static_fields_held_draw_on_a_facing_surface_is_the_temporal_fields_
     assert float((x[:, lag:] * x[:, :-lag]).mean()) / var == pytest.approx(facing, abs=0.045)
 
 
-def test_the_held_blobs_decay_with_the_static_field_only_where_it_decays():
-    cfg = D555NoiseCfg(s_static_probability=0.5, hole_static_decay=True)
-    p = D555NoiseProcess(32, "cpu", cfg, step_dt=POLICY_PERIOD_S, seed=4, shape=(48, 64))
-    p.reset(None)
-    decaying = p.s_rho < 1
-    assert bool(decaying.any()) and not bool(decaying.all())  # 32 envs alike: 2 in 2^32 streams
-    held = p.hole_static.clone()
-    p.step(torch.full((32, 48, 64), 2.0), torch.full((32,), FB), 6.0)
-    assert torch.equal(p.hole_static[~decaying], held[~decaying])
-    assert bool(((p.hole_static - held).abs().flatten(1).max(1).values[decaying] > 0).all())
-    still = D555NoiseProcess(32, "cpu", dataclasses.replace(cfg, hole_static_decay=False), step_dt=POLICY_PERIOD_S,
-                             seed=4, shape=(48, 64))
-    still.reset(None)
-    held = still.hole_static.clone()
-    still.step(torch.full((32, 48, 64), 2.0), torch.full((32,), FB), 6.0)
-    assert torch.equal(still.hole_static, held)
-
-
 def test_the_disparity_sits_on_the_lattice_and_the_depth_on_whole_millimetres():
-    p = _process(hole_p_base=0.0, hole_p_floor=0.0, hole_p_ref=0.0, round_to_mm=False)
+    p = _process(hole_p_base=0.0, hole_p_floor=0.0, round_to_mm=False)
     frame, valid = sensor_frame(_floor()[..., None], p)
     d = _disparity(frame[0, ..., 0][valid[0, ..., 0]].double())
     codes = torch.round((d - torch.floor(d + 1e-9)) * 32.0).long() % 32
     assert set(codes.unique().tolist()) <= set(LATTICE_OCCUPANCY_LUT)
     assert not ({0, 3, 6, 25, 28} & set(codes.unique().tolist()))  # the codes the unit never emits
-    q = _process(hole_p_base=0.0, hole_p_floor=0.0, hole_p_ref=0.0)
+    q = _process(hole_p_base=0.0, hole_p_floor=0.0)
     mm, v = sensor_frame(_floor()[..., None], q)
     zmm = mm[0, ..., 0][v[0, ..., 0] & (mm[0, ..., 0] < 6.0)].double() * 1000.0
     assert float((zmm - torch.round(zmm)).abs().max()) < 1e-3
@@ -292,10 +276,9 @@ _FLOOR_ROWS, _WALL_ROWS, _COLS = slice(230, 360), slice(40, 150), slice(120, 600
 def test_the_blobs_take_the_floors_share_and_none_on_a_wall():
     """The floor's invalid share is the configured one, read over 32 episodes.
 
-    One episode's static map draws blobs correlated over about 12 px, so its share alone spreads by about a third
-    (sd 0.0071 around 0.022), and its seed decides it. Measured over 60 seeds, the mean of 32 episodes has an sd of
-    0.0013, one episode's over √32, and the band (the floor's share +- 35 %) lies 5.5 sd or more from it on each
-    side: a false failure near 2e-8. More steps do not narrow it: the spread is the episode's.
+    One episode's held field draws spots of a pixel or two, so its share spreads by about 4 % (sd 0.0009 around
+    0.0214). Measured over 60 seeds, the mean of 32 episodes has an sd of 0.00014, and the band (the floor's share
+    +- 35 %) lies 54 sd from it on each side.
     """
     p = _process(n=32, **_BLOB_OFF)
     z = _floor(n=32, wall=5.0)[..., None]  # the floor, and above it a fronto-parallel wall at 5 m
@@ -309,17 +292,16 @@ def test_a_pixels_blob_rate_is_set_per_episode_with_no_memory():
     """A pixel is invalid again one step later as often as twenty steps later, both well above the share, which
     independent draws would give.
 
-    One episode over 80 steps. Measured over 100 seeds, the first ratio is at least 13 against the rule's 5, and the
-    two rates' signed difference has a mean of 0.000 and an sd of 0.006: the rule's 0.05 is 8 sd from it on each
-    side, a false failure under 1e-15. Blobs that keep 0.3 of the last step's field read a difference of 0.074, 3 sd
-    past the rule; at 0.2 they read 0.048 and are not seen.
+    One episode over 80 steps. Measured over 100 seeds, the first ratio is at least 23 against the rule's 5, and the
+    two rates' signed difference has a mean of 0.000 and an sd of 0.0017: the rule's 0.02 is 11.9 sd from it on each
+    side. A field that keeps 0.2 of the last step's draw reads a difference of 0.046, 11 sd past the rule.
     """
     p = _process(**_BLOB_OFF)
     z = _floor(wall=5.0)[..., None]
     floor = torch.stack([~sensor_frame(z, p)[1][0, _FLOOR_ROWS, _COLS, 0] for _ in range(80)]).float()
     share = float(floor.mean())
     nxt = [float((floor[k:] * floor[:-k]).sum() / floor[:-k].sum()) for k in (1, 20)]
-    assert nxt[0] > 5 * share and nxt[0] == pytest.approx(nxt[1], abs=0.05)
+    assert nxt[0] > 5 * share and nxt[0] == pytest.approx(nxt[1], abs=0.02)
 
 
 def _box_on_a_wall(n=1, box=1.5, wall=5.0):
@@ -328,37 +310,42 @@ def _box_on_a_wall(n=1, box=1.5, wall=5.0):
     return z
 
 
-def test_the_edge_distance_is_the_chessboard_distance_to_a_disparity_jump():
-    z = torch.full((1, H, W), 4.0)
-    z[:, :, 300:] = 1.0  # a jump of f·B (1/1 - 1/4) px between columns 299 and 300
-    dist = edge_distance(FB / z, D555NoiseCfg().hole_edge_jump_px, D555NoiseCfg().hole_rim_reach_px)
-    row = dist[0, 180]
-    assert row[299] == 0 and row[300] == 0
-    assert [int(row[299 - k]) for k in (1, 5, 16)] == [1, 5, 16] and int(row[299 - 17]) == 17  # beyond: 17
-    assert [int(row[300 + k]) for k in (1, 5, 16)] == [1, 5, 16]
-    assert float(edge_distance(FB / torch.full((1, H, W), 2.0), 2.0, 16).min()) == 17  # no edge on a flat wall
+# The rim on a box at 1.5 m in front of a wall at 5 m, with T and S off, so every invalid pixel beside the stereo
+# validity's is the rim's: (target, bound) per reading, each the invalid share over 24 episodes of 4 steps on rows clear
+# of the box's top and bottom. The targets are the side law at the reading's distance; down the columns, the box's top
+# edge also takes the floor's share (its vertical gradient reads the jump as a floor's slope), so that reading's target
+# is the law plus half the floor's share. A bound is the calibrated offset plus 5.3 seed-to-seed sd (40 seeds), so
+# the test fails a correct law with probability 4.6e-7, 1.7e-4 if each sd sits at its 95 % upper limit. The sides
+# swapped fail five readings by 29 sd or more; one law for every side (0.66, 1.8) fails five by 16 sd or more.
+RIM = {"near_left_0": (0.8700, 0.036), "near_left_2": (0.4148, 0.042), "near_right_0": (0.4500, 0.057),
+       "far_right_0": (0.6900, 0.056), "far_left_0": (0.4200, 0.053), "far_left_2": (0.1760, 0.042),
+       "cols_0": (0.8107, 0.029)}
 
 
-def test_the_rim_puts_its_share_on_a_depth_edge_and_none_beyond_its_reach():
-    """The share on a depth edge's own pixels is the rim's, read over 24 episodes and 4 steps.
-
-    An episode's held pattern sets the spread: measured over 12 seeds, the share has an sd of 0.025 at 24 episodes
-    (0.072 at 4 episodes and 20 steps), so the band (the rim's share +- 30 %) is 7 sd or more on a side: a false
-    failure under 1e-12.
-    """
+def test_the_rim_follows_its_law_by_side_and_adds_nothing_beyond_its_reach():
     c = D555NoiseCfg()
-    p = _process(n=24, t_sigma0_px=0.0, s_sigma0_px=0.0, s_slope_gain=0.0, s_phase_bias_px=0.0)
-    z = _box_on_a_wall(24)[..., None]
-    masks = torch.stack([~sensor_frame(z, p)[1][..., 0] for _ in range(4)]).float()
-    dist = edge_distance(FB / _box_on_a_wall(1), c.hole_edge_jump_px, c.hole_rim_reach_px)[0]
-    clean = torch.zeros(H, W, dtype=torch.bool)
-    clean[120:230, 430:475] = True  # about the box's right edge: clear of its shadow, 20 px from its top and bottom
-    on_edge = clean & (dist == 0)
-    assert float(masks[:, :, on_edge].mean()) == pytest.approx(c.hole_rim_p0, rel=0.3)
-    assert float(masks[:, :, clean & (dist >= 12) & (dist <= 16)].mean()) < 0.01
-    off = _process(n=4, t_sigma0_px=0.0, s_sigma0_px=0.0, s_slope_gain=0.0, s_phase_bias_px=0.0, hole_rim_p0=0.0)
-    none = torch.stack([~sensor_frame(z[:4], off)[1][..., 0] for _ in range(5)]).float()
-    assert float(none[:, :, on_edge].mean()) == 0.0
+    p = _process(n=32, t_sigma0_px=0.0, s_sigma0_px=0.0, s_slope_gain=0.0, s_phase_bias_px=0.0)
+    z = _box_on_a_wall(32)
+    masks = torch.stack([~sensor_frame(z[..., None], p)[1][..., 0] for _ in range(4)]).float()
+    valid, shadow = stereo_masks(z[:1], torch.tensor([FB]), D555SensorCfg())
+    rows = slice(120, 230)  # 20 px clear of the box's top and bottom
+    s0 = int(shadow[0, 175].nonzero().min())  # the shadow's first column, left of the box
+    assert bool(shadow[0, rows, s0:250].all()) and not bool(shadow[0, rows, :s0].any())
+    columns = {"near_left_0": 250, "near_left_2": 252, "near_right_0": 449, "far_right_0": 450, "far_left_0": s0 - 1,
+               "far_left_2": s0 - 3}
+    got = {name: float(masks[:, :, rows, col].mean()) for name, col in columns.items()}
+    got["cols_0"] = float(masks[:, :, [99, 100, 249, 250], 270:430].mean())
+    assert RIM["near_left_0"][0] == c.hole_rim_near_left[0] and RIM["cols_0"][0] == pytest.approx(
+        c.hole_rim_cols[0] + c.hole_p_floor / 2, abs=1e-4)
+    for name, (target, bound) in RIM.items():
+        assert abs(got[name] - target) <= bound, (name, got[name], target, bound)
+    # beyond the reach the rim adds nothing, and a wall takes no floor share: valid pixels there never fail
+    reach = c.hole_rim_reach_px
+    far = torch.zeros_like(valid[0])
+    far[rows, 250 + reach + 1:449 - reach] = True  # on the box, beyond the reach of its left and right edges
+    far[rows, 450 + reach + 1:600] = True  # the wall right of the box
+    far[rows, 40:s0 - 1 - reach] = True  # the wall left of the shadow, beyond the reach from its end
+    assert bool(valid[0][far].all()) and float(masks[:, :, far].sum()) == 0.0
 
 
 def test_the_far_clamp_gets_no_noise():
@@ -380,8 +367,7 @@ def test_a_pixel_with_no_return_reads_the_far_clamp_and_the_frame_stays_finite(b
 
 def test_the_per_env_spread_draws_inside_its_bands():
     cfg = D555NoiseCfg(amp_t_range=(0.5, 2.0), amp_s_range=(0.5, 2.0), clean_fraction=0.1, s_static_probability=0.5,
-                       s_tau_range_s=(1.0, 10.0), patch_share_range=(0.0, 0.04), patch_zero_probability=0.25,
-                       t_geometry_scale_range=(0.65, 1.3), shape_grad_scale_range=(0.5, 2.0))
+                       s_tau_range_s=(1.0, 10.0), t_geometry_scale_range=(0.65, 1.3))
     n = 2000
     p = D555NoiseProcess(n, "cpu", cfg, step_dt=POLICY_PERIOD_S, seed=4, shape=(16, 32))
     p.reset(None)
@@ -392,22 +378,17 @@ def test_the_per_env_spread_draws_inside_its_bands():
     for amp in (p.amp_t[live], p.amp_s[live]):
         assert float(amp.min()) >= 0.5 - 1e-6 and float(amp.max()) <= 2.0 + 1e-6
         assert float(torch.log(amp).mean()) == pytest.approx(0.0, abs=0.05)  # log-uniform about 1
-    for scale, (lo, hi) in ((p.t_geometry_scale, cfg.t_geometry_scale_range),
-                            (p.shape_scale, cfg.shape_grad_scale_range)):
-        assert float(scale.min()) >= lo - 1e-6 and float(scale.max()) <= hi + 1e-6
-        # log-uniform: the mean log is the band's middle; its sd over 2000 envs is under 0.009. A uniform draw on
-        # (0.5, 2.0) reads 0.155 from it and never passes; on (0.65, 1.3) only 0.040 and passes on 99 % of streams, so
-        # there the check is the band's range, not its law
-        assert float(torch.log(scale).mean()) == pytest.approx(0.5 * (math.log(lo) + math.log(hi)), abs=0.05)
+    scale, (lo, hi) = p.t_geometry_scale, cfg.t_geometry_scale_range
+    assert float(scale.min()) >= lo - 1e-6 and float(scale.max()) <= hi + 1e-6
+    # log-uniform: the mean log is the band's middle; its sd over 2000 envs is under 0.009. A uniform draw on this
+    # band reads only 0.040 from it and passes on 99 % of streams, so the check is the band's range, not its law
+    assert float(torch.log(scale).mean()) == pytest.approx(0.5 * (math.log(lo) + math.log(hi)), abs=0.05)
     decaying = p.s_rho < 1
     # binomial over 2000 envs at 0.5: sd 0.0112, so the band is 5.4 sd on a side, an exact false failure of 8.8e-8
     assert 0.44 < float(decaying.float().mean()) < 0.56
     taus = -p.step_dt / torch.log(p.s_rho[decaying])
     assert float(taus.min()) >= 1.0 - 1e-3 and float(taus.max()) <= 10.0 + 1e-3
-    shares = p.patch.flatten(1).float().mean(1)
-    assert 0.2 < float((shares == 0).float().mean()) < 0.32  # the point mass at 0, and draws at 0 in the band
-    assert float(shares.max()) <= 0.045
-    kept = {k: getattr(p, k).clone() for k in ("t_geometry_scale", "shape_scale", "s_facing", "s_unit", "s_rho")}
+    kept = {k: getattr(p, k).clone() for k in ("t_geometry_scale", "s_facing", "s_unit", "s_rho")}
     p.reset(torch.tensor([0]))
     for k, before in kept.items():
         assert torch.equal(getattr(p, k)[1:], before[1:]), k  # a reset redraws its own envs only
@@ -417,8 +398,7 @@ def test_the_per_env_spread_draws_inside_its_bands():
 def test_the_realistic_centres_draw_no_spread_and_an_env_reset_touches_only_its_state():
     p = _process(n=3)
     assert torch.equal(p.noise.amp_t, torch.ones(3)) and torch.equal(p.noise.s_rho, torch.ones(3))
-    assert torch.equal(p.noise.t_geometry_scale, torch.ones(3)) and torch.equal(p.noise.shape_scale, torch.ones(3))
-    assert not bool(p.noise.patch.any())
+    assert torch.equal(p.noise.t_geometry_scale, torch.ones(3))
     s0 = p.noise.s_unit.clone()
     p.reset(torch.tensor([1]))
     assert torch.equal(p.noise.s_unit[[0, 2]], s0[[0, 2]]) and not torch.equal(p.noise.s_unit[1], s0[1])
@@ -468,15 +448,11 @@ def test_on_at_the_centres_on_the_realistic_tier_and_with_the_spread_on_the_robu
 
     real = composed.StraferNavCfg_RLDepthSubgoal_Real().events.randomize_d555_sensor.params["noise"]
     assert real["amp_t_range"] == real["amp_s_range"] == (1.0, 1.0) and real["clean_fraction"] == 0.0
-    assert real["s_static_probability"] == 1.0 and real["patch_share_range"] == (0.0, 0.0)
-    assert real["t_geometry_scale_range"] == real["shape_grad_scale_range"] == (1.0, 1.0)
-    assert real["hole_static_decay"] is False
+    assert real["s_static_probability"] == 1.0 and real["t_geometry_scale_range"] == (1.0, 1.0)
     robust = composed.StraferNavCfg_RLDepthSubgoal_Robust().events.randomize_d555_sensor.params["noise"]
     assert robust["amp_t_range"] == robust["amp_s_range"] == (0.5, 2.0) and robust["clean_fraction"] == 0.1
     assert robust["s_static_probability"] == 0.5 and robust["s_tau_range_s"] == (1.0, 10.0)
-    assert robust["patch_share_range"] == (0.0, 0.04) and robust["patch_zero_probability"] == 0.25
-    assert robust["t_geometry_scale_range"] == (0.65, 1.3) and robust["shape_grad_scale_range"] == (0.5, 2.0)
-    assert robust["hole_static_decay"] is True
+    assert robust["t_geometry_scale_range"] == (0.65, 1.3)
     for name in ("StraferNavCfg_RLDepthSubgoal_Real", "StraferNavCfg_RLDepthSubgoal_Robust"):
         cfg = getattr(composed, name)()
         noise = cfg.observations.policy.depth_image.noise

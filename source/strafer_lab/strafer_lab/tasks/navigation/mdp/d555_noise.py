@@ -6,12 +6,19 @@
 The real sensor's depth error is not independent per pixel. Four terms make it up, each driven by the clean render's
 geometry:
 
-- **A temporal field T**, fresh at each step and white in time, but correlated in space: exponential over ``L_T``
-  along the rows and a box ``w_T`` tall down the columns, with a white share and a lognormal scale field for its heavy
-  tail. Its amplitude is ``σ_T = a_T · σ_T0 · cos φ^(−γ) · (1 + r · cos 2π frac(d))``.
+- **A temporal field T**, fresh at each step and white in time, but correlated in space: white noise summed over two
+  boxes ``b_1`` and ``b_2`` along the rows and a box ``w_T`` tall down the columns, with a white share where one is
+  set and a lognormal scale field for its heavy tail. Its amplitude is
+  ``σ_T = a_T · σ_T0 · g^s · (1 + r · cos 2π frac(d))``, with the geometry factor
+  ``g = cos φ^(−γ) · z^β · (1 + tan²θ)^η · (1 + k_T · |G_v|)``: it grows with incidence, with range, off the optical
+  axis and with the vertical disparity gradient.
 - **A static field S**, drawn at each reset and held for the episode in the image (or, per env, an AR(1) with a time
   constant), exponential over ``L_Sx`` along the rows and ``L_Sy`` down the columns. Its amplitude is
   ``σ_S = a_S · min(σ_S0 + k · G, σ_Smax)``, plus a sub-pixel locking ripple ``a_S · b · sin 2π frac(d)``.
+- **Their shape follows the surface.** The weight ``w = min(|G_v| / (c · G_shape), 1)`` is 1 on a floor and 0 on a
+  surface whose disparity does not change down the image. Where it is 0, T is summed again over a box ``w_F`` down
+  the columns, and S is a held draw of that field; between, each takes a share of the variance that is linear in
+  ``w``, at unit variance throughout.
 - **The disparity lattice.** ``d + S + T`` goes to its nearest code ``n`` on the 1/N px lattice and reads
   ``⌊n / N⌋ + LUT[n mod N] / N``: each bin centred on its code and mapped through the measured sub-pixel occupancy,
   so some codes never occur and the rounding adds no bias. The depth ``f·B`` over it is rounded to the millimetre, as
@@ -31,9 +38,15 @@ Where, per pixel (``u`` along the row, ``v`` down the column), with the ``D555No
   per px [capped at ``grad_max``]; ``G_v = ∂d/∂v`` its signed vertical part, positive where the disparity grows down
   the image, as on a floor; ``e`` the chessboard distance, px, to the nearest depth edge, a disparity jump between
   4-neighbours above [``hole_edge_jump_px``].
-- T: ``a_T`` the env's scale, drawn at each reset [``amp_t_range``]; ``σ_T0`` the amplitude at normal incidence
-  [``t_sigma0_px``]; ``γ`` the growth with incidence [``t_angle_exponent``]; ``r`` the swing with the sub-pixel phase
-  [``t_phase_ripple``]; ``L_T`` [``t_length_x_px``]; ``w_T`` [``t_width_y_px``].
+- T: ``a_T`` the env's scale, drawn at each reset [``amp_t_range``]; ``σ_T0`` the amplitude where ``g`` is 1: normal
+  incidence, 1 m, on the optical axis, no vertical disparity gradient [``t_sigma0_px``]; ``γ`` the growth with
+  incidence [``t_angle_exponent``]; ``β`` the growth with range, ``z`` in m [``t_range_exponent``]; ``θ`` the angle
+  between the pixel's ray and the optical axis, ``η`` the growth with it [``t_offaxis_exponent``]; ``k_T`` the growth
+  with ``|G_v|`` [``t_slant_gain``]; ``s`` the env's exponent on ``g``, drawn at each reset
+  [``t_geometry_scale_range``]; ``r`` the swing with the sub-pixel phase [``t_phase_ripple``]; ``b_1``, ``b_2``
+  [``t_box_x_px``]; ``w_T`` [``t_width_y_px``]; ``w_F`` [``t_facing_box_y_px``].
+- The shape: ``G_shape`` the ``|G_v|``, px per row, at which a surface takes the floor's shapes in full
+  [``shape_grad_px``]; ``c`` the env's scale on it, drawn at each reset [``shape_grad_scale_range``].
 - S: ``a_S`` the env's scale, drawn at each reset [``amp_s_range``]; ``σ_S0`` the amplitude where ``G`` is 0
   [``s_sigma0_px``]; ``k`` the growth, px per px/px of ``G`` [``s_slope_gain``]; ``σ_Smax`` the ceiling
   [``s_sigma_max_px``]; ``b`` the ripple's amplitude [``s_phase_bias_px``]; ``L_Sx``, ``L_Sy`` [``s_length_x_px``,
@@ -88,22 +101,48 @@ class D555NoiseCfg:
     grad_max: float = 1.0
     """Ceiling on the disparity gradient, px per px."""
 
-    t_sigma0_px: float = 0.0574
-    """T's amplitude at normal incidence, in px."""
+    t_sigma0_px: float = 0.028
+    """T's amplitude at normal incidence, at 1 m, on the optical axis, with no vertical disparity gradient, in px."""
 
-    t_angle_exponent: float = 0.269
+    t_angle_exponent: float = 0.07
     """T's growth with incidence: σ_T ∝ cos φ^(−γ)."""
 
-    t_phase_ripple: float = 0.237
+    t_range_exponent: float = 0.53
+    """T's growth with range: σ_T ∝ z^β, ``z`` the depth in m (0: none)."""
+
+    t_offaxis_exponent: float = 0.97
+    """T's growth off the optical axis: σ_T ∝ (1 + tan²θ)^η, ``θ`` the angle between the pixel's ray and the axis
+    (0: none)."""
+
+    t_slant_gain: float = 2.7
+    """T's growth with the vertical disparity gradient: σ_T ∝ 1 + k_T · |G_v|, per (px per row) of ``G_v``, capped at
+    ``grad_max`` (0: none)."""
+
+    t_phase_ripple: float = 0.40
     """T's relative swing with the disparity's sub-pixel phase."""
 
     t_length_x_px: float = 10.0
-    """T's exponential correlation length along the rows, in px."""
+    """T's exponential correlation length along the rows, in px, where ``t_box_x_px`` is (0, 0)."""
 
     t_width_y_px: int = 7
-    """T's box width down the columns, in px."""
+    """T's box width down the columns on a floor, in px."""
 
-    t_white_share: float = 0.14
+    t_box_x_px: tuple[int, int] = (11, 11)
+    """T's two box widths along the rows, in px: T is then white noise summed over one box and the other along each
+    row and over ``t_width_y_px`` down the columns. (0, 0): the exponential of ``t_length_x_px``."""
+
+    t_facing_box_y_px: int = 10
+    """The second box down the columns, in px, that T's box sums are summed over on a surface with no vertical
+    disparity gradient; its share falls to none as the gradient grows to ``shape_grad_px`` (0: none)."""
+
+    shape_grad_px: float = 0.34
+    """The vertical disparity gradient, in px per row, at which T and S take their floor shapes in full: the floor's
+    on the robot (B / h: 0.095 m over the camera's measured 0.279 m)."""
+
+    shape_grad_scale_range: tuple[float, float] = (1.0, 1.0)
+    """Per-env scale on ``shape_grad_px``, drawn log-uniformly at each reset."""
+
+    t_white_share: float = 0.0
     """T's share of variance that is white in space."""
 
     t_tail_alpha: float = 0.30
@@ -129,6 +168,10 @@ class D555NoiseCfg:
 
     s_phase_bias_px: float = 0.056
     """S's sub-pixel locking ripple, in px."""
+
+    s_facing_like_t: bool = True
+    """On a surface with no vertical disparity gradient S is a held draw of T's own field there, going over to the
+    floor's field as the gradient grows to ``shape_grad_px``."""
 
     lattice_steps_per_px: int = 32
     """Codes per disparity px: the unit's depths sit on a lattice of 1/32 px at an f·B 0.1 % under the nominal. A
@@ -191,7 +234,7 @@ class D555NoiseCfg:
     hole_sigma_short_px: float = 0.8
     """Speckle field: the short scale's Gaussian sigma, in px."""
 
-    hole_aniso: float = 2.5
+    hole_aniso: float = 1.5
     """Speckle field: the blobs' horizontal over vertical extent."""
 
     hole_rho: float = 0.0
@@ -202,6 +245,9 @@ class D555NoiseCfg:
 
     hole_coarse_px: int = 4
     """The grid the long-scale fields are drawn on, in px."""
+
+    hole_static_decay: bool = False
+    """The speckle field's held share decays with S's memory in the envs whose S decays."""
 
     graze_sigma_px: float = 20.0
     """Grazing dropout field's Gaussian sigma, in px."""
@@ -214,6 +260,10 @@ class D555NoiseCfg:
 
     amp_s_range: tuple[float, float] = (1.0, 1.0)
     """Per-env scale on S, drawn log-uniformly at each reset."""
+
+    t_geometry_scale_range: tuple[float, float] = (1.0, 1.0)
+    """Per-env exponent on T's geometry factor (incidence, range, off-axis, slant), drawn log-uniformly at each
+    reset."""
 
     clean_fraction: float = 0.0
     """Share of envs drawn with T and S at zero."""
@@ -323,6 +373,22 @@ def _ar1(prev: torch.Tensor, fresh: torch.Tensor, rho: float | torch.Tensor) -> 
     return rho * prev + math.sqrt(1 - rho * rho) * fresh
 
 
+def _box_sum(x: torch.Tensor, size: int, dim: int) -> torch.Tensor:
+    """The sums of ``x`` over the ``size`` entries after each one along ``dim``, ``size`` entries shorter."""
+    s = torch.cumsum(x, dim=dim)
+    return s.narrow(dim, size, s.shape[dim] - size) - s.narrow(dim, 0, s.shape[dim] - size)
+
+
+def _box_moments(second: int, first: int) -> tuple[float, float]:
+    """Along one axis, for unit white noise summed over ``first`` taps and those sums summed over ``second``: the
+    double sum's variance, and its covariance with the single sum at its centre."""
+    def cov(k: int) -> int:
+        return max(0, first - abs(k))
+
+    var = sum((second - abs(k)) * cov(k) for k in range(-(second - 1), second))
+    return float(var), float(sum(cov(i - (second - 1) // 2) for i in range(second)))
+
+
 _MIN_SIGMA_CELLS = 0.3
 """Floor on a coarse field's Gaussian sigma, in coarse cells: a zero sigma would divide by zero, and at 0.3 the kernel
 is a single tap to within 1 %."""
@@ -351,11 +417,21 @@ class D555NoiseProcess:
         self.s_rho = torch.ones(num_envs, device=device)
         self._decaying = torch.zeros(0, dtype=torch.long, device=device)  # the envs whose S decays, set at a reset
         self.s_unit = z()
+        self.shape_scale = torch.ones(num_envs, device=device)
+        self.s_facing = z() if cfg.s_facing_like_t else None
         self.hole_long, self.hole_short, self.hole_static, self.graze = z(), z(), z(), z()
         self.patch = torch.zeros(num_envs, h, w, dtype=torch.bool, device=device)
         self._steps = float(cfg.lattice_steps_per_px)
         self._lut = (torch.tensor(cfg.lattice_lut, dtype=torch.float32, device=device) / self._steps
                      if cfg.lattice_lut else None)
+        self.t_geometry_scale = torch.ones(num_envs, device=device)
+        self._t_geometry_scaled = tuple(float(x) for x in cfg.t_geometry_scale_range) != (1.0, 1.0)
+        self._t_offaxis = None  # (1 + tan²θ)^η of each pixel's ray
+        if cfg.t_offaxis_exponent != 0:
+            cx, cy = cfg.principal_point_px
+            u = (torch.arange(w, dtype=torch.float32, device=device) - cx) / cfg.focal_px
+            v = (torch.arange(h, dtype=torch.float32, device=device) - cy) / cfg.focal_px
+            self._t_offaxis = (1.0 + u * u + (v * v)[:, None]) ** cfg.t_offaxis_exponent
 
     # --- unit fields -------------------------------------------------------------------------------------------------
     def _randn(self, *shape) -> torch.Tensor:
@@ -379,6 +455,39 @@ class D555NoiseProcess:
         box = torch.full((wy,), 1.0 / math.sqrt(wy), device=self.device)
         noise = self._randn(n, h + wy - 1, w + len(kx) - 1)
         return _conv_cols(_conv_rows(noise, kx), box)
+
+    def _box_field(self, n: int, floor_w: torch.Tensor | None) -> torch.Tensor:
+        """T's unit field from box sums of white noise: the two boxes of ``t_box_x_px`` along each row and
+        ``t_width_y_px`` down the columns on a floor (``floor_w`` 1), and that field summed again down the columns
+        over ``t_facing_box_y_px`` on a surface with no vertical disparity gradient (``floor_w`` 0; None: that field
+        everywhere). The part of the second sum that the first does not hold takes a share of the variance that falls
+        linearly to 0 on a floor, so the variance is 1 at every weight."""
+        h, w = self.shape
+        c = self.cfg
+        bx, sx = (int(v) for v in c.t_box_x_px)
+        by, ay = int(c.t_width_y_px), int(c.t_facing_box_y_px)
+        first = _box_sum(_box_sum(self._randn(n, h + by + ay, w + bx + sx), bx, 2), sx, 2)
+        var_x = _box_moments(sx, bx)[0]
+        first = _box_sum(first, by, 1)
+        if ay <= 1:
+            return first[:, :h] / math.sqrt(var_x * by)
+        second = _box_sum(first, ay, 1)
+        var_y, cov_y = _box_moments(ay, by)
+        if floor_w is None:
+            return second / math.sqrt(var_x * var_y)
+        first = first[:, (ay + 1) // 2:(ay + 1) // 2 + h]
+        rho = cov_y / math.sqrt(by * var_y)  # the two fields' correlation
+        q = (1.0 - rho * rho) * (1.0 - floor_w)  # the share of the part only the second sum holds
+        g2 = torch.sqrt(q / ((1.0 - rho * rho) * var_x * var_y))
+        g1 = (torch.sqrt(1.0 - q) - rho * math.sqrt(var_x * var_y) * g2) / math.sqrt(var_x * by)
+        return g1 * first + g2 * second
+
+    def _t_field(self, n: int, floor_w: torch.Tensor | None) -> torch.Tensor:
+        return self._box_field(n, floor_w) if self.cfg.t_box_x_px[0] > 0 else self._expbox_field(n)
+
+    def _hole_static(self, n: int) -> torch.Tensor:
+        c = self.cfg
+        return math.sqrt(1 - c.hole_m_short) * self._hole_long(n) + math.sqrt(c.hole_m_short) * self._hole_short(n)
 
     def _coarse(self, n: int, sigma_y: float, sigma_x: float, grid_shape) -> torch.Tensor:
         """A smooth field on the coarse grid, Gaussian-smoothed (sigmas in coarse cells), bilinearly up to the frame."""
@@ -439,6 +548,8 @@ class D555NoiseProcess:
             clean = self._rand(n) < c.clean_fraction
             amp_t, amp_s = amp_t.masked_fill(clean, 0.0), amp_s.masked_fill(clean, 0.0)
         self.amp_t[ids], self.amp_s[ids] = amp_t, amp_s
+        self.t_geometry_scale[ids] = log_uniform(c.t_geometry_scale_range)
+        self.shape_scale[ids] = log_uniform(c.shape_grad_scale_range)
         if c.s_static_probability < 1.0:
             lo, hi = c.s_tau_range_s
             tau = lo + (hi - lo) * self._rand(n)
@@ -446,11 +557,12 @@ class D555NoiseProcess:
             self.s_rho[ids] = torch.where(decaying, torch.exp(-self.step_dt / tau), torch.ones_like(tau))
             self._decaying = (self.s_rho < 1.0).nonzero().flatten()
         self.s_unit[ids] = self._exp_field(n, c.s_length_x_px, c.s_length_y_px)
+        if self.s_facing is not None:
+            self.s_facing[ids] = self._t_field(n, None)
         self.hole_long[ids] = self._hole_long(n)
         self.hole_short[ids] = self._hole_short(n)
         if c.hole_m_static > 0:
-            self.hole_static[ids] = (math.sqrt(1 - c.hole_m_short) * self._hole_long(n)
-                                     + math.sqrt(c.hole_m_short) * self._hole_short(n))
+            self.hole_static[ids] = self._hole_static(n)
         self.graze[ids] = self._smooth_unit(n, c.graze_sigma_px)
         lo, hi = c.patch_share_range
         if hi > 0:
@@ -484,9 +596,22 @@ class D555NoiseProcess:
         phase = 2.0 * math.pi * (disparity - torch.floor(disparity))
         amp_t, amp_s = self.amp_t.reshape(-1, 1, 1), self.amp_s.reshape(-1, 1, 1)
 
-        # T, fresh each step
-        sigma_t = amp_t * c.t_sigma0_px * cos_c ** (-c.t_angle_exponent) * (1.0 + c.t_phase_ripple * torch.cos(phase))
-        t_unit = self._expbox_field(n)
+        # T, fresh each step; its amplitude and its shape follow the geometry
+        slope = grad_v.abs()  # the vertical disparity gradient: about B / h on a floor, 0 on a facing surface
+        gain = cos_c ** (-c.t_angle_exponent)
+        if c.t_range_exponent != 0:
+            gain *= depth ** c.t_range_exponent
+        if self._t_offaxis is not None:
+            gain *= self._t_offaxis
+        if c.t_slant_gain != 0:
+            gain.addcmul_(gain, slope.clamp(max=c.grad_max), value=c.t_slant_gain)  # gain · (1 + k_T · |G_v|)
+        if self._t_geometry_scaled:
+            gain.pow_(self.t_geometry_scale.reshape(-1, 1, 1))
+        sigma_t = amp_t * c.t_sigma0_px * gain * (1.0 + c.t_phase_ripple * torch.cos(phase))
+        floor_w = None  # 1 on a floor, 0 on a surface with no vertical disparity gradient
+        if c.t_facing_box_y_px > 1 or self.s_facing is not None:
+            floor_w = (slope / (c.shape_grad_px * self.shape_scale.reshape(-1, 1, 1))).clamp(max=1.0)
+        t_unit = self._t_field(n, floor_w)
         if c.t_white_share > 0:
             t_unit = math.sqrt(1 - c.t_white_share) * t_unit + math.sqrt(c.t_white_share) * self._randn(n, *self.shape)
         if c.t_tail_alpha > 0:
@@ -499,8 +624,13 @@ class D555NoiseProcess:
             rho = self.s_rho[decaying].reshape(-1, 1, 1)
             fresh = self._exp_field(len(decaying), c.s_length_x_px, c.s_length_y_px)
             self.s_unit[decaying] = _ar1(self.s_unit[decaying], fresh, rho)
+            if self.s_facing is not None:
+                self.s_facing[decaying] = _ar1(self.s_facing[decaying], self._t_field(len(decaying), None), rho)
         sigma_s = amp_s * torch.clamp(c.s_sigma0_px + c.s_slope_gain * grad_c, max=c.s_sigma_max_px)
-        static = sigma_s * self.s_unit + amp_s * c.s_phase_bias_px * torch.sin(phase)
+        s_unit = self.s_unit
+        if self.s_facing is not None:
+            s_unit = torch.sqrt(floor_w) * s_unit + torch.sqrt(1.0 - floor_w) * self.s_facing
+        static = sigma_s * s_unit + amp_s * c.s_phase_bias_px * torch.sin(phase)
 
         noisy = self._quantise(disparity + static + sigma_t * t_unit).clamp(min=1.0 / self._steps)
         z = fb.reshape(-1, 1, 1) / noisy
@@ -527,6 +657,9 @@ class D555NoiseProcess:
         self.hole_short = _ar1(self.hole_short, self._hole_short(n), r)
         field = math.sqrt(1 - c.hole_m_short) * self.hole_long + math.sqrt(c.hole_m_short) * self.hole_short
         if c.hole_m_static > 0:
+            if c.hole_static_decay and len(decaying):
+                rho = self.s_rho[decaying].reshape(-1, 1, 1)
+                self.hole_static[decaying] = _ar1(self.hole_static[decaying], self._hole_static(len(decaying)), rho)
             field = math.sqrt(1 - c.hole_m_static) * field + math.sqrt(c.hole_m_static) * self.hole_static
         if c.graze_rho < 1.0:
             self.graze = _ar1(self.graze, self._smooth_unit(n, c.graze_sigma_px), c.graze_rho)

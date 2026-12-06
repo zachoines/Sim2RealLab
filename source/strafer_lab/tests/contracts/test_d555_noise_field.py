@@ -72,8 +72,7 @@ def test_the_geometry_reads_the_rays_incidence_on_a_wall_and_the_floors_grazing_
 
 
 def test_off_the_function_is_the_stereo_validity_and_on_neither_the_global_stream_nor_fb_moves():
-    torch.manual_seed(3)
-    before = torch.get_rng_state()
+    before = torch.get_rng_state()  # whatever it is: the test seeds nothing global
     sensor = D555SensorCfg(fb_scale_range=(0.98, 1.06))
     plain = D555SensorProcess(4, "cpu", sensor, seed=9)
     noisy = D555SensorProcess(4, "cpu", sensor, seed=9, noise=D555NoiseCfg())
@@ -110,7 +109,9 @@ def test_the_temporal_field_is_fresh_each_step_and_white_in_time():
     frames = torch.stack([_disparity(sensor_frame(z, p)[0][0, 40:320, 60:600, 0]) for _ in range(12)])
     resid = frames - frames.mean(0)
     lag1 = (resid[1:] * resid[:-1]).mean() / resid.var()
-    assert abs(float(lag1)) < 0.12  # 12 frames: the mean removes 1/12 of each, so white reads about -1/11
+    # 12 frames: the mean removes 1/12 of each, so white reads -1/11, with an sd of 0.008: the band is 7 sd on a
+    # side. T that keeps 0.2 of the last step's field reads +0.06, 12 sd outside it.
+    assert abs(float(lag1) + 1.0 / 11.0) < 0.06
     assert float(resid.std()) > 0.02  # T's amplitude on a wall at 2 m, 0.04 px on the axis
 
 
@@ -119,13 +120,17 @@ _ERROR_ONLY = dict(hole_p_base=0.0, hole_p_floor=0.0, hole_p_ref=0.0, hole_rim_p
 _INSIDE = (slice(None), slice(120, 600))  # columns clear of the left band
 
 
-def _t_readings(seed):
+def _t_readings(seed, exponent=None):
     """The rms of T over its law, which is 1 where the step follows it, on a wall at 1 m near the axis, a wall at
-    4 m near the axis, the wall at 1 m off the axis, and the floor. S, the ripple and the tail are off."""
+    4 m near the axis, the wall at 1 m off the axis, and the floor. S, the ripple and the tail are off. With
+    ``exponent``, it is every env's exponent on the geometry factor."""
+    band = (1.0, 1.0) if exponent is None else (0.65, 1.3)
     cfg = D555NoiseCfg(s_sigma0_px=0.0, s_slope_gain=0.0, s_phase_bias_px=0.0, t_phase_ripple=0.0, t_tail_alpha=0.0,
-                       **_ERROR_ONLY)
+                       t_geometry_scale_range=band, **_ERROR_ONLY)
     p = D555SensorProcess(3, "cpu", D555SensorCfg(), seed=seed, noise=cfg)
     p.reset(None)
+    if exponent is not None:
+        p.noise.t_geometry_scale.fill_(exponent)
     z = torch.cat([_wall(1.0), _wall(4.0), _floor()])
     err = torch.stack([_disparity(sensor_frame(z[..., None], p)[0][..., 0]) - FB / z for _ in range(32)])
     _, cos_phi, _, grad_v = surface_geometry(z, p.fb, cfg)
@@ -134,6 +139,8 @@ def _t_readings(seed):
     tan2 = (u[None, :] ** 2 + v[:, None] ** 2)
     law = (cfg.t_sigma0_px * cos_phi.clamp(cfg.cos_min, 1.0) ** (-cfg.t_angle_exponent) * z ** cfg.t_range_exponent
            * (1.0 + tan2) ** cfg.t_offaxis_exponent * (1.0 + cfg.t_slant_gain * grad_v.abs().clamp(max=cfg.grad_max)))
+    if exponent is not None:
+        law = cfg.t_sigma0_px * (law / cfg.t_sigma0_px) ** exponent
     ratio = (err / law)[(slice(None), slice(None)) + _INSIDE]
     near_axis, off_axis = tan2[_INSIDE] < 0.15, tan2[_INSIDE] > 0.5
     floor = torch.zeros(H, W, dtype=torch.bool)[_INSIDE]
@@ -161,6 +168,15 @@ def test_the_temporal_amplitude_follows_range_the_rays_angle_and_the_slant():
     assert far == pytest.approx(1.0, abs=0.05)  # the range exponent
     assert off_axis == pytest.approx(1.0, abs=0.05)  # the off-axis exponent
     assert floor == pytest.approx(1.0, abs=0.05)  # the slant gain
+
+
+def test_the_per_env_exponent_raises_the_geometry_factor():
+    """At an env's exponent s on the geometry factor, T's amplitude is ``σ_T0 · g^s``; here s is the robust band's
+    0.65. Measured over 40 seeds, the three readings' sd is under 0.8 %: each band is 6.5 sd or more on a side. An
+    exponent never applied reads the wall at 4 m 32 % high."""
+    _, far, off_axis, floor = _t_readings(0, exponent=0.65)
+    assert far == pytest.approx(1.0, abs=0.05) and off_axis == pytest.approx(1.0, abs=0.05)
+    assert floor == pytest.approx(1.0, abs=0.05)
 
 
 def _unit_field_readings(seed, weight, draws=6):
@@ -211,21 +227,39 @@ def test_the_static_field_takes_the_temporal_fields_shape_where_the_disparity_do
     assert not torch.allclose(err[wall], (sigma * p.noise.s_unit)[wall], atol=3e-3)
 
 
+def test_the_static_fields_held_draw_on_a_facing_surface_is_the_temporal_fields_facing_field():
+    """S's held draw for a facing surface is T's field at weight 0: unit variance, and down the columns at the first
+    box's width the two boxes' value. Measured over 40 seeds, the variance's sd is 0.012 and the autocorrelation's
+    0.008: the bands are 6.7 and 5.9 sd from the means. A draw at 1.5 times the amplitude reads a variance of 2.25;
+    one shuffled to white, or drawn from the exponential field, reads an autocorrelation near 0."""
+    c = D555NoiseCfg()
+    p = D555NoiseProcess(96, "cpu", c, step_dt=POLICY_PERIOD_S, seed=0, shape=(96, 128))
+    p.reset(None)
+    taps = torch.zeros(c.t_width_y_px + c.t_facing_box_y_px - 1)
+    for k in range(c.t_facing_box_y_px):
+        taps[k:k + c.t_width_y_px] += 1.0
+    facing = float((taps[c.t_width_y_px:] * taps[:-c.t_width_y_px]).sum() / taps.pow(2).sum())
+    x, lag = p.s_facing, c.t_width_y_px
+    var = float(x.pow(2).mean())
+    assert var == pytest.approx(1.0, abs=0.08)
+    assert float((x[:, lag:] * x[:, :-lag]).mean()) / var == pytest.approx(facing, abs=0.045)
+
+
 def test_the_held_blobs_decay_with_the_static_field_only_where_it_decays():
     cfg = D555NoiseCfg(s_static_probability=0.5, hole_static_decay=True)
-    p = D555NoiseProcess(8, "cpu", cfg, step_dt=POLICY_PERIOD_S, seed=4, shape=(48, 64))
+    p = D555NoiseProcess(32, "cpu", cfg, step_dt=POLICY_PERIOD_S, seed=4, shape=(48, 64))
     p.reset(None)
     decaying = p.s_rho < 1
-    assert bool(decaying.any()) and not bool(decaying.all())
+    assert bool(decaying.any()) and not bool(decaying.all())  # 32 envs alike: 2 in 2^32 streams
     held = p.hole_static.clone()
-    p.step(torch.full((8, 48, 64), 2.0), torch.full((8,), FB), 6.0)
+    p.step(torch.full((32, 48, 64), 2.0), torch.full((32,), FB), 6.0)
     assert torch.equal(p.hole_static[~decaying], held[~decaying])
     assert bool(((p.hole_static - held).abs().flatten(1).max(1).values[decaying] > 0).all())
-    still = D555NoiseProcess(8, "cpu", dataclasses.replace(cfg, hole_static_decay=False), step_dt=POLICY_PERIOD_S,
+    still = D555NoiseProcess(32, "cpu", dataclasses.replace(cfg, hole_static_decay=False), step_dt=POLICY_PERIOD_S,
                              seed=4, shape=(48, 64))
     still.reset(None)
     held = still.hole_static.clone()
-    still.step(torch.full((8, 48, 64), 2.0), torch.full((8,), FB), 6.0)
+    still.step(torch.full((32, 48, 64), 2.0), torch.full((32,), FB), 6.0)
     assert torch.equal(still.hole_static, held)
 
 
@@ -259,9 +293,9 @@ def test_the_blobs_take_the_floors_share_and_none_on_a_wall():
     """The floor's invalid share is the configured one, read over 32 episodes.
 
     One episode's static map draws blobs correlated over about 12 px, so its share alone spreads by about a third
-    (sd 0.0069 around 0.022), and its seed decides it. Measured over 8 seeds, the mean of 32 episodes has an sd of
-    0.0008, and the band (the floor's share +- 35 %) lies more than 8 sd from it on each side: a false failure under
-    1e-9. More steps do not narrow it: the spread is the episode's.
+    (sd 0.0071 around 0.022), and its seed decides it. Measured over 60 seeds, the mean of 32 episodes has an sd of
+    0.0013, one episode's over √32, and the band (the floor's share +- 35 %) lies 5.5 sd or more from it on each
+    side: a false failure near 2e-8. More steps do not narrow it: the spread is the episode's.
     """
     p = _process(n=32, **_BLOB_OFF)
     z = _floor(n=32, wall=5.0)[..., None]  # the floor, and above it a fronto-parallel wall at 5 m
@@ -275,12 +309,14 @@ def test_a_pixels_blob_rate_is_set_per_episode_with_no_memory():
     """A pixel is invalid again one step later as often as twenty steps later, both well above the share, which
     independent draws would give.
 
-    One episode over 40 steps. Measured over 20 seeds, the first ratio is at least 13 against the rule's 5, and the
-    two rates differ by 0.010 on average with an sd of 0.007, at most 0.023: the rule's 0.05 is 5.9 sd from the mean.
+    One episode over 80 steps. Measured over 100 seeds, the first ratio is at least 13 against the rule's 5, and the
+    two rates' signed difference has a mean of 0.000 and an sd of 0.006: the rule's 0.05 is 8 sd from it on each
+    side, a false failure under 1e-15. Blobs that keep 0.3 of the last step's field read a difference of 0.074, 3 sd
+    past the rule; at 0.2 they read 0.048 and are not seen.
     """
     p = _process(**_BLOB_OFF)
     z = _floor(wall=5.0)[..., None]
-    floor = torch.stack([~sensor_frame(z, p)[1][0, _FLOOR_ROWS, _COLS, 0] for _ in range(40)]).float()
+    floor = torch.stack([~sensor_frame(z, p)[1][0, _FLOOR_ROWS, _COLS, 0] for _ in range(80)]).float()
     share = float(floor.mean())
     nxt = [float((floor[k:] * floor[:-k]).sum() / floor[:-k].sum()) for k in (1, 20)]
     assert nxt[0] > 5 * share and nxt[0] == pytest.approx(nxt[1], abs=0.05)
@@ -350,7 +386,8 @@ def test_the_per_env_spread_draws_inside_its_bands():
     p = D555NoiseProcess(n, "cpu", cfg, step_dt=POLICY_PERIOD_S, seed=4, shape=(16, 32))
     p.reset(None)
     clean = (p.amp_t == 0) & (p.amp_s == 0)
-    assert 0.07 < float(clean.float().mean()) < 0.13
+    # binomial over 2000 envs at 0.1: sd 0.0067, so the band is 5.2 sd on a side, an exact false failure of 3.8e-7
+    assert 0.065 < float(clean.float().mean()) < 0.135
     live = ~clean
     for amp in (p.amp_t[live], p.amp_s[live]):
         assert float(amp.min()) >= 0.5 - 1e-6 and float(amp.max()) <= 2.0 + 1e-6
@@ -358,15 +395,23 @@ def test_the_per_env_spread_draws_inside_its_bands():
     for scale, (lo, hi) in ((p.t_geometry_scale, cfg.t_geometry_scale_range),
                             (p.shape_scale, cfg.shape_grad_scale_range)):
         assert float(scale.min()) >= lo - 1e-6 and float(scale.max()) <= hi + 1e-6
-        # log-uniform: the mean log is the band's middle; its sd over 2000 envs is under 0.009
+        # log-uniform: the mean log is the band's middle; its sd over 2000 envs is under 0.009. A uniform draw on
+        # (0.5, 2.0) reads 0.155 from it and never passes; on (0.65, 1.3) only 0.040 and passes on 99 % of streams, so
+        # there the check is the band's range, not its law
         assert float(torch.log(scale).mean()) == pytest.approx(0.5 * (math.log(lo) + math.log(hi)), abs=0.05)
     decaying = p.s_rho < 1
-    assert 0.45 < float(decaying.float().mean()) < 0.55
+    # binomial over 2000 envs at 0.5: sd 0.0112, so the band is 5.4 sd on a side, an exact false failure of 8.8e-8
+    assert 0.44 < float(decaying.float().mean()) < 0.56
     taus = -p.step_dt / torch.log(p.s_rho[decaying])
     assert float(taus.min()) >= 1.0 - 1e-3 and float(taus.max()) <= 10.0 + 1e-3
     shares = p.patch.flatten(1).float().mean(1)
     assert 0.2 < float((shares == 0).float().mean()) < 0.32  # the point mass at 0, and draws at 0 in the band
     assert float(shares.max()) <= 0.045
+    kept = {k: getattr(p, k).clone() for k in ("t_geometry_scale", "shape_scale", "s_facing", "s_unit", "s_rho")}
+    p.reset(torch.tensor([0]))
+    for k, before in kept.items():
+        assert torch.equal(getattr(p, k)[1:], before[1:]), k  # a reset redraws its own envs only
+        assert k == "s_rho" or not torch.equal(getattr(p, k)[0], before[0]), k
 
 
 def test_the_realistic_centres_draw_no_spread_and_an_env_reset_touches_only_its_state():
@@ -431,7 +476,7 @@ def test_on_at_the_centres_on_the_realistic_tier_and_with_the_spread_on_the_robu
     assert robust["s_static_probability"] == 0.5 and robust["s_tau_range_s"] == (1.0, 10.0)
     assert robust["patch_share_range"] == (0.0, 0.04) and robust["patch_zero_probability"] == 0.25
     assert robust["t_geometry_scale_range"] == (0.65, 1.3) and robust["shape_grad_scale_range"] == (0.5, 2.0)
-    assert robust["hole_static_decay"] is False
+    assert robust["hole_static_decay"] is True
     for name in ("StraferNavCfg_RLDepthSubgoal_Real", "StraferNavCfg_RLDepthSubgoal_Robust"):
         cfg = getattr(composed, name)()
         noise = cfg.observations.policy.depth_image.noise

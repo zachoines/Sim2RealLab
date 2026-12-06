@@ -518,23 +518,22 @@ def _():
         if p is None or "noise" not in p:
             return OFF
         c = D555NoiseCfg(**p["noise"])
-        assert c.lattice_lut and c.round_to_mm and c.hole_p_ref == 0, t  # the row: the lattice, whole mm, no grazing
-        assert c.s_facing_like_t and c.t_white_share == 0, t  # the row: S's facing field; T has no white share
+        assert c.lattice_lut and c.round_to_mm, t  # the row: the lattice, whole millimetres
+        assert c.s_facing_like_t, t  # the row: S's facing field
         out = [c.t_sigma0_px, c.t_angle_exponent, c.t_range_exponent, 1, c.t_offaxis_exponent, 1, c.t_slant_gain, 1,
                c.t_phase_ripple, 2, *c.t_box_x_px, c.t_width_y_px, c.t_facing_box_y_px, c.shape_grad_px, c.s_sigma0_px,
-               c.s_slope_gain, c.s_sigma_max_px, c.s_length_x_px, c.s_length_y_px, 1, c.lattice_steps_per_px,
-               c.hole_aniso, c.hole_p_floor, c.hole_p_base, c.hole_floor_grad_px, c.hole_rim_p0, c.hole_rim_length_px,
-               c.hole_edge_jump_px, c.hole_rim_reach_px, c.hole_rho, c.hole_m_static]
+               c.s_slope_gain, c.s_sigma_max_px, c.s_phase_bias_px, 2, c.s_length_x_px, c.s_length_y_px, 1,
+               c.lattice_steps_per_px, c.hole_p_floor, c.hole_p_base, c.hole_floor_grad_px, c.hole_sigma_short_px,
+               c.hole_aniso, c.hole_rho, c.hole_m_static, c.hole_edge_jump_px, *c.hole_rim_near_left,
+               *c.hole_rim_near_right, *c.hole_rim_far_right, *c.hole_rim_far_left, *c.hole_rim_cols,
+               c.hole_rim_reach_px]
         if c.amp_t_range == c.amp_s_range == (1.0, 1.0):
-            assert c.clean_fraction == 0 and c.s_static_probability == 1 and c.patch_share_range[1] == 0, t
-            assert c.t_geometry_scale_range == c.shape_grad_scale_range == (1.0, 1.0), t
-            assert not c.hole_static_decay, t  # the row: the blobs' held pattern held
+            assert c.clean_fraction == 0 and c.s_static_probability == 1, t
+            assert c.t_geometry_scale_range == (1.0, 1.0), t
             return out
         assert c.amp_t_range == c.amp_s_range, t
-        assert c.hole_static_decay, t  # the row: the blobs' held pattern decays with S where S decays
         return out + [*c.amp_t_range, c.clean_fraction, c.s_static_probability, *c.s_tau_range_s,
-                      *c.patch_share_range, c.patch_zero_probability, *c.t_geometry_scale_range,
-                      *c.shape_grad_scale_range]
+                      *c.t_geometry_scale_range]
     return {**_tiers(cell), "models": [], "basis": []}
 
 
@@ -1042,11 +1041,11 @@ ANCHORS = {
     "events.py#L431": "def randomize_subgoal_drift", "events.py#L184": "class randomize_wheel_grip(",
     "events.py#L369": "def randomize_mass", "events.py#L771": "def reset_robot_proc_room",
     "noise_models.py#L188": "class IMUNoiseModel(", "noise_models.py#L360": "class EncoderNoiseModel(",
-    "noise_models.py#L492": "class DepthNoiseModel(", "d555_noise.py#L88": "class D555NoiseCfg",
+    "noise_models.py#L492": "class DepthNoiseModel(", "d555_noise.py#L89": "class D555NoiseCfg",
     "d555_sensor.py#L71": "def stereo_validity",
     "observations.py#L46": "def reduce_depth_to_policy_grid", "d555_cfg.py#L145": "focal_length=",
     "composed_env_cfg.py#L579": "num_rerenders_on_reset = 1", "planner.py#L251": "def perturb_waypoints(",
-    "proc_room.py#L990": "def generate_proc_room", "sim_real_cfg.py#L885": "IDEAL_SIM_CONTRACT",
+    "proc_room.py#L990": "def generate_proc_room", "sim_real_cfg.py#L865": "IDEAL_SIM_CONTRACT",
 }
 
 

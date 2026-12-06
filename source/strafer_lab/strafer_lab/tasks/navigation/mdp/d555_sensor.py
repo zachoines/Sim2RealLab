@@ -74,6 +74,12 @@ def stereo_validity(depth: torch.Tensor, fb: torch.Tensor | float, cfg: D555Sens
     Invalid: the left band, the occlusion shadows, depth below ``min_depth_m``, and no return (non-finite, not positive,
     or beyond ``max_return_m``). A pixel with no return has zero disparity, so it casts no shadow.
     """
+    return stereo_masks(depth, fb, cfg)[0]
+
+
+def stereo_masks(depth: torch.Tensor, fb: torch.Tensor | float,
+                 cfg: D555SensorCfg) -> tuple[torch.Tensor, torch.Tensor]:
+    """:func:`stereo_validity`'s mask, and the occlusion shadows it holds."""
     width = depth.shape[-1]
     fb = torch.as_tensor(fb, dtype=depth.dtype, device=depth.device).reshape(-1, 1, 1)
     returned = torch.isfinite(depth) & (depth > 0) & (depth <= cfg.max_return_m)
@@ -85,7 +91,7 @@ def stereo_validity(depth: torch.Tensor, fb: torch.Tensor | float, cfg: D555Sens
     right_min = torch.flip(torch.cummin(torch.flip(r, dims=[-1]), dim=-1).values, dims=[-1])
     beyond = torch.cat([right_min[..., 1:], torch.full_like(r[..., :1], float("inf"))], dim=-1)
     occluded = beyond < r - cfg.occlusion_tol_px
-    return returned & ~band & ~occluded & (depth >= cfg.min_depth_m)
+    return returned & ~band & ~occluded & (depth >= cfg.min_depth_m), occluded
 
 
 class D555SensorProcess:
@@ -124,9 +130,9 @@ def sensor_frame(depth: torch.Tensor, process: D555SensorProcess) -> tuple[torch
     """
     squeeze = depth.dim() == 4
     z = depth[..., 0] if squeeze else depth
-    valid = stereo_validity(z, process.fb, process.cfg)
+    valid, occluded = stereo_masks(z, process.fb, process.cfg)
     if process.noise is not None:
-        z, blobs = process.noise.step(z, process.fb, process.cfg.invalid_depth_m)
+        z, blobs = process.noise.step(z, process.fb, process.cfg.invalid_depth_m, occluded)
         valid = valid & ~blobs
     out = torch.where(valid, z, torch.full_like(z, process.cfg.invalid_depth_m))
     if squeeze:

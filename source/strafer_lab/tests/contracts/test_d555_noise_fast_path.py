@@ -1,7 +1,8 @@
 # Copyright (c) 2025, Strafer Lab Project
 # SPDX-License-Identifier: BSD-3-Clause
 
-"""The D555 noise step's fast forms equal the plain ones bit for bit.
+"""The D555 noise step's fast forms equal the plain ones bit for bit, and with the geometry terms off the step is the
+step without them.
 
 Four forms are fast:
 - the edge distance counts the dilations that cover a pixel, on half-precision masks;
@@ -19,12 +20,17 @@ with no return, pixels at the far clamp and a moving depth edge. Resets of a few
 A deliberate change to ``D555NoiseProcess.step`` is mirrored in ``_PlainProcess.step``, which otherwise holds the step
 as it was before the fast forms.
 
+``_WithoutGeometry.step`` is the step without the geometry terms: T's amplitude by range, the ray's angle and the
+slant, the fields' shape by the vertical gradient, the per-env scales on both and the held blobs' decay. At
+``GEOMETRY_OFF`` the step equals it bit for bit, so those terms add to the step and change nothing else in it.
+
 No Kit / GPU. A CUDA device, when present, runs each case as well; without one those cases report as skipped.
 Run with the pure-Python lab tests.
 """
 
 from __future__ import annotations
 
+import dataclasses
 import math
 
 import pytest
@@ -78,9 +84,22 @@ class _PlainProcess(D555NoiseProcess):
         phase = 2.0 * math.pi * (disparity - torch.floor(disparity))
         amp_t, amp_s = self.amp_t.reshape(-1, 1, 1), self.amp_s.reshape(-1, 1, 1)
 
-        # T, fresh each step
-        sigma_t = amp_t * c.t_sigma0_px * cos_c ** (-c.t_angle_exponent) * (1.0 + c.t_phase_ripple * torch.cos(phase))
-        t_unit = self._expbox_field(n)
+        # T, fresh each step; its amplitude and its shape follow the geometry
+        slope = grad_v.abs()  # the vertical disparity gradient: about B / h on a floor, 0 on a facing surface
+        gain = cos_c ** (-c.t_angle_exponent)
+        if c.t_range_exponent != 0:
+            gain *= depth ** c.t_range_exponent
+        if self._t_offaxis is not None:
+            gain *= self._t_offaxis
+        if c.t_slant_gain != 0:
+            gain.addcmul_(gain, slope.clamp(max=c.grad_max), value=c.t_slant_gain)  # gain · (1 + k_T · |G_v|)
+        if self._t_geometry_scaled:
+            gain.pow_(self.t_geometry_scale.reshape(-1, 1, 1))
+        sigma_t = amp_t * c.t_sigma0_px * gain * (1.0 + c.t_phase_ripple * torch.cos(phase))
+        floor_w = None  # 1 on a floor, 0 on a surface with no vertical disparity gradient
+        if c.t_facing_box_y_px > 1 or self.s_facing is not None:
+            floor_w = (slope / (c.shape_grad_px * self.shape_scale.reshape(-1, 1, 1))).clamp(max=1.0)
+        t_unit = self._t_field(n, floor_w)
         if c.t_white_share > 0:
             t_unit = math.sqrt(1 - c.t_white_share) * t_unit + math.sqrt(c.t_white_share) * self._randn(n, *self.shape)
         if c.t_tail_alpha > 0:
@@ -93,8 +112,14 @@ class _PlainProcess(D555NoiseProcess):
             rho = self.s_rho[decaying].reshape(-1, 1, 1)
             fresh = self._exp_field(len(decaying), c.s_length_x_px, c.s_length_y_px)
             self.s_unit[decaying] = rho * self.s_unit[decaying] + torch.sqrt(1 - rho * rho) * fresh
+            if self.s_facing is not None:
+                fresh = self._t_field(len(decaying), None)
+                self.s_facing[decaying] = rho * self.s_facing[decaying] + torch.sqrt(1 - rho * rho) * fresh
         sigma_s = amp_s * torch.clamp(c.s_sigma0_px + c.s_slope_gain * grad_c, max=c.s_sigma_max_px)
-        static = sigma_s * self.s_unit + amp_s * c.s_phase_bias_px * torch.sin(phase)
+        s_unit = self.s_unit
+        if self.s_facing is not None:
+            s_unit = torch.sqrt(floor_w) * s_unit + torch.sqrt(1.0 - floor_w) * self.s_facing
+        static = sigma_s * s_unit + amp_s * c.s_phase_bias_px * torch.sin(phase)
 
         noisy = self._quantise(disparity + static + sigma_t * t_unit).clamp(min=1.0 / 32.0)
         z = fb.reshape(-1, 1, 1) / noisy
@@ -121,10 +146,79 @@ class _PlainProcess(D555NoiseProcess):
         self.hole_short = r * self.hole_short + math.sqrt(1 - r * r) * self._hole_short(n)
         field = math.sqrt(1 - c.hole_m_short) * self.hole_long + math.sqrt(c.hole_m_short) * self.hole_short
         if c.hole_m_static > 0:
+            if c.hole_static_decay and len(decaying):
+                rho = self.s_rho[decaying].reshape(-1, 1, 1)
+                fresh = self._hole_static(len(decaying))
+                self.hole_static[decaying] = rho * self.hole_static[decaying] + torch.sqrt(1 - rho * rho) * fresh
             field = math.sqrt(1 - c.hole_m_static) * field + math.sqrt(c.hole_m_static) * self.hole_static
         if c.graze_rho < 1.0:
             g = c.graze_rho
             self.graze = g * self.graze + math.sqrt(1 - g * g) * self._smooth_unit(n, c.graze_sigma_px)
+        blobs = (field > thr_speckle) | (self.graze > thr_static) | self.patch
+        return z, blobs
+
+
+GEOMETRY_OFF = dict(t_range_exponent=0.0, t_offaxis_exponent=0.0, t_slant_gain=0.0, t_box_x_px=(0, 0),
+                    t_facing_box_y_px=0, s_facing_like_t=False, t_geometry_scale_range=(1.0, 1.0),
+                    shape_grad_scale_range=(1.0, 1.0), hole_static_decay=False)
+"""The values at which the geometry terms do nothing."""
+
+
+class _WithoutGeometry(D555NoiseProcess):
+    """The step without the geometry terms."""
+
+    def step(self, depth: torch.Tensor, fb: torch.Tensor, max_depth: float) -> tuple[torch.Tensor, torch.Tensor]:
+        c = self.cfg
+        n = self.num_envs
+        depth = torch.where(torch.isfinite(depth) & (depth > 0), depth, max_depth)
+        disparity, cos_phi, grad, grad_v = surface_geometry(depth, fb, c)
+        cos_c = cos_phi.clamp(c.cos_min, 1.0)
+        grad_c = grad.clamp(0.0, c.grad_max)
+        phase = 2.0 * math.pi * (disparity - torch.floor(disparity))
+        amp_t, amp_s = self.amp_t.reshape(-1, 1, 1), self.amp_s.reshape(-1, 1, 1)
+
+        sigma_t = amp_t * c.t_sigma0_px * cos_c ** (-c.t_angle_exponent) * (1.0 + c.t_phase_ripple * torch.cos(phase))
+        t_unit = self._expbox_field(n)
+        if c.t_white_share > 0:
+            t_unit = math.sqrt(1 - c.t_white_share) * t_unit + math.sqrt(c.t_white_share) * self._randn(n, *self.shape)
+        if c.t_tail_alpha > 0:
+            al = c.t_tail_alpha
+            t_unit = t_unit * torch.exp(al * self._smooth_unit(n, c.t_tail_sigma_px) - al * al)
+
+        decaying = self._decaying
+        if len(decaying):
+            rho = self.s_rho[decaying].reshape(-1, 1, 1)
+            fresh = self._exp_field(len(decaying), c.s_length_x_px, c.s_length_y_px)
+            self.s_unit[decaying] = d555_noise._ar1(self.s_unit[decaying], fresh, rho)
+        sigma_s = amp_s * torch.clamp(c.s_sigma0_px + c.s_slope_gain * grad_c, max=c.s_sigma_max_px)
+        static = sigma_s * self.s_unit + amp_s * c.s_phase_bias_px * torch.sin(phase)
+
+        noisy = self._quantise(disparity + static + sigma_t * t_unit).clamp(min=1.0 / self._steps)
+        z = fb.reshape(-1, 1, 1) / noisy
+        if c.round_to_mm:
+            z = torch.round(z * 1000.0) / 1000.0
+        z = torch.where(depth >= max_depth, depth, z)
+
+        floor = (grad_v / c.hole_floor_grad_px).clamp(0.0, 1.0)
+        base = c.hole_p_base + (c.hole_p_floor - c.hole_p_base) * floor
+        if c.hole_rim_p0 > 0:
+            e = edge_distance(disparity, c.hole_edge_jump_px, c.hole_rim_reach_px)
+            in_reach = e <= c.hole_rim_reach_px
+            base = base + torch.where(in_reach, c.hole_rim_p0 * torch.exp(-e / c.hole_rim_length_px), 0.0)
+        prob = (base + c.hole_p_ref * (c.hole_c_ref / cos_c) ** c.hole_k_graze).clamp(1e-6, c.hole_p_max)
+        p_speckle = torch.minimum(base + c.hole_f_speckle * (prob - base), base.clamp(min=c.hole_p_speckle_max))
+        p_static = (prob - p_speckle).clamp(0.0, 1.0)
+        inf = torch.full_like(prob, float("inf"))
+        thr_speckle = torch.where(p_speckle > 1e-6, torch.special.ndtri(1.0 - p_speckle.clamp(1e-6, 1 - 1e-6)), inf)
+        thr_static = torch.where(p_static > 1e-6, torch.special.ndtri(1.0 - p_static.clamp(1e-6, 1 - 1e-6)), inf)
+        r = c.hole_rho
+        self.hole_long = d555_noise._ar1(self.hole_long, self._hole_long(n), r)
+        self.hole_short = d555_noise._ar1(self.hole_short, self._hole_short(n), r)
+        field = math.sqrt(1 - c.hole_m_short) * self.hole_long + math.sqrt(c.hole_m_short) * self.hole_short
+        if c.hole_m_static > 0:
+            field = math.sqrt(1 - c.hole_m_static) * field + math.sqrt(c.hole_m_static) * self.hole_static
+        if c.graze_rho < 1.0:
+            self.graze = d555_noise._ar1(self.graze, self._smooth_unit(n, c.graze_sigma_px), c.graze_rho)
         blobs = (field > thr_speckle) | (self.graze > thr_static) | self.patch
         return z, blobs
 
@@ -178,7 +272,7 @@ def _tier_noise(contract, **overrides):
 CFGS = {
     "realistic": lambda: _tier_noise(src.REAL_ROBOT_CONTRACT),
     "robust": lambda: _tier_noise(src.ROBUST_TRAINING_CONTRACT),
-    "robust, held holes": lambda: _tier_noise(src.ROBUST_TRAINING_CONTRACT, hole_rho=0.3),
+    "robust, held holes": lambda: _tier_noise(src.ROBUST_TRAINING_CONTRACT, hole_rho=0.3, hole_static_decay=True),
     "realistic, held holes and grazing, decaying S": lambda: _tier_noise(
         src.REAL_ROBOT_CONTRACT, hole_rho=0.3, graze_rho=0.9, s_static_probability=0.4),
 }
@@ -201,7 +295,8 @@ def test_the_fast_step_equals_the_plain_step_bit_for_bit(variant, device, monkey
     for k, ((zf, bf), (zp, bp)) in enumerate(zip(fast_outs, plain_outs)):
         assert torch.equal(zf, zp), f"step {k}: the depth differs in its bits"
         assert torch.equal(bf, bp), f"step {k}: the invalid mask differs"
-    for name in ("s_unit", "s_rho", "hole_long", "hole_short", "hole_static", "graze", "patch", "amp_t", "amp_s"):
+    for name in ("s_unit", "s_facing", "s_rho", "hole_long", "hole_short", "hole_static", "graze", "patch", "amp_t",
+                 "amp_s", "t_geometry_scale", "shape_scale"):
         assert torch.equal(getattr(fast, name), getattr(plain, name)), name
     assert torch.equal(fast._g.get_state(), plain._g.get_state())
     assert fast_sets == plain_sets
@@ -216,6 +311,28 @@ def test_the_fast_step_equals_the_plain_step_bit_for_bit(variant, device, monkey
     assert any(bool(b.any()) for _, b in fast_outs), "no invalid pixel"
     if cfg.s_static_probability < 1.0:
         assert any(fast_sets) and len({tuple(s) for s in fast_sets}) > 1, "the resets moved no env into or out of decay"
+    if variant.startswith("robust"):
+        assert len(fast.t_geometry_scale.unique()) > 1 and len(fast.shape_scale.unique()) > 1  # the per-env scales
+    if cfg.hole_static_decay:
+        assert any(fast_sets)  # the held blobs decay through the indexed envs too
+
+
+@pytest.mark.parametrize("device", DEVICES)
+@pytest.mark.parametrize("variant", sorted(CFGS))
+def test_with_the_geometry_terms_off_the_step_is_the_step_without_them(variant, device):
+    cfg = dataclasses.replace(CFGS[variant](), t_white_share=0.14, **GEOMETRY_OFF)  # a white share, so its line runs
+    new, new_outs, new_sets = _run(D555NoiseProcess, cfg, device)
+    old, old_outs, old_sets = _run(_WithoutGeometry, cfg, device)
+    for k, ((zn, bn), (zo, bo)) in enumerate(zip(new_outs, old_outs)):
+        assert torch.equal(zn, zo), f"step {k}: the depth differs in its bits"
+        assert torch.equal(bn, bo), f"step {k}: the invalid mask differs"
+    for name in ("s_unit", "s_rho", "hole_long", "hole_short", "hole_static", "graze", "patch", "amp_t", "amp_s"):
+        assert torch.equal(getattr(new, name), getattr(old, name)), name
+    assert torch.equal(new._g.get_state(), old._g.get_state()) and new_sets == old_sets
+    # the comparison can fail: any one term on moves the depth
+    for term in (dict(t_range_exponent=0.5), dict(t_box_x_px=(11, 11)), dict(s_facing_like_t=True)):
+        _, on_outs, _ = _run(D555NoiseProcess, dataclasses.replace(cfg, **term), device)
+        assert not all(torch.equal(a[0], b[0]) for a, b in zip(on_outs, old_outs)), term
 
 
 @pytest.mark.parametrize("device", DEVICES)

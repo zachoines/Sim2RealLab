@@ -705,7 +705,7 @@ def create_real_robot_contract() -> SimRealContractCfg:
                 stereo_core_px=0.0,
                 stereo_min_depth_m=D555_MIN_DEPTH_M,
                 # The sensor's depth noise on the rendered frame, at its centres: fitted to one unit, one glossy
-                # floor and static poses (the temporal and static fields, the lattice, the invalid blobs)
+                # floor and static poses (the temporal and static fields, the lattice, the invalid pixels)
                 stereo_noise_enable=True,
                 hole_probability=0.0,
                 frame_drop_probability=0.001,

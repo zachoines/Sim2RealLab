@@ -17,7 +17,7 @@ The deploy node writes every invalid pixel as the far clamp before the 8×8 bloc
 
 The per-env state is a scale on ``f·B`` drawn at each reset from the process's own generator, seeded from the env's
 seed, so no other term's random stream moves. With a noise cfg (``mdp.d555_noise``) the frame also carries the sensor's
-correlated depth noise, its lattice and its invalid blobs, drawn from a second generator, so the ``f·B`` draws are the
+correlated depth noise, its lattice and its invalid pixels, drawn from a second generator, so the ``f·B`` draws are the
 same with the noise on or off.
 """
 

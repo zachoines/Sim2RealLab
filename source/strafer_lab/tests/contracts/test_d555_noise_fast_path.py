@@ -4,11 +4,10 @@
 """The D555 noise step's fast forms equal the plain ones bit for bit, and with the geometry terms off the step is the
 step without them.
 
-Four forms are fast:
+Three forms are fast:
 - the rim's edge scans carry each edge's index and side in one key, and its shadow count in a running minimum;
 - the filter taps are cached;
-- the envs whose S decays are indexed at a reset, not each step;
-- the hole field's AR(1) returns the fresh field at ``hole_rho`` 0.
+- the envs whose S decays are indexed at a reset, not each step.
 
 The plain forms live here: the step as it was before the fast forms, with the rim's nearest edges found by index and
 gathered, as the rim's law was first written, and uncached taps. So an edit at any of the step's call sites shows
@@ -22,8 +21,8 @@ A deliberate change to ``D555NoiseProcess.step`` is mirrored in ``_PlainProcess.
 as it was before the fast forms.
 
 ``_WithoutGeometry`` holds the reset and the step without the geometry terms: T's amplitude by range, the ray's angle
-and the slant, the fields' shape by the vertical gradient and the per-env exponent on T's geometry factor. It is the
-module's model with those lines taken out: T's exponential-box field and its incidence law, S's floor field, and the
+and the slant, the fields' shape by the vertical gradient and the per-env exponent on T's geometry factor. It keeps the
+rest of the module's model as it is: T's exponential-box field and its incidence law, S's floor field, and the
 short-scale invalid field with the rim. At ``GEOMETRY_OFF`` the process equals it bit for bit, so the geometry terms
 add to the reset and the step and change nothing else in them.
 
@@ -161,11 +160,14 @@ class _PlainProcess(D555NoiseProcess):
 
         # invalid pixels: the floor's flicker and the rim, from one short-scale field around its held share
         floor = (grad_v / c.hole_floor_grad_px).clamp(0.0, 1.0)
+        jump = torch.diff(disparity, dim=1).abs() > c.hole_edge_jump_px
+        floor[:, 1:][jump], floor[:, :-1][jump] = 0.0, 0.0
         share = c.hole_p_base + (c.hole_p_floor - c.hole_p_base) * floor + _plain_side_rim(disparity, occluded, c)
         threshold = torch.where(share > 1e-6, torch.special.ndtri(1.0 - share.clamp(1e-6, 1 - 1e-6)), float("inf"))
         r = c.hole_rho
-        self.hole_short = r * self.hole_short + math.sqrt(1 - r * r) * self._hole_short(n)
-        field = self.hole_short
+        field = self._hole_short(n)
+        if r != 0:
+            self.hole_short = field = r * self.hole_short + math.sqrt(1 - r * r) * field
         if c.hole_m_static > 0:
             field = math.sqrt(1 - c.hole_m_static) * field + math.sqrt(c.hole_m_static) * self.hole_static
         return z, field > threshold
@@ -205,7 +207,8 @@ class _WithoutGeometry(D555NoiseProcess):
             self.s_rho[ids] = torch.where(decaying, torch.exp(-self.step_dt / tau), torch.ones_like(tau))
             self._decaying = (self.s_rho < 1.0).nonzero().flatten()
         self.s_unit[ids] = self._exp_field(n, c.s_length_x_px, c.s_length_y_px)
-        self.hole_short[ids] = self._hole_short(n)
+        if self.hole_short is not None:
+            self.hole_short[ids] = self._hole_short(n)
         if c.hole_m_static > 0:
             self.hole_static[ids] = self._hole_short(n)
 
@@ -238,10 +241,13 @@ class _WithoutGeometry(D555NoiseProcess):
         z = torch.where(depth >= max_depth, depth, z)
 
         floor = (grad_v / c.hole_floor_grad_px).clamp(0.0, 1.0)
+        jump = torch.diff(disparity, dim=1).abs() > c.hole_edge_jump_px
+        floor[:, 1:][jump], floor[:, :-1][jump] = 0.0, 0.0
         share = c.hole_p_base + (c.hole_p_floor - c.hole_p_base) * floor + side_rim(disparity, occluded, c)
         threshold = torch.where(share > 1e-6, torch.special.ndtri(1.0 - share.clamp(1e-6, 1 - 1e-6)), float("inf"))
-        self.hole_short = d555_noise._ar1(self.hole_short, self._hole_short(n), c.hole_rho)
-        field = self.hole_short
+        field = self._hole_short(n)
+        if self.hole_short is not None:
+            self.hole_short = field = d555_noise._ar1(self.hole_short, field, c.hole_rho)
         if c.hole_m_static > 0:
             field = math.sqrt(1 - c.hole_m_static) * field + math.sqrt(c.hole_m_static) * self.hole_static
         return z, field > threshold
@@ -308,7 +314,7 @@ CFGS = {
 def test_the_fast_step_equals_the_plain_step_bit_for_bit(variant, device, monkeypatch):
     cfg = CFGS[variant]()
     if variant in ("realistic", "robust"):
-        assert cfg.hole_rho == 0  # the AR(1)'s fast form is the one the tiers run
+        assert cfg.hole_rho == 0  # the tiers draw the hole field fresh each step and hold none of it
 
     fast, fast_outs, fast_sets = _run(D555NoiseProcess, cfg, device)
     taps = (d555_noise._exp_kernel.cache_info().currsize, d555_noise._gauss_kernel.cache_info().currsize)
@@ -321,7 +327,9 @@ def test_the_fast_step_equals_the_plain_step_bit_for_bit(variant, device, monkey
         assert torch.equal(zf, zp), f"step {k}: the depth differs in its bits"
         assert torch.equal(bf, bp), f"step {k}: the invalid mask differs"
     for name in ("s_unit", "s_facing", "s_rho", "hole_short", "hole_static", "amp_t", "amp_s", "t_geometry_scale"):
-        assert torch.equal(getattr(fast, name), getattr(plain, name)), name
+        a, b = getattr(fast, name), getattr(plain, name)
+        assert (a is None and b is None) or torch.equal(a, b), name
+    assert (fast.hole_short is None) == (cfg.hole_rho == 0)  # no held hole field without its memory
     assert torch.equal(fast._g.get_state(), plain._g.get_state())
     assert fast_sets == plain_sets
     # a cache entry is keyed only by cfg values, so the steps and resets above add none
@@ -350,7 +358,8 @@ def test_with_the_geometry_terms_off_the_step_is_the_step_without_them(variant, 
         assert torch.equal(zn, zo), f"step {k}: the depth differs in its bits"
         assert torch.equal(bn, bo), f"step {k}: the invalid mask differs"
     for name in ("s_unit", "s_rho", "hole_short", "hole_static", "amp_t", "amp_s"):
-        assert torch.equal(getattr(new, name), getattr(old, name)), name
+        a, b = getattr(new, name), getattr(old, name)
+        assert (a is None and b is None) or torch.equal(a, b), name
     assert torch.equal(new._g.get_state(), old._g.get_state()) and new_sets == old_sets
     # the comparison can fail: any one term on moves the depth
     for term in (dict(t_range_exponent=0.5), dict(t_box_x_px=(11, 11)), dict(s_facing_like_t=True)):

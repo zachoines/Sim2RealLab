@@ -277,14 +277,15 @@ def test_the_blobs_take_the_floors_share_and_none_on_a_wall():
     """The floor's invalid share is the configured one, read over 32 episodes.
 
     One episode's held field draws spots of a pixel or two, so its share spreads by about 4 % (sd 0.0009 around
-    0.0214). Measured over 60 seeds, the mean of 32 episodes has an sd of 0.00014, and the band (the floor's share
-    +- 35 %) lies 54 sd from it on each side.
+    0.0214). The mean of 32 episodes has an sd of 0.00016 from the field's correlation (two runs of 60 seeds read
+    0.00014 and 0.00018), so the band (the floor's share +- 5 %) lies 6 sd or more from it on each side: a false failure
+    under 2e-9. A share realised at 0.9 of the configured one reads 10 % low, 6 sd or more past the band.
     """
     p = _process(n=32, **_BLOB_OFF)
     z = _floor(n=32, wall=5.0)[..., None]  # the floor, and above it a fronto-parallel wall at 5 m
     masks = torch.stack([~sensor_frame(z, p)[1][..., 0] for _ in range(2)]).float()  # (steps, envs, H, W)
     share = float(masks[:, :, _FLOOR_ROWS, _COLS].mean())
-    assert share == pytest.approx(D555NoiseCfg().hole_p_floor, rel=0.35)
+    assert share == pytest.approx(D555NoiseCfg().hole_p_floor, rel=0.05)
     assert float(masks[:, :, _WALL_ROWS, _COLS].mean()) == 0.0  # the wall: no vertical disparity gradient, no blobs
 
 
@@ -304,6 +305,38 @@ def test_a_pixels_blob_rate_is_set_per_episode_with_no_memory():
     assert nxt[0] > 5 * share and nxt[0] == pytest.approx(nxt[1], abs=0.02)
 
 
+def _smoothed_neighbour_correlation(sigma):
+    """Between neighbours, the correlation of white noise smoothed by Gaussian taps of ``sigma`` px out to 4 sigma."""
+    r = int(4.0 * sigma + 0.5)
+    k = torch.exp(-0.5 * (torch.arange(-r, r + 1, dtype=torch.float64) / sigma) ** 2)
+    return float((k[1:] * k[:-1]).sum() / (k * k).sum())
+
+
+def test_the_invalid_fields_spots_take_their_size_and_shape():
+    """The reset's held invalid field and the step's are white noise smoothed by Gaussian taps of
+    ``hole_sigma_short_px`` times the square root of ``hole_aniso`` along the rows and over it down the columns: between
+    neighbours they read 0.77 along a row and 0.52 down a column. The step's is read with a memory of 0.3, so that the
+    process holds it; a mix of two such draws, it has the same law.
+
+    Measured over 300 seeds at memory 0 and 100 at 0.3, the four readings' sd is under 0.002, so the band (+- 0.02) is
+    10 sd or more on a side: a false failure under 1e-20. A sigma 10 % off moves the column reading by 0.077 or more and
+    round spots the row reading by 0.099, each 30 sd or more past the band; a field at twice the sigma, drawn white or
+    taller than wide lies 0.15 or more past it.
+    """
+    c = D555NoiseCfg(hole_rho=0.3)
+    p = D555NoiseProcess(32, "cpu", c, step_dt=POLICY_PERIOD_S, seed=0, shape=(96, 128))
+    p.reset(None)
+    p.step(torch.full((32, 96, 128), 2.0), torch.full((32,), FB), 6.0, torch.zeros(32, 96, 128, dtype=torch.bool))
+    a = math.sqrt(c.hole_aniso)
+    law = (_smoothed_neighbour_correlation(c.hole_sigma_short_px * a),
+           _smoothed_neighbour_correlation(c.hole_sigma_short_px / a))
+    for name in ("hole_static", "hole_short"):  # the reset's held draw, the step's field
+        x = getattr(p, name)
+        var = float(x.pow(2).mean())
+        got = (float((x[..., 1:] * x[..., :-1]).mean()) / var, float((x[:, 1:] * x[:, :-1]).mean()) / var)
+        assert got == pytest.approx(law, abs=0.02), name
+
+
 def _box_on_a_wall(n=1, box=1.5, wall=5.0):
     z = torch.full((n, H, W), wall)
     z[:, 100:250, 250:450] = box
@@ -311,15 +344,16 @@ def _box_on_a_wall(n=1, box=1.5, wall=5.0):
 
 
 # The rim on a box at 1.5 m in front of a wall at 5 m, with T and S off, so every invalid pixel beside the stereo
-# validity's is the rim's: (target, bound) per reading, each the invalid share over 24 episodes of 4 steps on rows clear
-# of the box's top and bottom. The targets are the side law at the reading's distance; down the columns, the box's top
-# edge also takes the floor's share (its vertical gradient reads the jump as a floor's slope), so that reading's target
-# is the law plus half the floor's share. A bound is the calibrated offset plus 5.3 seed-to-seed sd (40 seeds), so
-# the test fails a correct law with probability 4.6e-7, 1.7e-4 if each sd sits at its 95 % upper limit. The sides
-# swapped fail five readings by 29 sd or more; one law for every side (0.66, 1.8) fails five by 16 sd or more.
-RIM = {"near_left_0": (0.8700, 0.036), "near_left_2": (0.4148, 0.042), "near_right_0": (0.4500, 0.057),
-       "far_right_0": (0.6900, 0.056), "far_left_0": (0.4200, 0.053), "far_left_2": (0.1760, 0.042),
-       "cols_0": (0.8107, 0.029)}
+# validity's is the rim's: (target, bound) per reading, each the invalid share over 32 episodes of 4 steps on rows clear
+# of the box's top and bottom. The targets are the side law at the reading's distance. Each bound is 5.5 seed-to-seed
+# sd or more, the sd computed from the field's correlation and checked against seeds, so the test fails a correct law
+# with probability under 2e-7. The sides swapped put six readings past their bounds, five by 21 sd or more; one law for
+# every side (0.66, 1.8) five, by 14 sd or more. A share 0.07 off at the near surface's left boundary, or 0.05 down the
+# columns, fails on all but 1e-4 of streams; 0.07 off on its right or on the background right of it, on about nine in
+# ten. A far-left decay of 3.0 for 2.3 passes on about two streams in three.
+RIM = {"near_left_0": (0.8700, 0.036), "near_left_2": (0.4148, 0.056), "near_right_0": (0.4500, 0.057),
+       "far_right_0": (0.6900, 0.056), "far_left_0": (0.4200, 0.056), "far_left_2": (0.1760, 0.043),
+       "cols_0": (0.8000, 0.029)}
 
 
 def test_the_rim_follows_its_law_by_side_and_adds_nothing_beyond_its_reach():
@@ -335,8 +369,7 @@ def test_the_rim_follows_its_law_by_side_and_adds_nothing_beyond_its_reach():
                "far_left_2": s0 - 3}
     got = {name: float(masks[:, :, rows, col].mean()) for name, col in columns.items()}
     got["cols_0"] = float(masks[:, :, [99, 100, 249, 250], 270:430].mean())
-    assert RIM["near_left_0"][0] == c.hole_rim_near_left[0] and RIM["cols_0"][0] == pytest.approx(
-        c.hole_rim_cols[0] + c.hole_p_floor / 2, abs=1e-4)
+    assert RIM["near_left_0"][0] == c.hole_rim_near_left[0] and RIM["cols_0"][0] == c.hole_rim_cols[0]
     for name, (target, bound) in RIM.items():
         assert abs(got[name] - target) <= bound, (name, got[name], target, bound)
     # beyond the reach the rim adds nothing, and a wall takes no floor share: valid pixels there never fail

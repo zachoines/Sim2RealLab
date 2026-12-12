@@ -73,6 +73,15 @@ def stereo_validity(depth: torch.Tensor, fb: torch.Tensor | float, cfg: D555Sens
 
     Invalid: the left band, the occlusion shadows, depth below ``min_depth_m``, and no return (non-finite, not positive,
     or beyond ``max_return_m``). A pixel with no return has zero disparity, so it casts no shadow.
+
+    Occlusion is approximated by ordering: a pixel is shadowed if some pixel to its right lands more than
+    ``occlusion_tol_px`` left of it in the right image, at its match column ``r = u - d`` (u the column, d = f·B/z the
+    disparity). Along a row r rises across any surface both imagers see, so a smaller r further right means a nearer
+    surface covers this pixel's match. The rule marks the whole disparity step ``d_f - d_b`` beside a near surface
+    (z_f) in front of a far one (z_b). That is the true shadow unless the near surface is narrower in the image than
+    its step, which happens only for an object of width ``W < B·(1 - z_f/z_b)``, B the baseline: never for an object
+    wider than B, whatever the depths. Below that, for an object seen face-on, the rule over-marks by
+    ``(f / z_f)·(B·(1 - z_f/z_b) - W)`` px.
     """
     return stereo_masks(depth, fb, cfg)[0]
 
@@ -87,7 +96,8 @@ def stereo_masks(depth: torch.Tensor, fb: torch.Tensor | float,
     u = torch.arange(width, dtype=depth.dtype, device=depth.device)
     band = (u < cfg.core_px) | (u < disparity + cfg.margin_px)
     r = u - disparity
-    # The minimum of r over the pixels strictly right of each pixel
+    # The minimum of r over the pixels strictly right of each pixel. Along a row r rises across a surface both imagers
+    # see; a smaller r further right means a nearer surface covers this pixel's match
     right_min = torch.flip(torch.cummin(torch.flip(r, dims=[-1]), dim=-1).values, dims=[-1])
     beyond = torch.cat([right_min[..., 1:], torch.full_like(r[..., :1], float("inf"))], dim=-1)
     occluded = beyond < r - cfg.occlusion_tol_px

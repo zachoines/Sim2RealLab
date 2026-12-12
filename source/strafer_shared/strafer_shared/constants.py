@@ -80,11 +80,22 @@ K = (WHEEL_BASE / 2.0) + (TRACK_WIDTH / 2.0)  # ~0.375 m (lever arm)
 MAX_ANGULAR_VEL = MAX_LINEAR_VEL / K  # ~4.19 rad/s
 
 # =============================================================================
-# Per-Wheel Sign Correction
-# Matches strafer_env_cfg.py wheel_axis_signs for [FL, FR, RL, RR]
+# Per-Wheel Sign Correction, [FL, FR, RL, RR]
+# The sim's USD drive axes point -Y of body_link on the left wheels, so a forward
+# roll is a negative left joint value. The sim multiplies its wheel targets and
+# its wheel readings by these signs, so both are in the motor frame, positive
+# forward on every wheel, as on the robot. The robot needs no sign correction.
 # =============================================================================
 
 WHEEL_AXIS_SIGNS = (-1.0, 1.0, -1.0, 1.0)
+
+# The frame a policy's wheel observations are in, recorded in the training run's
+# manifest as "wheel_frame" (where every leg of its resume chain trained in it)
+# and copied from it into the export sidecar. "motor": positive forward on every
+# wheel, as the robot's driver publishes them. A policy whose sidecar records
+# another frame, or none, was trained in a convention the robot does not use, or
+# in one that was not recorded, on at least one leg.
+POLICY_WHEEL_FRAME = "motor"
 
 # Wheel ordering: index 0=FL, 1=FR, 2=RL, 3=RR
 WHEEL_NAMES = ("front_left", "front_right", "rear_left", "rear_right")
@@ -256,6 +267,21 @@ NAV_REVERSE_VEL = round(NAV_LINEAR_VEL * NAV_REVERSE_SCALE, 4)
 POLICY_SIM_DT = 1.0 / 120.0
 POLICY_DECIMATION = 4
 POLICY_PERIOD_S = POLICY_SIM_DT * POLICY_DECIMATION  # 1/30 s = 30 Hz
+
+# =============================================================================
+# Command watchdog
+# =============================================================================
+# The stop-on-silence window of the sim bridge's /cmd_vel watchdog. It mirrors the
+# robot's RoboClaw driver, whose own window is WATCHDOG_TIMEOUT_SEC in strafer_driver's
+# roboclaw_node.py. It is a stream-relative silence budget, counted in each side's own
+# clock: wall seconds on the robot, sim seconds in the bridge, where the policy tick
+# and the physics both run. So on both paths the watchdog trips after the same 15
+# missed policy ticks at 30 Hz, and the robot coasts the same distance in the world on
+# a stale command before it halts. It is not one wall-clock duration on both: a wall
+# window in the bridge would trip between healthy commands whenever the simulation
+# runs slower than real time.
+
+CMD_WATCHDOG_TIMEOUT_S = 0.5
 
 # =============================================================================
 # RoboClaw Motor Controllers

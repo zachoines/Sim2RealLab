@@ -159,8 +159,9 @@ class ActuatorModelCfg:
     min == max, fixes it at ``motor_time_constant_s``."""
     
     # Velocity limits
-    max_velocity_rad_s: float = 32.67
-    """Maximum motor velocity in rad/s. GoBilda 5203 = 312 RPM = 32.67 rad/s."""
+    max_velocity_rad_s: float = MAX_WHEEL_ANGULAR_VEL
+    """Maximum motor velocity in rad/s: the GoBilda 5203's rated 312 RPM, ``MAX_WHEEL_ANGULAR_VEL``. It sets the
+    action's scale, so an action of 1.0 commands the same wheel speed as the deploy node's."""
 
     wheel_speed_limit_rad_s: float | None = None
     """Per-wheel limit in rad/s on the wheel targets. None uses ``max_velocity_rad_s``,
@@ -288,7 +289,8 @@ class DepthCameraNoiseCfg:
     """Stereo baseline in meters (95mm for D555)."""
 
     focal_length_px: float = 673.0
-    """Focal length in pixels at native 1280x720 resolution."""
+    """Focal length in px at 1280 wide, the 80×45 disparity noise's constant; the unit's measured lens reads 643 px
+    there (321.522 at 640 wide). It enters nothing where the sensor noise is on."""
 
     disparity_noise_px: float = 0.08
     """Subpixel disparity noise (typical: 0.05-0.1 pixels)."""
@@ -340,6 +342,29 @@ class DepthCameraNoiseCfg:
     stereo_band_flicker_spread_range: tuple[float, float] | None = None
     """The sd of the log of the flicker's per-row sd across rows, drawn per env at each reset from this range; needed
     with the flicker on."""
+
+    # The sensor's correlated depth noise in the same function (off by default; needs the stereo mask)
+    stereo_noise_enable: bool = False
+    """Add the D555's depth noise on the rendered frame, in disparity before the block median: a temporal field
+    correlated in space, a static field held per episode, the 1/32 px disparity lattice with millimetre rounding, and
+    invalid pixels: the floor's fine flicker and rims at depth edges. Its centres are fitted to one unit; this tier
+    draws its spread around them. The 80×45 disparity noise must be off with it on."""
+
+    stereo_noise_amp_range: tuple[float, float] = (1.0, 1.0)
+    """Per-env scales on the temporal and the static field, each drawn log-uniformly at each reset."""
+
+    stereo_noise_geometry_scale_range: tuple[float, float] = (1.0, 1.0)
+    """Per-env exponent on the temporal field's geometry factor (its growth with incidence, range, the ray's angle off
+    the optical axis and the vertical disparity gradient), drawn log-uniformly at each reset."""
+
+    stereo_noise_clean_fraction: float = 0.0
+    """Share of envs drawn with both fields at zero."""
+
+    stereo_noise_s_static_probability: float = 1.0
+    """Share of envs whose static field is held in the image for the episode; the rest decay."""
+
+    stereo_noise_s_tau_range_s: tuple[float, float] = (1.0, 10.0)
+    """The decaying static field's time constant, in s, drawn uniformly per env."""
 
     # Range limits
     min_range_m: float = DEPTH_NEARFIELD_FILL
@@ -665,7 +690,7 @@ def create_real_robot_contract() -> SimRealContractCfg:
             motor_time_constant_s=0.21623864,  # alpha = 1/7 at the 1/30 s control step
             motor_time_constant_range=(0.21623864, 0.21623864),
             wheel_speed_limit_rad_s=MAX_WHEEL_ANGULAR_VEL,
-            max_velocity_rad_s=32.67,  # 312 RPM
+            max_velocity_rad_s=MAX_WHEEL_ANGULAR_VEL,
             max_acceleration_rad_s2=225.0,
             max_acceleration_range=(175.0, 275.0),  # a design spread
         ),
@@ -687,7 +712,7 @@ def create_real_robot_contract() -> SimRealContractCfg:
                 # Intel D555 stereo parameters (default values)
                 baseline_m=0.095,
                 focal_length_px=673.0,
-                disparity_noise_px=0.08,
+                disparity_noise_px=0.0,  # 0: the sensor noise below models the disparity error
                 # The sensor's stereo validity on the rendered frame, fitted on the robot's frames at mount height:
                 # the left band f·B/z + 6.5 px with no core, the occlusion shadows at 0.5 px. It replaces the cell
                 # holes. The 0.244 m minimum is the bench sensor's nearest finite return, near where a 126-disparity
@@ -696,6 +721,9 @@ def create_real_robot_contract() -> SimRealContractCfg:
                 stereo_margin_px=STEREO_MARGIN_PX,
                 stereo_core_px=0.0,
                 stereo_min_depth_m=D555_MIN_DEPTH_M,
+                # The sensor's depth noise on the rendered frame, at its centres: fitted to one unit, one glossy
+                # floor and static poses (the temporal and static fields, the lattice, the invalid pixels)
+                stereo_noise_enable=True,
                 hole_probability=0.0,
                 frame_drop_probability=0.001,
                 # Design: a band around the sim-in-the-loop bridge's depth
@@ -779,12 +807,7 @@ def create_robust_training_contract() -> SimRealContractCfg:
                 # Intel D555 stereo parameters with increased disparity noise
                 baseline_m=0.095,
                 focal_length_px=673.0,
-                disparity_noise_px=0.16,  # 2x typical for robust training
-                # Drawn per env at reset, log-uniform over the band. No
-                # single sigma matches the deploy field's texture at every
-                # depth, so the tier spans the range the per-band matches
-                # cover rather than picking one of them.
-                disparity_noise_px_range=(0.002, 0.16),
+                disparity_noise_px=0.0,  # 0, no band: the sensor noise below models the disparity error
                 # The sensor's stereo validity on the rendered frame, fitted on the robot's frames at mount height:
                 # the left band f·B/z + 6.5 px with no core, the occlusion shadows at 0.5 px. It replaces the cell
                 # holes. The 0.244 m minimum is the bench sensor's nearest finite return, near where a 126-disparity
@@ -796,6 +819,17 @@ def create_robust_training_contract() -> SimRealContractCfg:
                 # Design: f·B scaled per env around the nominal 30.545 px m, bracketing the band's fitted slope
                 # (about 31.8) and the depth lattice's estimate (31.2-32.2)
                 stereo_fb_scale_range=(0.98, 1.06),
+                # The sensor's depth noise on the rendered frame, at its centres: fitted to one unit, one glossy
+                # floor and static poses (the temporal and static fields, the lattice, the invalid pixels)
+                stereo_noise_enable=True,
+                # Design, not measured: the two fields scaled per env over [0.5, 2] each, a tenth of envs at zero;
+                # the temporal field's geometry factor raised to a per-env exponent over [0.65, 1.3]; the static
+                # field held in the image for half the envs and decaying over 1-10 s for the rest
+                stereo_noise_amp_range=(0.5, 2.0),
+                stereo_noise_geometry_scale_range=(0.65, 1.3),
+                stereo_noise_clean_fraction=0.1,
+                stereo_noise_s_static_probability=0.5,
+                stereo_noise_s_tau_range_s=(1.0, 10.0),
                 hole_probability=0.0,
                 # 10x typical, plus the 0.001 of a failed frame, which repeats the previous one as a drop does
                 frame_drop_probability=0.011,
@@ -976,6 +1010,8 @@ def get_depth_noise(contract: SimRealContractCfg) -> DepthNoiseModelCfg | None:
     cfg = contract.sensors.depth_camera
     if cfg.stereo_mask_enable and cfg.hole_probability > 0:
         raise ValueError("the stereo mask replaces the cell holes; set hole_probability to 0 with it on")
+    if cfg.stereo_noise_enable and (cfg.disparity_noise_px > 0 or cfg.disparity_noise_px_range is not None):
+        raise ValueError("the sensor noise replaces the 80x45 disparity noise; set it to 0 with no band")
     noise_at_1m = cfg.disparity_noise_px / (cfg.focal_length_px * cfg.baseline_m)
 
     return DepthNoiseModelCfg(
@@ -1054,6 +1090,8 @@ def get_d555_sensor_params(contract: SimRealContractCfg) -> dict | None:
     """The ``randomize_d555_sensor`` event's params, or None where the stereo mask is off (the caller omits the term)."""
     d = contract.sensors.depth_camera
     if not d.stereo_mask_enable:
+        if d.stereo_noise_enable:
+            raise ValueError("the sensor noise is computed in the stereo validity's function; enable the mask with it")
         return None
     params = {
         "fb_px_m": D555_MEASURED_FX_PX * d.baseline_m,
@@ -1076,6 +1114,15 @@ def get_d555_sensor_params(contract: SimRealContractCfg) -> dict | None:
     if band:
         D555SensorCfg(**band)
         params["band_jitter"] = band
+    if d.stereo_noise_enable:
+        params["noise"] = {
+            "amp_t_range": d.stereo_noise_amp_range,
+            "amp_s_range": d.stereo_noise_amp_range,
+            "t_geometry_scale_range": d.stereo_noise_geometry_scale_range,
+            "clean_fraction": d.stereo_noise_clean_fraction,
+            "s_static_probability": d.stereo_noise_s_static_probability,
+            "s_tau_range_s": d.stereo_noise_s_tau_range_s,
+        }
     return params
 
 

@@ -53,8 +53,11 @@ from strafer_shared.constants import (
     GOAL_ARRIVAL_RADIUS_M,
     NAV_ANGULAR_VEL,
     NAV_VEL_SCALE,
+    POLICY_DECIMATION,
     POLICY_MISSION_TIMEOUT_S,
+    POLICY_SIM_DT,
     TRACK_WIDTH,
+    WHEEL_AXIS_SIGNS,
     WHEEL_BASE,
     WHEEL_RADIUS,
 )
@@ -448,7 +451,7 @@ class ActionsCfg_Ideal:
     wheel_velocities = mdp.MecanumWheelActionCfg(
         asset_name="robot",
         joint_names=["wheel_1_drive", "wheel_2_drive", "wheel_3_drive", "wheel_4_drive"],
-        wheel_axis_signs=(-1.0, 1.0, -1.0, 1.0),
+        wheel_axis_signs=WHEEL_AXIS_SIGNS,
         wheel_radius=WHEEL_RADIUS,
         wheel_base=WHEEL_BASE,
         track_width=TRACK_WIDTH,
@@ -462,7 +465,7 @@ class ActionsCfg_Realistic:
     wheel_velocities = mdp.MecanumWheelActionCfg(
         asset_name="robot",
         joint_names=["wheel_1_drive", "wheel_2_drive", "wheel_3_drive", "wheel_4_drive"],
-        wheel_axis_signs=(-1.0, 1.0, -1.0, 1.0),
+        wheel_axis_signs=WHEEL_AXIS_SIGNS,
         wheel_radius=WHEEL_RADIUS,
         wheel_base=WHEEL_BASE,
         track_width=TRACK_WIDTH,
@@ -476,7 +479,7 @@ class ActionsCfg_Robust:
     wheel_velocities = mdp.MecanumWheelActionCfg(
         asset_name="robot",
         joint_names=["wheel_1_drive", "wheel_2_drive", "wheel_3_drive", "wheel_4_drive"],
-        wheel_axis_signs=(-1.0, 1.0, -1.0, 1.0),
+        wheel_axis_signs=WHEEL_AXIS_SIGNS,
         wheel_radius=WHEEL_RADIUS,
         wheel_base=WHEEL_BASE,
         track_width=TRACK_WIDTH,
@@ -1267,9 +1270,10 @@ class CurriculumCfg_Infinigen:
 # a variant from the sensor / scene-source / realism axes.
 # =============================================================================
 
-_DEFAULT_NAV_SIM_DT = 1.0 / 120.0
+_DEFAULT_NAV_SIM_DT = POLICY_SIM_DT
+# The renderer's cadence, a sim-only knob, not the policy step rate.
 _DEFAULT_NAV_RENDER_INTERVAL = 4
-_DEFAULT_NAV_DECIMATION = 4
+_DEFAULT_NAV_DECIMATION = POLICY_DECIMATION
 _DEFAULT_NAV_EPISODE_LENGTH_S = 20.0
 
 _STANDARD_TRAIN_NUM_ENVS = 4096

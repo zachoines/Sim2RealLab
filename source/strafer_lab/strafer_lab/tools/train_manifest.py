@@ -2,9 +2,10 @@
 
 ``train_strafer_navigation.py`` writes ``<log_dir>/train_manifest.json`` before its first iteration. It records the
 task ID, the code's git SHA and whether the tree had uncommitted changes, the seed, the env count, the iteration
-budget, the command line, and the resume chain. The chain is the checkpoint a resumed run continued from, followed by
-that run's own chain, so a multi-leg run names every leg back to its first. ``export_policy.py`` reads the manifest of
-the run a checkpoint belongs to and records its task as the sidecar's training env.
+budget, the wheel frame the run's weights trained in, the command line, and the resume chain. The chain is the
+checkpoint a resumed run continued from, followed by that run's own chain, so a multi-leg run names every leg back to
+its first. ``export_policy.py`` reads the manifest of the run a checkpoint belongs to and records its task and wheel
+frame in the sidecar.
 
 Pure Python: importable without Isaac Sim.
 """
@@ -15,6 +16,8 @@ import json
 import subprocess
 from datetime import datetime, timezone
 from pathlib import Path
+
+from strafer_shared.constants import POLICY_WHEEL_FRAME
 
 MANIFEST_NAME = "train_manifest.json"
 SCHEMA_VERSION = 1
@@ -62,8 +65,64 @@ def resume_chain(resume: str | Path | None) -> list[dict]:
     checkpoint = Path(resume).expanduser().resolve()
     parent = read_manifest_for_checkpoint(checkpoint)
     leg = {"checkpoint": str(checkpoint), "run_dir": str(checkpoint.parent),
-           "task_id": parent.get("task_id") if parent else None}
+           "task_id": parent.get("task_id") if parent else None, "wheel_frame": manifest_wheel_frame(parent)}
     return [leg] + (list(parent.get("resume_chain", [])) if parent else [])
+
+
+def manifest_wheel_frame(manifest: dict | None) -> str | None:
+    """The wheel frame a manifest vouches for: its ``wheel_frame``, where every leg of its resume chain records it.
+
+    None where it records none, or where a leg records none or another: that leg's run wrote no manifest, or one from
+    before the frame was recorded per leg.
+    """
+    frame = manifest.get("wheel_frame") if manifest else None
+    if frame is None or any(leg.get("wheel_frame") != frame for leg in manifest.get("resume_chain") or []):
+        return None
+    return frame
+
+
+def trained_wheel_frame(resume: str | Path | None) -> str | None:
+    """The wheel frame a run's weights trained in, over every leg of its resume chain.
+
+    ``POLICY_WHEEL_FRAME`` for a fresh run, and for a resumed one only where the run it resumes vouches for the same
+    frame over its own chain (``manifest_wheel_frame``). None otherwise. So a leg trained in another or an unknown frame
+    anywhere in the chain leaves every later leg's None, however long it trains on this tree. The frame holds only
+    through the checkpoint's own run directory, where its manifest is: a copied checkpoint resumes with none.
+    """
+    if not resume:
+        return POLICY_WHEEL_FRAME
+    source = manifest_wheel_frame(read_manifest_for_checkpoint(resume))
+    return POLICY_WHEEL_FRAME if source == POLICY_WHEEL_FRAME else None
+
+
+def unknown_wheel_frame_reason(manifest: dict | None) -> str | None:
+    """Why a run gives no wheel frame, from its manifest; None where the manifest vouches for one.
+
+    For a resumed run, names the earliest leg of its chain that gives no frame (or another), where the gap began.
+    """
+    if manifest is None:
+        return "the run wrote no manifest"
+    if "wheel_frame" not in manifest:
+        return "the run's manifest predates the wheel-frame record"
+    if manifest_wheel_frame(manifest) is not None:
+        return None
+    for leg in reversed(manifest.get("resume_chain") or []):
+        frame = leg.get("wheel_frame")
+        if frame != POLICY_WHEEL_FRAME:
+            source = ("wrote no manifest" if leg.get("task_id") is None
+                      else "records no wheel frame" if frame is None else f"records wheel frame {frame!r}")
+            return f"its resume chain reaches {leg['checkpoint']}, whose run {source}"
+    return "the run's manifest records none"
+
+
+def warn_if_wheel_frame_unknown(manifest: dict) -> str | None:
+    """At a run's start: print, and return, the warning that its weights' wheel frame is unknown, if it is."""
+    reason = unknown_wheel_frame_reason(manifest)
+    if reason is None:
+        return None
+    note = f"[WARN] Wheel frame: unknown, {reason}. An export of this run carries no wheel_frame."
+    print(note)
+    return note
 
 
 def build_train_manifest(*, task_id: str, seed: int, num_envs: int, max_iterations: int,
@@ -81,6 +140,7 @@ def build_train_manifest(*, task_id: str, seed: int, num_envs: int, max_iteratio
         "num_envs": int(num_envs),
         "max_iterations": int(max_iterations),
         "num_steps_per_env": None if num_steps_per_env is None else int(num_steps_per_env),
+        "wheel_frame": trained_wheel_frame(resume),
         "resume": None if not resume else str(Path(resume).expanduser().resolve()),
         "resume_chain": resume_chain(resume),
         "argv": list(argv) if argv is not None else None,

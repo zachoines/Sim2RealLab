@@ -107,20 +107,20 @@ def _hash(obj):
 # training distribution did change — and it is why the layout golden below
 # exists: it is the half a deployed checkpoint depends on, and it must not move.
 _CONTRACT_GOLDENS = {
-    "RLDepth_Real": "d95256b63263ef31356688bbaf1cbe52403547c75adf595e7b96f3d1326cee54",
-    "RLDepth_Robust": "49feba506c6e11ea5354242bb0d118b23b5261397347f5513ef8230807d558c0",
-    "RLNoCam": "fdb01046b150142f3c50bd43e006624e86ac6d2be5ec4dc10f9b7a38a2ec9b97",
-    "RLDepth_Real_PLAY": "e5b051127d228add8ff0c4eb3b2215d224e002ed03a5210420ff318b1a186dea",
-    "RLDepth_Robust_PLAY": "8b1e618a6b006a0dd5e773482eb278b0fb9f92bce730e5506f312a96297767df",
-    "RLNoCam_PLAY": "e864def597a3b2646b14c4db1e760c71bf2c81d3790ee2b70a7ec876dcf50986",
-    "RLNoCamSubgoal_Real": "1d51bbc6b80ef20c3d044ee7a553a4b3c048b250e25a86cfbaa8f412368c28e3",
-    "RLNoCamSubgoal_Robust": "fb0f9fcf22329358c4548b2485f55212f6cc078d1d69920cc12c2cc1636d71af",
-    "RLNoCamSubgoal_Real_PLAY": "05a3197bf7c5e6e549692b5882d4d09e9c48a65b9a4f663ff1f6d5542c771f2b",
-    "RLNoCamSubgoal_Robust_PLAY": "fa95fd21178d4dbdf40e179a74f08c7a60d55f077fe6d1f2a556fb386e56c764",
-    "RLDepthSubgoal_Real": "96abdb2bd378d2f8cb63e976d89987dbdaf1f1b6b851a0fb42d01491b78c9778",
-    "RLDepthSubgoal_Robust": "30397a55d60d13647d565b8caaa53a3a6c8935eda829adee4ac9501e19b182aa",
-    "RLDepthSubgoal_Real_PLAY": "22f59b8396524b7dd783777c9a3f25554d60c083eaf015bc72e40e262750b294",
-    "RLDepthSubgoal_Robust_PLAY": "f83127093cc17ce59b923dca6d6ab50676b00536b7528228529976a57a7974f1",
+    "RLDepth_Real": "d9c2600a956c693934626d2c0e74f1766fc327280878894908fa3485eb36a77c",
+    "RLDepth_Robust": "5f4fef18142e34e74c46c57f1e55b517eb0a8ebf0204bfbf8b7d1837c5554c22",
+    "RLNoCam": "2414f262ad23189c29c43197bc6c0bd48c4c204ac26631806d393905e04d5331",
+    "RLDepth_Real_PLAY": "07edfbe7705c81b667752909d2d3c3b31aa076432237a5f2494fcea5270eb658",
+    "RLDepth_Robust_PLAY": "8bb19d7e277ed159c8ea70e3434ea6e8e83af275ec9e51810766be10e30f52ea",
+    "RLNoCam_PLAY": "4d37839fe80944666adfb8856ef347fabd2c779b949935218ab0c70aecb4e206",
+    "RLNoCamSubgoal_Real": "a01b0005f20df95c01053b2fccae1343750a83b422caae0cb50e17f0796cd8b4",
+    "RLNoCamSubgoal_Robust": "d9ca5ebaa2c34c3f55fc818179de927c2282d13fff62ad5e3b3ff82ef7818a21",
+    "RLNoCamSubgoal_Real_PLAY": "e8e5417e93b6fda5530c4a6db3453beed14dd9819e0de676610daed3edf92c9f",
+    "RLNoCamSubgoal_Robust_PLAY": "2e7380a3efbbae425cdbcb0badce343755dc51f9d0807b36608eb350a82fcfa0",
+    "RLDepthSubgoal_Real": "af4e0ec685007875704a6c1230eed6d187442d11c620cd49958a4f9747ad5ded",
+    "RLDepthSubgoal_Robust": "4a9c524211c4ecee6b2c705425a7977bc79a4ee802a895a649bc0f2d6a07dd42",
+    "RLDepthSubgoal_Real_PLAY": "fdceb30de00b2258f8364dcd6a7387635a8e00797cec582ff42fedf05888ef92",
+    "RLDepthSubgoal_Robust_PLAY": "52970749b2dcb76fb2784147602470ba5701c4e7b5775da18659c0ce68beced6",
 }
 
 # Frozen signature (slot name set + spawn sizes) of the open-top room's 44-object
@@ -134,7 +134,7 @@ _PALETTE_GOLDEN = "cf3499bf212a50c571b1bda4980fbbf16c7ad743dc40c5e88b7b528de3d41
 # on RLDepth_Real. This walks both observation groups, so a privileged-group
 # change moves it; the policy half is pinned separately by the layout golden
 # below.
-_DEPTH_OBS_GOLDEN = "3e6fbfd8c13c8065cab5b9cb893d50cf267bbcfb3e18cb61a8789181cc36d85c"
+_DEPTH_OBS_GOLDEN = "7099f1119f826a650cb9dd8db9dadbfa3fa59dd427c54526ccf740ecc19f97f5"
 
 # The policy tensor's *layout* — terms, order, params and scales, with every
 # noise model dropped. This is the half of the observation contract a deployed

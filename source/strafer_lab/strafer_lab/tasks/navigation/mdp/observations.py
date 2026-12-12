@@ -28,6 +28,7 @@ from strafer_shared.constants import (
     DEPTH_WIDTH,
     PERCEPTION_HEIGHT,
     PERCEPTION_WIDTH,
+    WHEEL_AXIS_SIGNS,
 )
 from strafer_shared.mecanum_kinematics import INVERSE_KINEMATIC_MATRIX
 
@@ -155,6 +156,25 @@ def _get_wheel_joint_indices(robot) -> list[int]:
     return robot._wheel_joint_indices
 
 
+_WHEEL_AXIS_SIGNS_TORCH_CACHE: dict[tuple[str, torch.dtype], torch.Tensor] = {}
+
+
+def _wheel_values(robot, values) -> torch.Tensor:
+    """The wheel joints' columns of a per-joint array, ``[FL, FR, RL, RR]``, in the motor frame.
+
+    Positive rolls a wheel forward, on every wheel, as the robot's encoders count. The USD's left drive axes point
+    -Y of ``body_link``, so a forward roll is a negative left joint value; ``WHEEL_AXIS_SIGNS`` turns it back, as the
+    action term does for its targets.
+    """
+    columns = wp.to_torch(values)[:, _get_wheel_joint_indices(robot)]
+    key = (str(columns.device), columns.dtype)
+    signs = _WHEEL_AXIS_SIGNS_TORCH_CACHE.get(key)
+    if signs is None:
+        signs = torch.tensor(WHEEL_AXIS_SIGNS, device=columns.device, dtype=columns.dtype)
+        _WHEEL_AXIS_SIGNS_TORCH_CACHE[key] = signs
+    return columns * signs
+
+
 def wheel_encoder_positions(
     env: ManagerBasedEnv,
     asset_cfg: SceneEntityCfg | None = None,
@@ -185,11 +205,8 @@ def wheel_encoder_positions(
     asset_name = asset_cfg.name if asset_cfg is not None else "robot"
     robot = env.scene[asset_name]
     
-    # Get indices for wheel joints only
-    wheel_indices = _get_wheel_joint_indices(robot)
-    
-    # Get joint positions for wheel joints only
-    joint_pos = wp.to_torch(robot.data.joint_pos)[:, wheel_indices]  # Shape: (num_envs, 4)
+    # The wheel joints' positions in the motor frame
+    joint_pos = _wheel_values(robot, robot.data.joint_pos)  # Shape: (num_envs, 4)
     
     # Convert radians to encoder ticks
     encoder_ticks = joint_pos * RADIANS_TO_ENCODER_TICKS
@@ -204,8 +221,10 @@ def wheel_encoder_velocities(
     env: ManagerBasedEnv,
     asset_cfg: SceneEntityCfg | None = None,
 ) -> torch.Tensor:
-    """Get wheel encoder velocities in ticks per second (RAW).
-    
+    """Get wheel encoder velocities in ticks per second (RAW), in the motor frame.
+
+    Positive rolls a wheel forward, on every wheel, as the robot's ``joint_states`` reports it.
+
     This represents what you'd compute from encoder tick deltas:
     velocity = (current_ticks - previous_ticks) / dt
     
@@ -225,11 +244,8 @@ def wheel_encoder_velocities(
     asset_name = asset_cfg.name if asset_cfg is not None else "robot"
     robot = env.scene[asset_name]
     
-    # Get indices for wheel joints only
-    wheel_indices = _get_wheel_joint_indices(robot)
-    
-    # Get joint velocities for wheel joints only
-    joint_vel = wp.to_torch(robot.data.joint_vel)[:, wheel_indices]  # Shape: (num_envs, 4)
+    # The wheel joints' velocities in the motor frame
+    joint_vel = _wheel_values(robot, robot.data.joint_vel)  # Shape: (num_envs, 4)
     
     # Convert rad/s to ticks/s (RAW - no normalization)
     encoder_vel = joint_vel * RADIANS_TO_ENCODER_TICKS
@@ -261,11 +277,8 @@ def wheel_encoder_deltas(
     asset_name = asset_cfg.name if asset_cfg is not None else "robot"
     robot = env.scene[asset_name]
     
-    # Get indices for wheel joints only
-    wheel_indices = _get_wheel_joint_indices(robot)
-    
-    # Get joint velocities for wheel joints and multiply by dt
-    joint_vel = wp.to_torch(robot.data.joint_vel)[:, wheel_indices]
+    # The wheel joints' velocities in the motor frame, times dt below
+    joint_vel = _wheel_values(robot, robot.data.joint_vel)
     dt = env.step_dt  # Environment step dt
     
     # Delta ticks = velocity * dt * conversion
@@ -608,16 +621,16 @@ def goal_heading_to_goal(
 def body_velocity_xy(env: ManagerBasedEnv) -> torch.Tensor:
     """Get body-frame (vx, vy) from encoder-derived forward kinematics.
 
-    Mirrors the real-robot signal chain: USD wheel-joint velocities (the
-    sim's encoder proxy) -> mecanum inverse kinematics -> body twist. On
+    Mirrors the real-robot signal chain: the wheel rates in the motor frame
+    (the encoder term) -> mecanum inverse kinematics -> body twist. On
     the Jetson, ``/strafer/odom`` is produced by the chassis driver from
     ``/strafer/joint_states.velocity`` via the same inverse-FK math; using
     that chain here keeps the policy's training-time signal distribution
     aligned with the deployment-time signal distribution rather than
     biased toward sim ground truth.
 
-    Encoder noise: this function returns the clean FK of the raw joint
-    velocity tensor, which the critic reads. On the policy side its
+    Encoder noise: this function returns the clean FK of the encoder term's
+    clean reading, which the critic reads. On the policy side its
     ``noise=`` is a ``BodyVelocityNoiseModel``, which replaces it with the
     FK of the encoder term's noised reading of the same control step, so
     the two terms carry one noise chain, as on the robot.

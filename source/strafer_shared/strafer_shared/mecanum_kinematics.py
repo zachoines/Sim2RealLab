@@ -4,10 +4,12 @@ The KINEMATIC_MATRIX defined here is imported by both the ROS2 hardware
 nodes and the Isaac Lab action term (actions.py converts it to a PyTorch
 tensor).  This eliminates any risk of sim-real kinematic drift.
 
-Note: WHEEL_AXIS_SIGNS are NOT baked into this matrix.  Those signs
-compensate for USD revolute-joint axis orientation in Isaac Sim and
-are applied separately in actions.py.  The real motors don't need
-that correction.
+Note: WHEEL_AXIS_SIGNS are NOT baked into this matrix.  The matrix
+works in the motor frame, positive forward on every wheel.  The signs
+compensate for USD revolute-joint axis orientation in Isaac Sim: the
+action term applies them to its targets and the encoder observations to
+their joint readings, so the sim's commands and readings are in the
+motor frame too.  The real motors don't need that correction.
 """
 
 import numpy as np
@@ -117,8 +119,7 @@ def l1_clamp_twist(
 
     Scaling ``(vx, vy)`` by the same factor keeps the commanded
     heading; clipping each axis independently would skew it. omega
-    clamps independently because it routes through a different
-    per-wheel sign-correction pathway.
+    clamps independently, to its own cap.
 
     Scalar form for single-tick callers (deployment-time inference
     node, unit tests). Sim's num_envs-parallel path uses

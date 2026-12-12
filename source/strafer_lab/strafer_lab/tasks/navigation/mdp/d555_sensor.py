@@ -16,9 +16,10 @@ The deploy node writes every invalid pixel as the far clamp before the 8×8 bloc
 (``observations.reduce_depth_to_policy_grid``), so the training field reads what the node's would.
 
 The per-env state is a scale on ``f·B`` drawn at each reset from the process's own generator, seeded from the env's
-seed, so no other term's random stream moves. With the band jitter on, the left band's per-row margin adds a static row
-field drawn at each reset and a flicker drawn once per policy step, from a generator of its own, so the ``f·B`` draws
-are the same with the jitter on or off.
+seed, so no other term's random stream moves. With a noise cfg (``mdp.d555_noise``) the frame also carries the sensor's
+correlated depth noise, its lattice and its invalid pixels, drawn from a second generator, and with the band jitter on
+the left band's per-row margin adds a static row field drawn at each reset and a flicker drawn once per policy step,
+from a third, so the ``f·B`` draws are the same with either on or off.
 """
 
 from __future__ import annotations
@@ -31,7 +32,10 @@ import torch
 
 from strafer_shared.constants import (
     D555_BASELINE_M, D555_MEASURED_FX_PX, D555_MIN_DEPTH_M, D555_RENDER_FAR_CLIP_M, DEPTH_MAX, PERCEPTION_HEIGHT,
+    POLICY_PERIOD_S,
 )
+
+from .d555_noise import D555NoiseCfg, D555NoiseProcess
 
 # The mask's band margin and occlusion tolerance, fitted on the robot's frames at mount height
 STEREO_MARGIN_PX = 6.5
@@ -123,6 +127,12 @@ def stereo_validity(depth: torch.Tensor, fb: torch.Tensor | float, cfg: D555Sens
     The band's margin is ``cfg.margin_px``, or with the band jitter on a per-env, per-row ``margin`` (``(N, H)``) that
     moves the band's edge from row to row and from step to step, as the sensor's own edge does.
     """
+    return stereo_masks(depth, fb, cfg, margin)[0]
+
+
+def stereo_masks(depth: torch.Tensor, fb: torch.Tensor | float, cfg: D555SensorCfg,
+                 margin: torch.Tensor | None = None) -> tuple[torch.Tensor, torch.Tensor]:
+    """:func:`stereo_validity`'s mask, and the occlusion shadows it holds."""
     width = depth.shape[-1]
     fb = torch.as_tensor(fb, dtype=depth.dtype, device=depth.device).reshape(-1, 1, 1)
     returned = torch.isfinite(depth) & (depth > 0) & (depth <= cfg.max_return_m)
@@ -135,7 +145,7 @@ def stereo_validity(depth: torch.Tensor, fb: torch.Tensor | float, cfg: D555Sens
     right_min = torch.flip(torch.cummin(torch.flip(r, dims=[-1]), dim=-1).values, dims=[-1])
     beyond = torch.cat([right_min[..., 1:], torch.full_like(r[..., :1], float("inf"))], dim=-1)
     occluded = beyond < r - cfg.occlusion_tol_px
-    return returned & ~band & ~occluded & (depth >= cfg.min_depth_m)
+    return returned & ~band & ~occluded & (depth >= cfg.min_depth_m), occluded
 
 
 def _unit_row_field(n: int, rows: int, length: torch.Tensor | float, generator: torch.Generator,
@@ -156,7 +166,8 @@ class D555SensorProcess:
     """Per-env stereo-validity state: the ``f·B`` each env's mask is computed with, and with the band jitter on the
     left band's per-row margin (``rows`` the frame's rows)."""
 
-    def __init__(self, num_envs: int, device, cfg: D555SensorCfg, seed: int = 0, rows: int = PERCEPTION_HEIGHT):
+    def __init__(self, num_envs: int, device, cfg: D555SensorCfg, seed: int = 0, noise: D555NoiseCfg | None = None,
+                 step_dt: float = POLICY_PERIOD_S, rows: int = PERCEPTION_HEIGHT):
         self.cfg = cfg
         self.num_envs = num_envs
         self.device = device
@@ -164,6 +175,7 @@ class D555SensorProcess:
         self._generator = torch.Generator(device=device)
         self._generator.manual_seed(int(seed))
         self.fb = torch.full((num_envs,), float(cfg.fb_px_m), device=device)
+        self.noise = None if noise is None else D555NoiseProcess(num_envs, device, noise, step_dt, seed=int(seed) + 1)
         if cfg.band_jitter:
             self._band_generator = torch.Generator(device=device)
             self._band_generator.manual_seed(int(seed) + 2)
@@ -186,6 +198,8 @@ class D555SensorProcess:
             self.fb[ids] = self.cfg.fb_px_m * (lo + (hi - lo) * draw)
         if self.cfg.band_jitter and len(ids) > 0:
             self._reset_band(ids)
+        if self.noise is not None:
+            self.noise.reset(env_ids)
 
     def _uniform(self, band: tuple[float, float], n: int) -> torch.Tensor:
         lo, hi = (float(x) for x in band)
@@ -243,11 +257,16 @@ def sensor_frame(depth: torch.Tensor, process: D555SensorProcess, step=None) -> 
     """The frame the sensor returns: invalid pixels written ``invalid_depth_m``, and the validity mask.
 
     Takes ``(N, H, W)`` or ``(N, H, W, 1)`` depth in metres and returns both in that shape. ``step`` is the env's
-    policy-step counter, which the band jitter's flicker advances on.
+    policy-step counter, which the band jitter's flicker advances on. Any depth is accepted: a non-finite or
+    non-positive pixel is invalid, and the noise reads it as the far clamp, ``invalid_depth_m``, at or beyond which a
+    pixel takes no noise.
     """
     squeeze = depth.dim() == 4
     z = depth[..., 0] if squeeze else depth
-    valid = stereo_validity(z, process.fb, process.cfg, process.band_margin(step))
+    valid, occluded = stereo_masks(z, process.fb, process.cfg, process.band_margin(step))
+    if process.noise is not None:
+        z, blobs = process.noise.step(z, process.fb, process.cfg.invalid_depth_m, occluded)
+        valid = valid & ~blobs
     out = torch.where(valid, z, torch.full_like(z, process.cfg.invalid_depth_m))
     if squeeze:
         return out.unsqueeze(-1), valid.unsqueeze(-1)

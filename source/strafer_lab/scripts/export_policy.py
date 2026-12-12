@@ -63,6 +63,7 @@ plumbing against a tiny dummy actor.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import numbers
 import subprocess
@@ -255,6 +256,7 @@ def write_metadata_sidecar(
     export_timestamp: str | None = None,
     training_env_id: str | None = None,
     training_manifest: str | Path | None = None,
+    wheel_frame: str | None = None,
 ) -> Path:
     """Write the ``<output_stem>.json`` sidecar describing the export.
 
@@ -288,7 +290,10 @@ def write_metadata_sidecar(
             trained at rather than at whatever the deploy-side constant
             says when the node starts. Must be finite and positive.
         onnx_opset: ONNX opset version (set when ``"onnx"`` is in
-            ``formats``).
+            ``formats``). With it the sidecar records ``model_sha256``, the
+            sha256 of ``<stem>.onnx`` as written, so a node can check at load
+            that the model beside the sidecar is the one exported; an ONNX
+            format with no file there to hash raises.
         tensorrt_engine_path: Optional path to a pre-built ``.engine``
             shipped alongside (avoids the ~30 s first-call build cost on
             Jetson).
@@ -303,6 +308,12 @@ def write_metadata_sidecar(
             whose tasks may differ, are in that manifest's ``resume_chain``.
             Recorded as ``null`` where the run wrote no manifest: absent and
             explicit rather than guessed.
+        wheel_frame: The frame the checkpoint's weights trained in, from its
+            run's manifest (``strafer_shared.constants.POLICY_WHEEL_FRAME``
+            where every leg of its resume chain recorded it). Left out of the
+            sidecar when None, as for every run from before the manifest
+            recorded it and every run resumed from one, so a node that
+            requires it refuses a policy trained in an unknown convention.
         training_manifest: The manifest ``training_env_id`` was read from,
             or ``None`` (recorded as ``null``). Recorded by its file name,
             which sits in ``source_checkpoint``'s run directory, so the
@@ -353,8 +364,11 @@ def write_metadata_sidecar(
         "training_env_id": training_env_id,
         "training_manifest": None if training_manifest is None else Path(training_manifest).name,
     }
+    if wheel_frame is not None:
+        payload["wheel_frame"] = wheel_frame
     if "onnx" in formats_list:
         payload["onnx_opset"] = onnx_opset if onnx_opset is not None else _DEFAULT_ONNX_OPSET
+        payload["model_sha256"] = file_sha256(stem.with_suffix(".onnx"))
     if tensorrt_engine_path is not None:
         payload["tensorrt_engine_path"] = str(tensorrt_engine_path)
     if tensorrt_version is not None:
@@ -363,6 +377,35 @@ def write_metadata_sidecar(
     sidecar_path.parent.mkdir(parents=True, exist_ok=True)
     sidecar_path.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n")
     return sidecar_path
+
+
+def file_sha256(path: str | Path) -> str:
+    """The sha256 of a file's bytes, hex. Raises where the file is not there."""
+    path = Path(path)
+    if not path.is_file():
+        raise FileNotFoundError(f"{path} is not there to hash")
+    digest = hashlib.sha256()
+    with path.open("rb") as fh:
+        for block in iter(lambda: fh.read(1 << 20), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def training_wheel_frame(run_manifest: dict | None) -> str | None:
+    """The wheel frame the checkpoint's weights trained in, from its run's manifest; None where it records none.
+
+    The manifest derives it over the whole resume chain, so a checkpoint with a leg in another or an unknown frame
+    gives None. Logs which, and why for a None, since a None leaves ``wheel_frame`` out of the sidecar.
+    """
+    from strafer_lab.tools.train_manifest import manifest_wheel_frame, unknown_wheel_frame_reason
+
+    frame = manifest_wheel_frame(run_manifest)
+    if frame is None:
+        print(f"[WARN] Wheel frame: unknown, {unknown_wheel_frame_reason(run_manifest)}, so the sidecar carries no "
+              "wheel_frame")
+    else:
+        print(f"[INFO] Wheel frame: {frame} (from the training run's manifest)")
+    return frame
 
 
 def read_metadata_sidecar(model_path: str | Path) -> dict:
@@ -643,6 +686,7 @@ def main() -> None:
     run_manifest = read_manifest_for_checkpoint(checkpoint_path)
     training_env_id = run_manifest.get("task_id") if run_manifest else None
     training_manifest = checkpoint_path.resolve().parent / MANIFEST_NAME if run_manifest else None
+    wheel_frame = training_wheel_frame(run_manifest)
     print(f"[INFO] Export env: {args.env}; training env: "
           + (f"{training_env_id} (from {training_manifest})" if run_manifest
              else "not recorded (the run has no manifest; this script's docstring says how to recover its task)"))
@@ -779,6 +823,7 @@ def main() -> None:
             tensorrt_version=args.tensorrt_version,
             training_env_id=training_env_id,
             training_manifest=training_manifest,
+            wheel_frame=wheel_frame,
         )
         print(f"[INFO] Wrote sidecar: {sidecar_path}")
         print("[INFO] Export complete.")

@@ -327,10 +327,10 @@ class DepthCameraNoiseCfg:
     stereo_occlusion_tol_px: float = STEREO_OCCLUSION_TOL_PX
     """Right-image overlap beyond which a pixel is occluded, in px."""
 
+    # The left band's jitter (off by default; read only with the stereo mask on, like the mask's own fields)
     stereo_band_static_sd_range_px: tuple[float, float] | None = None
     """The left band's jitter, its static part: the sd, in px, of a per-row offset on the band's margin, drawn per env
-    at each reset from this range. None leaves it off. Like the mask's own fields, the four ``stereo_band_*`` fields
-    are read only with ``stereo_mask_enable`` on."""
+    at each reset from this range. None leaves it off."""
 
     stereo_band_static_length_range_rows: tuple[float, float] | None = None
     """The static part's row length, the 1/e parameter of its row field's synthesis, drawn per env at each reset from

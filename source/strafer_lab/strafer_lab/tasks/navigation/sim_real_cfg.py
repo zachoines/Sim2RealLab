@@ -329,7 +329,8 @@ class DepthCameraNoiseCfg:
 
     stereo_band_static_sd_range_px: tuple[float, float] | None = None
     """The left band's jitter, its static part: the sd, in px, of a per-row offset on the band's margin, drawn per env
-    at each reset from this range. None leaves it off."""
+    at each reset from this range. None leaves it off. Like the mask's own fields, the four ``stereo_band_*`` fields
+    are read only with ``stereo_mask_enable`` on."""
 
     stereo_band_static_length_range_rows: tuple[float, float] | None = None
     """The static part's row length, the 1/e parameter of its row field's synthesis, drawn per env at each reset from

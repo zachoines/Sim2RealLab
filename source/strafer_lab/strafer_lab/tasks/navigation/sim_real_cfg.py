@@ -1103,7 +1103,7 @@ def get_d555_sensor_params(contract: SimRealContractCfg) -> dict | None:
         "invalid_depth_m": d.max_range_m,
         "max_return_m": D555_RENDER_FAR_CLIP_M,
     }
-    # The band jitter's set ranges, under one key where any is set: off, the term's params are the mask's alone.
+    # The band jitter's set ranges, under one key where any is set; with the jitter off the params carry no band key.
     # Checked on their own here, so an incomplete or invalid set fails at composition, not at the first reset
     band = {key: value for key, value in (
         ("band_static_sd_range_px", d.stereo_band_static_sd_range_px),

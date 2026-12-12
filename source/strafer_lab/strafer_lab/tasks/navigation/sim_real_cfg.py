@@ -327,6 +327,7 @@ class DepthCameraNoiseCfg:
     stereo_occlusion_tol_px: float = STEREO_OCCLUSION_TOL_PX
     """Right-image overlap beyond which a pixel is occluded, in px."""
 
+    # The left band's jitter (off by default; read only with the stereo mask on, like the mask's own fields)
     stereo_band_static_sd_range_px: tuple[float, float] | None = None
     """The left band's jitter, its static part: the sd, in px, of a per-row offset on the band's margin, drawn per env
     at each reset from this range. None leaves it off."""
@@ -1113,7 +1114,7 @@ def get_d555_sensor_params(contract: SimRealContractCfg) -> dict | None:
     ) if value is not None}
     if band:
         D555SensorCfg(**band)
-        params["band_jitter"] = band
+        params["band"] = band
     if d.stereo_noise_enable:
         params["noise"] = {
             "amp_t_range": d.stereo_noise_amp_range,

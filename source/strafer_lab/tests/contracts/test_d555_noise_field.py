@@ -453,7 +453,8 @@ def test_the_critic_reads_the_clean_render_with_the_noise_on():
 
     raw = _floor(2)[..., None]
     sensor = types.SimpleNamespace(data=types.SimpleNamespace(output={"distance_to_image_plane": raw}))
-    env = types.SimpleNamespace(num_envs=2, device="cpu", scene=types.SimpleNamespace(sensors={"cam": sensor}))
+    env = types.SimpleNamespace(num_envs=2, device="cpu", scene=types.SimpleNamespace(sensors={"cam": sensor}),
+                                common_step_counter=0)
     clean = depth_image(env, SceneEntityCfg("cam"), perceived=False)
     env._d555_sensor = _process(n=2)
     assert torch.equal(depth_image(env, SceneEntityCfg("cam"), perceived=False), clean)

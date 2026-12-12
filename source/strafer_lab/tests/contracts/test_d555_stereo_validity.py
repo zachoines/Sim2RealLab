@@ -58,7 +58,8 @@ obs_pipeline = _load_obs_pipeline()
 
 def _env(raw: torch.Tensor, process=None):
     sensor = types.SimpleNamespace(data=types.SimpleNamespace(output={"distance_to_image_plane": raw}))
-    env = types.SimpleNamespace(num_envs=raw.shape[0], device="cpu", scene=types.SimpleNamespace(sensors={"cam": sensor}))
+    env = types.SimpleNamespace(num_envs=raw.shape[0], device="cpu", scene=types.SimpleNamespace(sensors={"cam": sensor}),
+                                common_step_counter=0)
     if process is not None:
         env._d555_sensor = process
     return env

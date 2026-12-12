@@ -44,7 +44,7 @@ from strafer_shared.constants import (
     SUBGOAL_REPLAN_PERIOD_S,
 )
 
-from strafer_lab.tasks.navigation.mdp.d555_sensor import STEREO_MARGIN_PX, STEREO_OCCLUSION_TOL_PX
+from strafer_lab.tasks.navigation.mdp.d555_sensor import STEREO_MARGIN_PX, STEREO_OCCLUSION_TOL_PX, D555SensorCfg
 
 # Import custom noise models that generate independent per-environment noise
 from strafer_lab.tasks.navigation.mdp.noise_models import (
@@ -326,6 +326,22 @@ class DepthCameraNoiseCfg:
 
     stereo_occlusion_tol_px: float = STEREO_OCCLUSION_TOL_PX
     """Right-image overlap beyond which a pixel is occluded, in px."""
+
+    stereo_band_static_sd_range_px: tuple[float, float] | None = None
+    """The left band's jitter, its static part: the sd, in px, of a per-row offset on the band's margin, drawn per env
+    at each reset from this range. None leaves it off."""
+
+    stereo_band_static_length_range_rows: tuple[float, float] | None = None
+    """The static part's row length, the 1/e parameter of its row field's synthesis, drawn per env at each reset from
+    this range, both ends above 0; needed with the static part on."""
+
+    stereo_band_flicker_sd_range_px: tuple[float, float] | None = None
+    """The left band's jitter, its flicker: the median, in px, of the per-row sd of an offset drawn each policy step,
+    drawn per env at each reset from this range. None leaves it off."""
+
+    stereo_band_flicker_spread_range: tuple[float, float] | None = None
+    """The sd of the log of the flicker's per-row sd across rows, drawn per env at each reset from this range; needed
+    with the flicker on."""
 
     # The sensor's correlated depth noise in the same function (off by default; needs the stereo mask)
     stereo_noise_enable: bool = False
@@ -1087,6 +1103,17 @@ def get_d555_sensor_params(contract: SimRealContractCfg) -> dict | None:
         "invalid_depth_m": d.max_range_m,
         "max_return_m": D555_RENDER_FAR_CLIP_M,
     }
+    # The band jitter's set ranges, under one key where any is set; with the jitter off the params carry no band key.
+    # Checked on their own here, so an incomplete or invalid set fails at composition, not at the first reset
+    band = {key: value for key, value in (
+        ("band_static_sd_range_px", d.stereo_band_static_sd_range_px),
+        ("band_static_length_range_rows", d.stereo_band_static_length_range_rows),
+        ("band_flicker_sd_range_px", d.stereo_band_flicker_sd_range_px),
+        ("band_flicker_spread_range", d.stereo_band_flicker_spread_range),
+    ) if value is not None}
+    if band:
+        D555SensorCfg(**band)
+        params["band_jitter"] = band
     if d.stereo_noise_enable:
         params["noise"] = {
             "amp_t_range": d.stereo_noise_amp_range,

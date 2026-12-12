@@ -772,7 +772,7 @@ def depth_image(
                 f"the stereo validity is computed at {PERCEPTION_HEIGHT}x{PERCEPTION_WIDTH}; "
                 f"the camera renders {depth.shape[1]}x{depth.shape[2]}"
             )
-        depth, _ = sensor_frame(depth, process)
+        depth, _ = sensor_frame(depth, process, env.common_step_counter)
 
     # Ordered as obs_pipeline.downsample_depth has it: after the non-finite
     # rescue, before the nearfield fill.

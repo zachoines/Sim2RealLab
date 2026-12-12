@@ -545,8 +545,10 @@ def randomize_d555_sensor(
     invalid_depth_m: float,
     max_return_m: float,
     noise: dict | None = None,
+    band_jitter: dict | None = None,
 ) -> None:
-    """Redraw the reset envs' stereo-validity scale, and the sensor noise's per-env state where it is on.
+    """Redraw the reset envs' stereo-validity state: the ``f·B`` scale, the band jitter's draws and the sensor
+    noise's per-env state where they are on.
 
     The process is created on the first call and lives on the env, where the perceived depth term reads it
     (``mdp.d555_sensor``). Its draws come from its own generator, seeded from the env's seed, so no other term's
@@ -564,12 +566,15 @@ def randomize_d555_sensor(
         invalid_depth_m: Depth written at an invalid pixel.
         max_return_m: Depth beyond which nothing returns.
         noise: The sensor noise's per-env spread (``D555NoiseCfg`` fields over its fitted centres), or None for none.
+        band_jitter: The band jitter's ranges as ``D555SensorCfg``'s ``band_*`` fields (its defaults where absent), or
+            None for none.
     """
     process = getattr(env, "_d555_sensor", None)
     if process is None:
+        band = {k: tuple(v) if isinstance(v, list) else v for k, v in (band_jitter or {}).items()}
         cfg = D555SensorCfg(fb_px_m=fb_px_m, fb_scale_range=tuple(fb_scale_range), margin_px=margin_px,
                             core_px=core_px, min_depth_m=min_depth_m, occlusion_tol_px=occlusion_tol_px,
-                            invalid_depth_m=invalid_depth_m, max_return_m=max_return_m)
+                            invalid_depth_m=invalid_depth_m, max_return_m=max_return_m, **band)
         seed = getattr(getattr(env, "cfg", None), "seed", None)
         noise_cfg = None if noise is None else D555NoiseCfg(
             **{k: tuple(v) if isinstance(v, list) else v for k, v in noise.items()})

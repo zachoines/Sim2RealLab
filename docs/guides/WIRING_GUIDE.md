@@ -41,14 +41,18 @@ Complete wiring reference for connecting 4x GoBilda 5203 motors to 2x RoboClaw S
 
 ### Simulation-to-Physical Mapping
 
-From [strafer_env_cfg.py:183](../../source/strafer_lab/strafer_lab/tasks/navigation/strafer_env_cfg.py#L183) and [observations.py:42](../../source/strafer_lab/strafer_lab/tasks/navigation/mdp/observations.py#L42):
+From `WHEEL_JOINT_NAMES` and `WHEEL_AXIS_SIGNS` in [strafer_shared/constants.py](../../source/strafer_shared/strafer_shared/constants.py):
 
-| Position | Joint Name | Kinematic Index | RoboClaw | Channel | Axis Sign |
+| Position | Joint Name | Kinematic Index | RoboClaw | Channel | USD axis sign (sim only) |
 |----------|-----------|----------------|----------|---------|-----------|
 | Front-Left | `wheel_1_drive` | 0 | #1 (0x80) | M1 / Enc 1 | -1.0 |
 | Front-Right | `wheel_2_drive` | 1 | #1 (0x80) | M2 / Enc 2 | +1.0 |
 | Rear-Left | `wheel_3_drive` | 2 | #2 (0x81) | M1 / Enc 1 | -1.0 |
 | Rear-Right | `wheel_4_drive` | 3 | #2 (0x81) | M2 / Enc 2 | +1.0 |
+
+The axis signs are the simulator's: the robot USD's left drive axes point -Y of `body_link`, so the sim multiplies its
+wheel targets and its wheel readings by them. On the robot every wheel is positive forward, motor and encoder, and the
+driver applies no sign.
 
 ---
 
@@ -128,7 +132,7 @@ The ST version has **three terminal areas**, a **Micro-USB port**, and a **statu
 
 ## 1. Motor Power Wires
 
-Each GoBilda 5203 motor has 2 power leads with 3.5mm bullet connectors (18 AWG, 470mm length). They are not color-coded for polarity -- direction depends on which way you connect them and is corrected in software via `wheel_axis_signs`.
+Each GoBilda 5203 motor has 2 power leads with 3.5mm bullet connectors (18 AWG, 470mm length). They are not color-coded for polarity -- direction depends on which way you connect them. Wire each motor so that a positive speed command rolls its wheel forward (see §6); the driver applies no sign correction, and `wheel_axis_signs` is the simulator's alone.
 
 ### RoboClaw #1 (address 0x80) -- Front Axle
 
@@ -287,16 +291,18 @@ Both RoboClaws ship at address 0x80 (128). One must be changed to 0x81 (129) usi
 
 ## 6. Direction Verification
 
-After all wiring is complete, verify that motor directions match the simulation. The `wheel_axis_signs = [-1, 1, -1, 1]` from [strafer_env_cfg.py](../../source/strafer_lab/strafer_lab/tasks/navigation/strafer_env_cfg.py) means:
+After all wiring is complete, verify that every motor rolls its wheel forward on a positive command. The driver commands `KINEMATIC_MATRIX @ twist` from `strafer_shared.mecanum_kinematics` with no sign correction, so:
 
-- A **positive velocity command** through `strafer_shared.mecanum_kinematics` should drive FR and RR wheels **forward**
-- A **positive velocity command** should drive FL and RL wheels in the **opposite shaft direction** (the sign inversion handles this)
+- A **positive velocity command** should drive **every** wheel **forward**, FL and RL included
+- Each encoder should count **up** while its wheel rolls forward
+
+`WHEEL_AXIS_SIGNS = (-1, 1, -1, 1)` is the simulator's: the robot USD's left drive axes point -Y, so the sim multiplies its wheel targets and readings by it. It plays no part on the robot.
 
 ### Calibration procedure:
 
 1. Send a low positive velocity (e.g., 500 ticks/sec) to RoboClaw #1 M1 (FL motor)
 2. Observe which direction the wheel spins
-3. If the robot would move **backward** with this command after sign correction is applied, **swap the M1A/M1B wires** on the screw terminal
+3. If the wheel rolls **backward**, **swap the M1A/M1B wires** on the screw terminal
 4. Repeat for each motor
 5. For each encoder: if counts go **negative** when the motor spins in its "forward" direction, **swap Channel A and Channel B** on that ENC header
 

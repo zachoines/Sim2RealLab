@@ -1055,16 +1055,7 @@ def get_d555_sensor_params(contract: SimRealContractCfg) -> dict | None:
     d = contract.sensors.depth_camera
     if not d.stereo_mask_enable:
         return None
-    # The band jitter's ranges, only where set: off, the term's params are the mask's alone. They are checked on their
-    # own here, so an incomplete or invalid set fails at composition, not at the first reset
-    band = {key: value for key, value in (
-        ("band_static_sd_range_px", d.stereo_band_static_sd_range_px),
-        ("band_static_length_range_rows", d.stereo_band_static_length_range_rows),
-        ("band_flicker_sd_range_px", d.stereo_band_flicker_sd_range_px),
-        ("band_flicker_spread_range", d.stereo_band_flicker_spread_range),
-    ) if value is not None}
-    D555SensorCfg(**band)
-    return {
+    params = {
         "fb_px_m": D555_MEASURED_FX_PX * d.baseline_m,
         "fb_scale_range": d.stereo_fb_scale_range,
         "margin_px": d.stereo_margin_px,
@@ -1073,8 +1064,19 @@ def get_d555_sensor_params(contract: SimRealContractCfg) -> dict | None:
         "occlusion_tol_px": d.stereo_occlusion_tol_px,
         "invalid_depth_m": d.max_range_m,
         "max_return_m": D555_RENDER_FAR_CLIP_M,
-        **band,
     }
+    # The band jitter's set ranges, under one key where any is set: off, the term's params are the mask's alone.
+    # Checked on their own here, so an incomplete or invalid set fails at composition, not at the first reset
+    band = {key: value for key, value in (
+        ("band_static_sd_range_px", d.stereo_band_static_sd_range_px),
+        ("band_static_length_range_rows", d.stereo_band_static_length_range_rows),
+        ("band_flicker_sd_range_px", d.stereo_band_flicker_sd_range_px),
+        ("band_flicker_spread_range", d.stereo_band_flicker_spread_range),
+    ) if value is not None}
+    if band:
+        D555SensorCfg(**band)
+        params["band_jitter"] = band
+    return params
 
 
 def get_outage_params(contract: SimRealContractCfg) -> dict | None:

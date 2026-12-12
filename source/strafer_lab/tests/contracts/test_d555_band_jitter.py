@@ -194,20 +194,27 @@ def test_the_contract_passes_the_jitter_only_where_set_and_the_event_builds_it()
 
     for name in ("REAL_ROBOT_CONTRACT", "ROBUST_TRAINING_CONTRACT"):
         params = src.get_d555_sensor_params(getattr(src, name))
-        assert params is not None and not [k for k in params if k.startswith("band_")], name  # off in both tiers
+        assert params is not None and "band_jitter" not in params, name  # off in both tiers
+    mask = src.get_d555_sensor_params(src.REAL_ROBOT_CONTRACT)
     contract = copy.deepcopy(src.REAL_ROBOT_CONTRACT)
     d = contract.sensors.depth_camera
-    d.stereo_band_static_sd_range_px, d.stereo_band_static_length_range_rows = (1.1, 1.3), (3.0, 5.0)
     d.stereo_band_flicker_sd_range_px, d.stereo_band_flicker_spread_range = (0.6, 0.9), (0.4, 0.7)
-    params = src.get_d555_sensor_params(contract)
-    assert {k: params[k] for k in params if k.startswith("band_")} == {
-        "band_static_sd_range_px": (1.1, 1.3), "band_static_length_range_rows": (3.0, 5.0),
+    # only the set fields: the others keep D555SensorCfg's defaults
+    assert src.get_d555_sensor_params(contract)["band_jitter"] == {
         "band_flicker_sd_range_px": (0.6, 0.9), "band_flicker_spread_range": (0.4, 0.7)}
-    env = type("Env", (), {"num_envs": 4, "device": "cpu", "cfg": type("Cfg", (), {"seed": 3})()})()
+    d.stereo_band_static_sd_range_px, d.stereo_band_static_length_range_rows = (1.1, 1.3), (3.0, 5.0)
+    params = src.get_d555_sensor_params(contract)
+    band = {"band_static_sd_range_px": (1.1, 1.3), "band_static_length_range_rows": (3.0, 5.0),
+            "band_flicker_sd_range_px": (0.6, 0.9), "band_flicker_spread_range": (0.4, 0.7)}
+    assert params == {**mask, "band_jitter": band}  # one key beside the mask's, which do not change
+    env, listed = (types.SimpleNamespace(num_envs=4, device="cpu", cfg=types.SimpleNamespace(seed=3)) for _ in range(2))
     events.randomize_d555_sensor(env, torch.arange(4), **params)
-    band = {k: v for k, v in params.items() if k.startswith("band_")}
     assert {k: getattr(env._d555_sensor.cfg, k) for k in band} == band
     assert float(env._d555_sensor.band_static.std()) > 0 and float(env._d555_sensor.band_flicker_sd.min()) > 0
+    # given as lists, the ranges build the same cfg
+    as_lists = {k: list(v) for k, v in band.items()}
+    events.randomize_d555_sensor(listed, torch.arange(4), **{**params, "band_jitter": as_lists})
+    assert listed._d555_sensor.cfg == env._d555_sensor.cfg
 
 
 def test_the_depth_term_reads_one_margin_per_policy_step():

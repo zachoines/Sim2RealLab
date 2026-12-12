@@ -165,7 +165,8 @@ class D555NoiseCfg:
 
     s_facing_like_t: bool = True
     """On a surface with no vertical disparity gradient S is a held draw of T's own field there, going over to the
-    floor's field as the gradient grows to ``shape_grad_px``."""
+    floor's field as the gradient grows to ``shape_grad_px``: round on a face, as the full-resolution frame shows it.
+    The policy's 8 x 8 median does not resolve the difference."""
 
     lattice_steps_per_px: int = 32
     """Codes per disparity px: the unit's depths sit on a lattice of 1/32 px at an f·B 0.1 % under the nominal. A
@@ -188,6 +189,7 @@ class D555NoiseCfg:
     rises linearly from ``hole_p_base`` at 0. Half the floor's gradient on the robot (B / h: 0.095 m over the camera's
     measured 0.279 m), so a floor seen from up to twice that height takes it in full."""
 
+    # Sides are named by where the pixel lies beside the near surface, not by where the edge lies from the pixel.
     # The rim, from the nearest depth edge on each side: each the share at the edge and its decay length, in px. Fitted
     # in-sample on the robot's still recordings at mount height, one room's doorway and box, where the real reads
     # 0.86-0.89 at a near surface's left boundary, 0.33-0.59 at its right, 0.61-0.77 on the background right of it
@@ -477,6 +479,8 @@ class D555NoiseProcess:
         var_y, cov_y = _box_moments(ay, by)
         if floor_w is None:
             return second / math.sqrt(var_x * var_y)
+        # per pixel, the floor field where floor_w is 1 and the facing field where it is 0: a tilted or curved surface
+        # takes each pixel's own share by its |G_v|, at unit variance
         first = first[:, (ay + 1) // 2:(ay + 1) // 2 + h]
         rho = cov_y / math.sqrt(by * var_y)  # the two fields' correlation
         q = (1.0 - rho * rho) * (1.0 - floor_w)  # the share of the part only the second sum holds
@@ -570,7 +574,9 @@ class D555NoiseProcess:
             gain.pow_(self.t_geometry_scale.reshape(-1, 1, 1))
         sigma_t = amp_t * c.t_sigma0_px * gain * (1.0 + c.t_phase_ripple * torch.cos(phase))
         del gain
-        floor_w = None  # 1 on a floor, 0 on a surface with no vertical disparity gradient
+        # the shape weight, by |G_v|: 1 from shape_grad_px (a floor), 0 where the disparity does not change down the
+        # image (a facing surface), linear between; T and S streak along the rows at 1 and are rounder at 0
+        floor_w = None
         if c.t_facing_box_y_px > 1 or self.s_facing is not None:
             floor_w = (slope / c.shape_grad_px).clamp(max=1.0)
         del slope
@@ -586,7 +592,7 @@ class D555NoiseProcess:
                 self.s_facing[decaying] = _ar1(self.s_facing[decaying], self._t_field(len(decaying), None), rho)
         sigma_s = amp_s * torch.clamp(c.s_sigma0_px + c.s_slope_gain * grad_c, max=c.s_sigma_max_px)
         s_unit = self.s_unit
-        if self.s_facing is not None:
+        if self.s_facing is not None:  # by the same weight: the floor's row streaks at 1, T's facing shape at 0
             s_unit = torch.sqrt(floor_w) * s_unit + torch.sqrt(1.0 - floor_w) * self.s_facing
         static = sigma_s * s_unit + amp_s * c.s_phase_bias_px * torch.sin(phase)
         del floor_w, s_unit

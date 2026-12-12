@@ -1113,7 +1113,7 @@ def get_d555_sensor_params(contract: SimRealContractCfg) -> dict | None:
     ) if value is not None}
     if band:
         D555SensorCfg(**band)
-        params["band_jitter"] = band
+        params["band"] = band
     if d.stereo_noise_enable:
         params["noise"] = {
             "amp_t_range": d.stereo_noise_amp_range,

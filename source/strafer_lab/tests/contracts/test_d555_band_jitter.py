@@ -9,6 +9,8 @@ valid column on synthetic floor rows reproduces, through the band fit's estimato
 to: the static part's sd across rows, the share of steps off each row's mode (by 1 px, by 4 px or more), and the
 flicker's correlation between rows; and each row field's correlation is its synthesis's. The state is per env through
 partial resets, the depth term reads it once per policy step, and every draw comes from the process's own generators.
+With the sensor noise on as well, the frame is the band's mask less the noise's invalid pixels, on the noise's depth,
+bit for bit, and the event builds both from its two dicts.
 
 No Kit / GPU. Run with the pure-Python lab tests.
 """
@@ -23,18 +25,23 @@ import numpy as np
 import pytest
 import torch
 
+from strafer_lab.tasks.navigation.mdp.d555_noise import D555NoiseCfg, D555NoiseProcess
 from strafer_lab.tasks.navigation.mdp.d555_sensor import (
     D555SensorCfg,
     D555SensorProcess,
     sensor_frame,
+    stereo_masks,
     stereo_validity,
 )
 from strafer_lab.tasks.navigation.mdp.observations import depth_image
-from strafer_shared.constants import DEPTH_MAX, PERCEPTION_HEIGHT, PERCEPTION_WIDTH
+from strafer_shared.constants import DEPTH_MAX, PERCEPTION_HEIGHT, PERCEPTION_WIDTH, POLICY_PERIOD_S
 
 H, W = PERCEPTION_HEIGHT, PERCEPTION_WIDTH
 JITTER = dict(band_static_sd_range_px=(1.4, 1.9), band_static_length_range_rows=(4.0, 7.0),
               band_flicker_sd_range_px=(0.65, 1.0), band_flicker_spread_range=(0.5, 0.6))
+# The sensor noise's per-env spread, so each env's noise state is a draw of its own
+SPREAD = dict(amp_t_range=(0.5, 2.0), amp_s_range=(0.5, 2.0), t_geometry_scale_range=(0.65, 1.3), clean_fraction=0.1,
+              s_static_probability=0.5, s_tau_range_s=(1.0, 10.0))
 
 
 def _scene(seed: int, n: int = 2) -> torch.Tensor:
@@ -237,6 +244,91 @@ def test_the_depth_term_reads_one_margin_per_policy_step():
     env.common_step_counter = 5
     read()
     assert env._d555_sensor._flicker_step == 5 and not torch.equal(env._d555_sensor.band_margin(5), margin)
+
+
+def test_with_the_noise_on_the_frame_is_the_band_mask_and_the_noise_composed():
+    """Both on, the frame and mask equal bit for bit a band-only process's mask (the same seed: the same f·B and band
+    draws) less the invalid pixels of a noise process seeded one above, stepped on the clean frame's occlusion shadow,
+    with the noisy depth where valid and the far clamp elsewhere; through a partial reset and two reads in one step."""
+    cfg, noise_cfg = D555SensorCfg(fb_scale_range=(0.98, 1.06), **JITTER), D555NoiseCfg(**SPREAD)
+    both = D555SensorProcess(3, "cpu", cfg, seed=13, noise=noise_cfg)
+    band = D555SensorProcess(3, "cpu", cfg, seed=13)
+    noise = D555NoiseProcess(3, "cpu", noise_cfg, POLICY_PERIOD_S, seed=14)
+    before = torch.get_rng_state()
+    moved = holes = shifted = 0
+    plan = (("reset", None), ("read", 0), ("read", 1), ("reset", [1]), ("read", 1), ("read", 2), ("reset", [0, 2]),
+            ("read", 3))
+    for k, (act, arg) in enumerate(plan):
+        if act == "reset":
+            ids = None if arg is None else torch.tensor(arg)
+            for p in (both, band, noise):
+                p.reset(ids)
+            continue
+        depth = _scene(10 + k, 3)[..., None]  # (N, H, W, 1), as the depth term passes it
+        frame, valid = sensor_frame(depth, both, arg)
+        z = depth[..., 0]
+        mask, occluded = stereo_masks(z, band.fb, cfg, band.band_margin(arg))
+        noisy, blobs = noise.step(z, band.fb, cfg.invalid_depth_m, occluded)
+        want = mask & ~blobs
+        assert torch.equal(valid[..., 0], want), k
+        assert torch.equal(frame[..., 0], torch.where(want, noisy, torch.full_like(noisy, cfg.invalid_depth_m))), k
+        moved += int((mask != stereo_masks(z, band.fb, cfg)[0]).sum())
+        holes += int((blobs & mask).sum())
+        shifted += int((noisy != z)[want].sum())
+    assert moved > 0 and holes > 0 and shifted > 0  # the band moved the mask; the noise removed pixels, moved depth
+    assert torch.equal(torch.get_rng_state(), before)  # no other term's stream moves
+
+
+def test_the_event_with_both_dicts_builds_what_a_direct_construction_does():
+    from strafer_lab.tasks.navigation import sim_real_cfg as src
+    from strafer_lab.tasks.navigation.mdp import events
+
+    contract = copy.deepcopy(src.ROBUST_TRAINING_CONTRACT)
+    for key, value in JITTER.items():
+        setattr(contract.sensors.depth_camera, "stereo_" + key, value)
+    params = src.get_d555_sensor_params(contract)
+    assert params["band_jitter"] == JITTER and "noise" in params
+    env = types.SimpleNamespace(num_envs=3, device="cpu", cfg=types.SimpleNamespace(seed=13))
+    events.randomize_d555_sensor(env, torch.arange(3), **params)
+    process = env._d555_sensor
+    assert process.cfg.band_jitter and process.noise is not None
+    mask = {k: v for k, v in params.items() if k not in ("band_jitter", "noise")}
+    direct = D555SensorProcess(3, "cpu", D555SensorCfg(**mask, **JITTER), seed=13,
+                               noise=D555NoiseCfg(**params["noise"]))
+    direct.reset(torch.arange(3))
+    assert process.cfg == direct.cfg and process.noise.cfg == direct.noise.cfg
+    for k, (step, ids) in enumerate(((0, None), (1, [2]), (2, None))):
+        if ids is not None:  # a reset of some envs: the event resets the process it built
+            events.randomize_d555_sensor(env, torch.tensor(ids), **params)
+            direct.reset(torch.tensor(ids))
+        depth = _scene(20 + k, 3)[..., None]
+        (frame, valid), (want_frame, want_valid) = sensor_frame(depth, process, step), sensor_frame(depth, direct, step)
+        assert torch.equal(frame, want_frame) and torch.equal(valid, want_valid), k
+    assert env._d555_sensor is process
+
+
+def test_a_partial_reset_with_the_noise_on_redraws_only_its_envs():
+    process = D555SensorProcess(4, "cpu", D555SensorCfg(fb_scale_range=(0.98, 1.06), **JITTER), seed=5,
+                                noise=D555NoiseCfg(**SPREAD))
+    process.reset(None)
+    depth = _scene(4, 4)
+    sensor_frame(depth, process, 0)
+
+    def state():
+        p, n = process, process.noise
+        return {"fb": p.fb, "band_static": p.band_static, "band_flicker_sd": p.band_flicker_sd, "amp_t": n.amp_t,
+                "amp_s": n.amp_s, "s_rho": n.s_rho, "t_geometry_scale": n.t_geometry_scale, "s_unit": n.s_unit,
+                "s_facing": n.s_facing, "hole_static": n.hole_static}
+
+    before, flicker = {k: v.clone() for k, v in state().items()}, process.band_flicker.clone()
+    process.reset(torch.tensor([1, 2]))
+    redrawn = {k: (before[k] != v).reshape(4, -1).any(dim=-1).nonzero().flatten().tolist() for k, v in state().items()}
+    for k in ("fb", "band_static", "band_flicker_sd", "t_geometry_scale", "s_unit", "s_facing", "hole_static"):
+        assert redrawn[k] == [1, 2], (k, redrawn[k])
+    for k in ("amp_t", "amp_s", "s_rho"):  # a clean env, or one whose S is held, can draw its old value again
+        assert set(redrawn[k]) <= {1, 2}, (k, redrawn[k])
+    sensor_frame(depth, process, 0)  # a read in the same step redraws only the reset envs' flicker
+    assert (process.band_flicker != flicker).any(dim=-1).nonzero().flatten().tolist() == [1, 2]
 
 
 def _lag1(fields: torch.Tensor) -> float:

@@ -163,8 +163,9 @@ def _unit_row_field(n: int, rows: int, length: torch.Tensor | float, generator: 
 
 
 class D555SensorProcess:
-    """Per-env stereo-validity state: the ``f·B`` each env's mask is computed with, and with the band jitter on the
-    left band's per-row margin (``rows`` the frame's rows)."""
+    """Per-env stereo-validity state: the ``f·B`` each env's mask is computed with, with a noise cfg the sensor noise's
+    state (``noise``, a ``D555NoiseProcess``), and with the band jitter on the left band's per-row margin (``rows`` the
+    frame's rows)."""
 
     def __init__(self, num_envs: int, device, cfg: D555SensorCfg, seed: int = 0, noise: D555NoiseCfg | None = None,
                  step_dt: float = POLICY_PERIOD_S, rows: int = PERCEPTION_HEIGHT):
@@ -187,7 +188,7 @@ class D555SensorProcess:
 
     def reset(self, env_ids: Sequence[int] | torch.Tensor | None = None) -> None:
         """Redraw the reset envs' ``f·B`` scale (a range of one value draws nothing), then, with the band jitter on,
-        their band's static part and flicker sd."""
+        their band's static part and flicker sd, and with the noise on, their noise state (``noise.reset``)."""
         ids = (torch.arange(self.num_envs, device=self.device) if env_ids is None
                else torch.as_tensor(env_ids, dtype=torch.long, device=self.device))
         lo, hi = (float(x) for x in self.cfg.fb_scale_range)

@@ -547,7 +547,7 @@ def _():
         assert d.hole_probability == 0 and d.noise_free_at_max_range, t  # the row: no cell holes, no sigma at the clamp
         assert p["core_px"] == 0 and p["invalid_depth_m"] == d.max_range, t
         assert _c(t).observations.critic.depth_image.params["perceived"] is False, t
-        assert "band_jitter" not in p, t  # the not-applied line: the band's jitter built, off
+        assert "band" not in p, t  # the not-applied line: the band's jitter built, off
         out = [p["margin_px"], p["fb_px_m"], p["occlusion_tol_px"], p["min_depth_m"], p["invalid_depth_m"]]
         lo, hi = p["fb_scale_range"]
         return out if lo == hi == 1.0 else out + [lo, hi]
@@ -1046,7 +1046,7 @@ ANCHORS = {
     "d555_sensor.py#L111": "def stereo_validity",
     "observations.py#L47": "def reduce_depth_to_policy_grid", "d555_cfg.py#L145": "focal_length=",
     "composed_env_cfg.py#L579": "num_rerenders_on_reset = 1", "planner.py#L251": "def perturb_waypoints(",
-    "proc_room.py#L990": "def generate_proc_room", "sim_real_cfg.py#L882": "IDEAL_SIM_CONTRACT",
+    "proc_room.py#L990": "def generate_proc_room", "sim_real_cfg.py#L883": "IDEAL_SIM_CONTRACT",
 }
 
 

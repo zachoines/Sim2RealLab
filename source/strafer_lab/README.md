@@ -10,17 +10,17 @@ scene's labeled metadata into the USD's `customData` and applies the
 description pipeline over teleop frames for VLM / CLIP fine-tune data
 prep, and (in sim-in-the-loop mode) bridges simulated sensor streams
 onto real robot ROS topics so the Jetson autonomy stack can drive the
-sim unchanged. It runs on the DGX Spark (aarch64, preferred) or a
-Windows workstation.
+sim unchanged. It runs on Linux, aarch64 or x86_64, or on Windows, with an
+NVIDIA GPU.
 
 ## Role in the system
 
 | Surface | Host | Consumes | Produces |
 |---|---|---|---|
-| RL training environments | DGX Spark / Windows GPU | Gym reset → step loop | PPO checkpoints under `logs/rsl_rl/strafer_navigation/` |
-| Synthetic-data pipeline | DGX Spark | Infinigen + teleop frames | Perception frames, scene metadata, VLM / CLIP SFT datasets |
-| Isaac Sim ROS 2 bridge | DGX Spark | `/cmd_vel` from LAN (Nav2 / rqt) | Simulated D555 + `/strafer/odom` + TF on the wire |
-| Sim-in-the-loop harness | DGX Spark | Jetson executor via `execute_mission` + mission metadata | LeRobot v3 datasets (one episode per mission, outcome-labelled) |
+| RL training environments | Linux (aarch64 or x86_64) or Windows, with an NVIDIA GPU | Gym reset → step loop | PPO checkpoints under `logs/rsl_rl/strafer_navigation/` |
+| Synthetic-data pipeline | Linux aarch64, with an NVIDIA GPU | Infinigen + teleop frames | Perception frames, scene metadata, VLM / CLIP SFT datasets |
+| Isaac Sim ROS 2 bridge | Linux (aarch64 or x86_64), with an NVIDIA GPU | `/cmd_vel` from LAN (Nav2 / rqt) | Simulated D555 + `/strafer/odom` + TF on the wire |
+| Sim-in-the-loop harness | Linux aarch64, with an NVIDIA GPU | Jetson executor via `execute_mission` + mission metadata | LeRobot v3 datasets (one episode per mission, outcome-labelled) |
 
 Sibling packages it interacts with:
 
@@ -193,7 +193,7 @@ runnable scripts under `scripts/`, importable modules under
 
 ## Install
 
-### Linux (DGX Spark, aarch64 — preferred)
+### Linux (aarch64 or x86_64)
 
 `strafer_lab` runs in a conda env carrying Isaac Sim 6 and Isaac Lab
 `v3.0.0-beta2.patch1`, paired with a clone of Isaac Lab at that tag. `.env` names
@@ -202,23 +202,53 @@ the pair (`CONDA_ENV`, `ISAACLAB`); everything below refers to it by role.
 The order of the steps is part of the recipe, and each step's comment names the
 hazard it avoids. Run them in order.
 
-**Prereqs** (audited on `gx10-d1d8`):
+**Prereqs**, as audited on each architecture:
 
-| Item | Value |
-|---|---|
-| OS | Ubuntu 24.04 LTS (aarch64) |
-| GPU / driver | NVIDIA GB10 (Blackwell) / 580.82.09 |
-| CUDA | 13.0 (`/usr/local/cuda-13.0`) |
-| Python | 3.12 (Isaac Sim 6 requires `==3.12.*`) |
+| Architecture | OS | NVIDIA driver | CUDA |
+|---|---|---|---|
+| aarch64 | DGX OS 7.5.0 with the 7.6.0 update: Ubuntu 24.04.5 LTS | 580.196.07 | 13.0.3 at `/usr/local/cuda-13.0` |
+| x86_64 | Ubuntu 24.04.5 LTS | 580.196.07 | no system toolkit; the env's pip packages carry the CUDA 13 runtime |
+
+Both build the env on Python 3.12 (Isaac Sim 6 requires `==3.12.*`), with
+conda from Miniforge (conda-forge, so no Anaconda terms of service to accept) at
+`~/miniconda3`, the Makefile's default `CONDA_ROOT`.
 
 ```bash
 # nlopt, quadprog and imgui-bundle build from source on aarch64. isaaclab.sh
 # installs most of this itself via apt; doing it first keeps the build
-# non-interactive.
+# non-interactive. ffmpeg: torchcodec, LeRobotDataset's video decoder, loads a
+# system FFmpeg (4 to 9).
 sudo apt-get install -y cmake swig build-essential python3.12-dev \
   libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev \
-  libxkbcommon-dev libgl1-mesa-dev libopengl-dev libglx-dev
+  libxkbcommon-dev libgl1-mesa-dev libopengl-dev libglx-dev ffmpeg
 ```
+
+**x86_64.** The recipe needs three changes on x86_64, none of which aarch64
+needs:
+
+- Steps 3 and 11 add `--extra-index-url https://pypi.org/simple`. Under the
+  constraint file (`PIP_CONSTRAINT`, below) the cu130 index alone cannot satisfy
+  every pin on x86_64: step 3 needs `Jinja2` 3.1.5, and that index carries only
+  3.1.6 there. The `+cu130` wheels still come from the cu130 index, the only one
+  that has them.
+- `PIP_CONSTRAINT` names a copy of the constraint file without its
+  `nlopt==2.6.2` line, so rule 2's convergence reads the copy too. That pin is
+  Isaac Lab's aarch64 workaround; PyPI has 2.6.2 only as source, whose build
+  fails on x86_64, so the 2.11.0 wheel that step 6 installs stays. Nothing in
+  this repository imports nlopt.
+- After step 12, the CUDA 12 libraries that step 6 leaves behind are removed.
+  Its transient torch 2.10.0 brings 15 `nvidia-*-cu12` packages; four share
+  library files with their CUDA 13 counterparts, and NCCL's copy of
+  `nvidia/nccl/lib/libnccl.so.2` stops torch importing
+  (`undefined symbol: ncclDevCommDestroy`). Uninstall the 15, then
+  force-reinstall `nvidia-cudnn-cu13`, `nvidia-cusparselt-cu13`,
+  `nvidia-nccl-cu13` and `nvidia-nvshmem-cu13` with `--no-deps` at their pinned
+  versions. `pip list | grep -- -cu12` then prints nothing, as on aarch64.
+
+The x86_64 environment also holds eight distributions that the aarch64 one
+lacks and the constraint file does not list: Isaac Lab requires `usd-core`,
+`pytetwild`, `isaacteleop` and `dex-retargeting` on x86_64 only, and step 6
+installs them with four of their dependencies. All eight stay.
 
 **Build.** `$ENV` is the name you gave `CONDA_ENV`; `$CLONE` the path in
 `ISAACLAB`.
@@ -353,7 +383,7 @@ export PIP_CONSTRAINT=$PWD/source/strafer_lab/constraints-isaac-lab.txt
    env -u PIP_CONSTRAINT ./isaaclab.sh --install mimic,newton,visualizer
    pip install --no-deps --index-url https://pypi.org/simple \
        --extra-index-url https://download.pytorch.org/whl/cu130 \
-       -r <(grep -E '^[A-Za-z0-9._-]+==' source/strafer_lab/constraints-isaac-lab.txt)
+       -r <(grep -E '^[A-Za-z0-9._-]+==' "$PIP_CONSTRAINT")
    ```
 
    `--no-deps` is what makes this work: it sets each package to its pinned
@@ -370,15 +400,15 @@ export PIP_CONSTRAINT=$PWD/source/strafer_lab/constraints-isaac-lab.txt
    final versions come from the recipe's own ordering, which is why they need no
    constraint.
 
-This was run: the recipe above, with these three rules, built from an empty conda
-env into **300 distributions with all 282 pinned versions identical** to the
-environment the constraints came from — the only difference being the two
-editable lines, which carry the working-tree revision rather than an environment
-fact.
+This was run on aarch64: the recipe above, with these three rules, built from an
+empty conda env into **300 distributions with all 282 pinned versions
+identical** to the environment the constraints came from — the only difference
+being the two editable lines, which carry the working-tree revision rather than
+an environment fact.
 
-**DGX Spark limitations** (Isaac Sim aarch64 build): no SkillGen, no OpenXR, no
+**aarch64 limitations** (Isaac Sim's aarch64 build): no SkillGen, no OpenXR, no
 JAX-GPU, no Livestream — none affect `strafer_lab`. `nvidia-smi` reports VRAM as
-`[N/A]` because the GB10 shares unified memory with the CPU; watch `free -h` for
+`[N/A]` because the GPU shares unified memory with the CPU; watch `free -h` for
 memory pressure at high `--num_envs` instead.
 
 For the Infinigen-only conda env (`env_infinigen`, aarch64 source-built
@@ -395,14 +425,15 @@ cd C:\Workspace
 python -m pip install -e source/strafer_lab source/strafer_shared
 ```
 
-Three environments partition the DGX stack — the Isaac Sim / Isaac Lab conda
-env (this package), `.venv_vlm` (the VLM + planner services), and
+Three environments partition the off-robot stack — the Isaac Sim / Isaac Lab
+conda env (this package), `.venv_vlm` (the VLM + planner services), and
 `env_infinigen` (scene-gen, Python 3.11). `isaacsim-core` pins torch to an exact
 version, so the Isaac Lab env's torch is not free to move at all; `.venv_vlm`
 tracks its own. The two currently share a torch minor and differ only in the
 CUDA build.
-The full table, the why-separate rationale, and each recreate recipe live in
-[`repo-topology.md` → Python environments (DGX)](../../docs/context/repo-topology.md#python-environments-dgx).
+The full table, the hosts that carry each, the why-separate rationale, and each
+recreate recipe live in
+[`repo-topology.md` → Python environments](../../docs/context/repo-topology.md#python-environments).
 
 ## Run
 
@@ -416,7 +447,7 @@ python -c "import strafer_lab; import gymnasium as gym; \
 ### Train a PPO policy (DGX / Linux)
 
 ```bash
-cd /home/zachoines/Workspace/Sim2RealLab
+cd ~/Workspace/Sim2RealLab
 
 # NoCam Realistic (19 obs dims, fastest; recommended first run)
 ../IsaacLab/isaaclab.sh -p source/strafer_lab/scripts/train_strafer_navigation.py \

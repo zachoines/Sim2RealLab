@@ -20,7 +20,7 @@ procedure.
 ## One-time env setup
 
 Bring up the Isaac Lab conda env per
-[`source/strafer_lab/README.md` → Install (Linux / DGX Spark)](../../source/strafer_lab/README.md#install)
+[`source/strafer_lab/README.md` → Install → Linux (aarch64 or x86_64)](../../source/strafer_lab/README.md#install)
 — that recipe installs Isaac Sim 6, Isaac Lab, **and** the `--no-deps`
 `lerobot` layering the harness writer needs (with the rationale for why
 `lerobot` is installed `--no-deps`). Confirm the env is capture-ready:

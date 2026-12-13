@@ -6,8 +6,8 @@ Sim2RealLab is a multi-package monorepo. The same robot runs in
 simulation and on real hardware because the two sides share one set of
 physical constants, one mecanum kinematics implementation, and one
 policy I/O contract (in `strafer_shared`). Natural-language commands
-enter through a Jetson-local ROS action; an LLM planner on the DGX
-Spark turns them into bounded skill sequences; the Jetson executor runs
+enter through a Jetson-local ROS action; an off-robot LLM planner
+turns them into bounded skill sequences; the Jetson executor runs
 those skills while a VLM grounds semantic targets and Nav2 handles
 local motion. A sim-in-the-loop harness can replace the real robot with
 Isaac Sim without changing any Jetson-side code.
@@ -63,15 +63,15 @@ Isaac Sim without changing any Jetson-side code.
 
 ## Role in the system
 
-The repository is five packages plus shared interfaces, spread across two hosts:
+The repository is five packages plus shared interfaces, spread across the robot and the off-robot hosts:
 
 | Package | Host | Responsibility | Deep dive |
 |---|---|---|---|
-| `strafer_lab` | DGX Spark (preferred) or Windows GPU | Isaac Lab environments, PPO training, Infinigen scene generation, synthetic-data pipeline, Isaac Sim ROS 2 bridge, sim-in-the-loop harness | [README](source/strafer_lab/README.md) · [Install](source/strafer_lab/README.md#install) · [Run](source/strafer_lab/README.md#run) |
-| `strafer_shared` | both | Physical constants, mecanum kinematics, policy I/O contract (the sim-to-real boundary) | — (library; no install of its own) |
+| `strafer_lab` | Linux (aarch64 or x86_64) or Windows, with an NVIDIA GPU | Isaac Lab environments, PPO training, Infinigen scene generation, synthetic-data pipeline, Isaac Sim ROS 2 bridge, sim-in-the-loop harness | [README](source/strafer_lab/README.md) · [Install](source/strafer_lab/README.md#install) · [Run](source/strafer_lab/README.md#run) |
+| `strafer_shared` | every host | Physical constants, mecanum kinematics, policy I/O contract (the sim-to-real boundary) | — (library; no install of its own) |
 | `strafer_ros` | Jetson Orin NX | ROS 2 driver, perception, SLAM, Nav2, URDF, bringup launches, shared ROS interface types | [README](source/strafer_ros/README.md) · [Install](source/strafer_ros/README.md#install) · [Run](source/strafer_ros/README.md#run) |
-| `strafer_autonomy` | Jetson (executor + CLI) + DGX (planner service) | Mission planning, mission execution, shared schemas, service clients, semantic spatial map | [README](source/strafer_autonomy/README.md) · [Install](source/strafer_autonomy/README.md#install) · [Run](source/strafer_autonomy/README.md#run) |
-| `strafer_vlm` | DGX Spark | Qwen2.5-VL grounding / description / multi-object detection service + LoRA fine-tuning tooling | [README](source/strafer_vlm/README.md) · [Install](source/strafer_vlm/README.md#install) · [Run](source/strafer_vlm/README.md#run) |
+| `strafer_autonomy` | Jetson (executor + CLI) + Linux aarch64 with an NVIDIA GPU and a system CUDA 13 (planner service) | Mission planning, mission execution, shared schemas, service clients, semantic spatial map | [README](source/strafer_autonomy/README.md) · [Install](source/strafer_autonomy/README.md#install) · [Run](source/strafer_autonomy/README.md#run) |
+| `strafer_vlm` | Linux aarch64 with an NVIDIA GPU and a system CUDA 13 (service); Linux aarch64 or Windows, with an NVIDIA GPU (fine-tuning) | Qwen2.5-VL grounding / description / multi-object detection service + LoRA fine-tuning tooling | [README](source/strafer_vlm/README.md) · [Install](source/strafer_vlm/README.md#install) · [Run](source/strafer_vlm/README.md#run) |
 
 Each package README is the source of truth for that package's features,
 contracts, setup, commands, design, and testing. This top-level document
@@ -81,7 +81,7 @@ paths for each host.
 ## Architecture
 
 ```text
-Jetson Orin NX (robot)                     DGX Spark (workstation)
+Jetson Orin NX (robot)                     Off-robot hosts
 ──────────────────────────                 ──────────────────────────
 strafer_ros                                strafer_vlm (:8100)
   ├─ strafer_driver    (RoboClaws)          ├─ POST /ground
@@ -105,8 +105,7 @@ strafer_autonomy.executor                  strafer_lab
 ```
 
 Cross-host transport uses `rmw_cyclonedds_cpp` with `ROS_DOMAIN_ID=42`
-over LAN. HTTP goes over the same LAN (DGX `192.168.50.196`, Jetson
-`192.168.50.161` in the reference setup). The LAN hop is a real capacity
+over LAN. HTTP goes over the same LAN. The LAN hop is a real capacity
 limit for the bridged camera streams, not a free channel — see
 [`repo-topology.md`](docs/context/repo-topology.md#hosts).
 
@@ -119,16 +118,17 @@ limit for the bridged camera streams, not a free channel — see
 
 ## Hardware
 
-| Component | Model | Purpose |
+| Component | Model or platform | Purpose |
 |---|---|---|
-| Workstation | NVIDIA DGX Spark (Grace ARM64 + Blackwell GB10, 128 GB unified memory) | Isaac Lab / Sim, VLM + planner services, synthetic-data pipeline |
+| Simulation and training | Linux, aarch64 or x86_64, with an NVIDIA GPU | Isaac Lab / Sim; on aarch64, the synthetic-data pipeline |
+| Services | Linux aarch64 with an NVIDIA GPU and a system CUDA 13 (the `.venv_vlm` recipe), reachable from the robot over the LAN | VLM + planner services |
 | Robot compute | Jetson Orin NX 16 GB (L4T R36.4.3) | ROS 2 runtime, executor, Nav2, SLAM |
 | Camera | Intel RealSense D555 | RGB 640×360 + aligned depth + BMI055 IMU |
 | Motors | 4× GoBilda 5203 Yellow Jacket (19.2:1, 537.7 PPR) | Mecanum drive |
 | Motor controllers | 2× RoboClaw ST 2x45A | USB serial, dual-controller addressing (0x80 / 0x81) |
 | Chassis | GoBilda Strafer v4 | 4-wheel mecanum platform |
 
-Windows GPU workstations can stand in for the DGX for Isaac Lab + VLM fine-tuning, though Isaac Sim on aarch64 only officially supports DGX Spark.
+Isaac Lab also runs on Windows with an NVIDIA GPU, and so does the VLM fine-tuning. Isaac Sim on aarch64 only officially supports DGX Spark.
 
 ## Repository structure
 
@@ -303,7 +303,7 @@ source ~/strafer_ws/install/setup.bash
 make launch
 
 # Full autonomy (navigation + goal projection + executor → DGX services)
-VLM_URL=http://192.168.50.196:8100 PLANNER_URL=http://192.168.50.196:8200 \
+VLM_URL=http://<services-ip>:8100 PLANNER_URL=http://<services-ip>:8200 \
     make launch-autonomy
 ```
 
@@ -319,7 +319,7 @@ strafer-autonomy-cli cancel
 ### DGX: Isaac Lab training
 
 ```bash
-cd /home/zachoines/Workspace/Sim2RealLab
+cd ~/Workspace/Sim2RealLab
 ../IsaacLab/isaaclab.sh -p source/strafer_lab/scripts/train_strafer_navigation.py \
     --env Isaac-Strafer-Nav-RLNoCam-v0 --num_envs 512 --headless
 
@@ -357,7 +357,7 @@ make launch-sim
 
 # Operator workstation — Foxglove Studio over SSH for live
 # camera / depth / TF / map debug visualization:
-ssh -L 8765:localhost:8765 jetson-desktop
+ssh -L 8765:localhost:8765 <user>@<robot-ip>
 # then connect Foxglove Studio (https://app.foxglove.dev/ or the desktop
 # app) to ws://localhost:8765 and import strafer_layout.json.
 
@@ -391,7 +391,7 @@ commands across DGX / Jetson / operator workstation):
 
 **Sim-in-the-loop preserves topic names.** The Isaac Sim ROS 2 bridge publishes on the same topic names the real robot's Jetson stack publishes. Nav2, RTAB-Map, and the executor run unchanged against the simulator. Testing the Jetson side against sim costs zero code changes.
 
-**Durable agent-ownership split.** `strafer_ros` and the executor / CLI / ROS client are Jetson-owned. `strafer_vlm`, the planner service + deployment tooling, all of `strafer_lab`, and the semantic map are DGX-owned. `strafer_shared/constants.py` is append-only from the DGX side — new constants are safe; edits to existing ones could desync the two hosts.
+**Durable agent-ownership split.** `strafer_ros` and the executor / CLI / ROS client are Jetson-owned. `strafer_vlm`, the planner service + deployment tooling, all of `strafer_lab`, and the semantic map are DGX-owned. `strafer_shared/constants.py` is append-only from the DGX side — new constants are safe; edits to existing ones could desync the sim and the robot.
 
 ## Testing
 

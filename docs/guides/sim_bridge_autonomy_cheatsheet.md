@@ -1,10 +1,10 @@
-# Sim-bridge autonomy stack — spin-up + natural-language testing (strafer-nx)
+# Sim-bridge autonomy stack — spin-up + natural-language testing
 
 This file holds commands that paste as they are, and descriptions or gotchas of at most three
 lines. Mechanism lives in the package READMEs it links; history and measurements are not kept
 in this repository.
 
-## Prereqs — on the DGX (`dgx-spark`, 192.168.50.196), 3 terminals
+## Prereqs — on the DGX, 3 terminals
 
 1. `cd ~/Workspace/Sim2RealLab && source env_setup.sh && make serve-vlm` — VLM on `:8100`
 2. `cd ~/Workspace/Sim2RealLab && source env_setup.sh && make serve-planner` — planner on `:8200`
@@ -30,11 +30,11 @@ in this repository.
    (2.7 m walls, a ceiling on most episodes, tall furniture, mid-room columns) the depth-subgoal
    policies train in. A map made in another scene is not interchangeable.
 
-## On the NX (`strafer-nx`)
+## On the NX
 
 ```bash
 cd ~/Sim2RealLab/source/strafer_ros/deploy
-export STRAFER_MODELS_DIR=/home/zachoines/strafer_models       # policy.onnx + .json live here
+export STRAFER_MODELS_DIR=~/strafer_models   # policy.onnx + .json live here
 
 # 1) Tear down. `docker compose down` IGNORES profiled services unless their profile is active,
 #    so mirror the up's -f + --profile flags, or inference/sim-perception/viewer keep running
@@ -89,7 +89,7 @@ make submit-deploy CMD="go to the chair"
 ```
 - **Watch it:** `docker logs -f strafer_autonomy` (VLM grounding, goal projection, navigation)
 - **View it:** Foxglove Studio → `ws://localhost:8765`
-  (tunnel from a workstation: `ssh -L 8765:localhost:8765 zachoines@192.168.50.161`;
+  (tunnel from a workstation: `ssh -L 8765:localhost:8765 <user>@<robot-ip>`;
   [viewer](../../source/strafer_ros/deploy/README.md#viewer-foxglove))
 
 ## Good to know
@@ -104,7 +104,7 @@ make submit-deploy CMD="go to the chair"
 - **Pre-flight: confirm BOTH hosts are wired before spending rig time.** On WiFi the sim
   host's uplink cannot carry the camera streams and the policy gets no usable depth.
   ```bash
-  ssh zachoines@192.168.50.196 'ip -brief addr | grep -v "^lo "'   # the sim host: a wired NIC must be UP
+  ssh <user>@<sim-host-ip> 'ip -brief addr | grep -v "^lo "'   # the sim host: a wired NIC must be UP
   # then, once the stack is up, the number that actually matters:
   docker logs strafer_inference 2>&1 | grep 'cadence:' | tail -1
   # `depth rx` must climb ~1 per `ticks timer`; if it stays flat, depth is not arriving,

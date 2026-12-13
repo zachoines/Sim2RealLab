@@ -7,7 +7,7 @@ service that exposes three endpoints on one loaded model: single-object
 grounding, free-text scene description, and multi-object detection. It
 also ships the LoRA fine-tuning and offline evaluation scripts for the
 grounding model, plus operator-facing CLI tools for smoke-testing and
-live camera evaluation. The service runs on the DGX Spark (port 8100)
+live camera evaluation. The service runs on the services host (port 8100)
 and is called over LAN HTTP by the Jetson executor in
 [`strafer_autonomy`](../strafer_autonomy/README.md). An alternative
 deployment target is Databricks Model Serving, wired through
@@ -17,8 +17,8 @@ deployment target is Databricks Model Serving, wired through
 
 | Surface | Host | Consumes | Produces |
 |---|---|---|---|
-| Grounding service | DGX Spark:8100 | `POST /ground` / `/describe` / `/detect_objects` with JPEG base64 images | JSON responses: bboxes, descriptions, object lists |
-| Fine-tuning tooling | DGX Spark or Windows GPU workstation | Grounding dataset (JSONL) + base model | LoRA adapter weights |
+| Grounding service | services host, port 8100 | `POST /ground` / `/describe` / `/detect_objects` with JPEG base64 images | JSON responses: bboxes, descriptions, object lists |
+| Fine-tuning tooling | Linux aarch64 or Windows, with an NVIDIA GPU | Grounding dataset (JSONL) + base model | LoRA adapter weights |
 | CLI tools | any workstation with GPU | Local images / camera feed | Overlay images + console output |
 
 Sibling packages it interacts with:
@@ -92,7 +92,7 @@ Image paths are resolved relative to the JSONL file's directory. Prompts without
 
 On the DGX, the VLM + planner services live in the `.venv_vlm` venv (kept
 on a faster-moving torch than Isaac Sim's — see
-[`repo-topology.md` → Python environments (DGX)](../../docs/context/repo-topology.md#python-environments-dgx)).
+[`repo-topology.md` → Python environments](../../docs/context/repo-topology.md#python-environments)).
 Create and activate it via the bootstrap in
 [`Readme.md` → Install (DGX Spark)](../../Readme.md#dgx-spark-grace--blackwell-aarch64-ubuntu),
 then install this package into it with the extras below.
@@ -122,7 +122,7 @@ pip install -e "source/strafer_vlm[qwen,service,dev]"
 
 ### Critical on DGX Spark: NVRTC fix for Blackwell `sm_121`
 
-PyTorch cu128 bundles NVRTC from CUDA 12.8, which does not support the Blackwell GB10's `sm_121` compute capability. JIT-compiled CUDA kernels fail silently. Replace the bundled NVRTC with the system's CUDA 13.0 version after venv creation:
+PyTorch cu128 bundles NVRTC from CUDA 12.8, which does not support the Blackwell `sm_121` compute capability. JIT-compiled CUDA kernels fail silently. Replace the bundled NVRTC with the system's CUDA 13.0 version after venv creation:
 
 ```bash
 NVRTC_DIR=".venv_vlm/lib/python3.12/site-packages/nvidia/cuda_nvrtc/lib"

@@ -1,30 +1,36 @@
 # Repo topology
 
-The end-to-end stack runs across two hosts on the same LAN, sharing
-one git repository. Both hosts must agree on `ROS_DOMAIN_ID` and
-`RMW_IMPLEMENTATION` to discover each other's ROS topics.
+The end-to-end stack runs on the robot and on one or more off-robot hosts on
+the same LAN, sharing one git repository. The robot and the bridge host must
+agree on `ROS_DOMAIN_ID` and `RMW_IMPLEMENTATION` to discover each other's ROS
+topics.
 
 ## Hosts
 
-| Role | Hostname | IP | What runs here |
-|------|----------|----|----------------|
-| **DGX Spark** | `gx10-d1d8` | 192.168.50.196 | Isaac Sim, ROS 2 sim bridge, VLM service, LLM planner, RL training |
-| **Jetson Orin Nano** | `strafer-nx` | 192.168.50.161 | RTAB-Map, Nav2, executor (`strafer-executor`), goal-projection service, on-robot ROS bringup |
+| Role | Platform | What runs here |
+|------|----------|----------------|
+| **Simulation and training** | Linux, aarch64 or x86_64, with an NVIDIA GPU | Isaac Sim, ROS 2 sim bridge, RL training |
+| **Services** | Linux aarch64 with an NVIDIA GPU and a system CUDA 13 (the `.venv_vlm` recipe), reachable from the robot over the LAN | VLM service, LLM planner |
+| **Robot** | Jetson Orin NX 16 GB | RTAB-Map, Nav2, executor (`strafer-executor`), goal-projection service, on-robot ROS bringup |
 
-ROS 2 distro: **Humble** on both hosts.
+One host may hold more than one role. Addresses are set per installation, not
+here: the executor reaches the services at `VLM_URL` and `PLANNER_URL`.
+
+ROS 2 distro: **Humble** on the robot and the bridge host.
 DDS: `rmw_cyclonedds_cpp` (cross-host discovery; FastDDS shared-memory
 default doesn't span machines).
-ROS domain ID: **42** (any value works as long as both hosts agree).
+ROS domain ID: **42** (any value works as long as the robot and the
+bridge host agree).
 
 **The sim-bridge camera streams cross a bandwidth-constrained link between the
-two hosts, and that link is a design constraint rather than a detail.** DDS
-data on it is carried **unicast per subscribing process**, so a camera topic's
-wire cost multiplies with the number of remote subscribers instead of being
-shared — adding a remote subscriber to a camera topic spends real budget. The
-measured budget and the current transport topology are kept with the work that
-measures them, in the task repository. Find the current figure there before
-sizing anything against it — the value moves, which is why it does not live
-here.
+bridge host and the robot, and that link is a design constraint rather than a
+detail.** DDS data on it is carried **unicast per subscribing process**, so a
+camera topic's wire cost multiplies with the number of remote subscribers
+instead of being shared — adding a remote subscriber to a camera topic spends
+real budget. The measured budget and the current transport topology are kept
+with the work that measures them, in the task repository. Find the current
+figure there before sizing anything against it — the value moves, which is why
+it does not live here.
 
 ## Repository
 
@@ -34,25 +40,28 @@ Single git remote. `main` is the working line; per-task branches
 
 | Host | Repo path |
 |------|-----------|
-| DGX | `~/Workspace/Sim2RealLab/` |
+| Off-robot hosts | `~/Workspace/Sim2RealLab/` |
 | Jetson | `~/Sim2RealLab/` |
 
 Verify from inside the repo with `git remote -v` + `git rev-parse --show-toplevel`.
 
-## Python environments (DGX)
+## Python environments
 
-Three environments partition the DGX stack — two conda envs and one venv. Each
-split is forced by a hard constraint, not convenience, so this table names *what
-each is for and why it is separate*; the build recipe for each lives in exactly
-one place (linked under **Recreate** below). `CONDA_ENV` in `.env` is the single
-place that names the Isaac Lab environment; everything else refers to it by
-role.
+Three environments partition the off-robot stack — two conda envs and one
+venv. Each split is forced by a hard constraint, not convenience, so this table
+names *what each is for and why it is separate*; the build recipe for each
+lives in exactly one place (linked under **Recreate** below). `CONDA_ENV` in
+`.env` is the single place that names the Isaac Lab environment; everything
+else refers to it by role.
 
 | Env | Kind | Python | For | Key contents |
 |-----|------|--------|-----|--------------|
 | the Isaac Lab env (`$CONDA_ENV`) | conda | 3.12 | Training, the sim bridge, **and all `strafer_lab` tests** (Kit + pure-Python) | Isaac Sim 6 + Isaac Lab `v3.0.0-beta2.patch1`, `pxr`, CUDA torch 2.11 (`+cu130`), torchcodec 0.16.0, rsl-rl-lib 5.4.2, lerobot 0.5.1, warp, onnx |
 | `.venv_vlm` | venv | 3.12 | The VLM + LLM-planner services and their test suites | CUDA torch 2.11 (`+cu128`, with the NVRTC swap), transformers 5.x, `strafer_vlm`, `strafer_autonomy` |
 | `env_infinigen` | conda | 3.11 | Infinigen procedural scene generation only | source-built `bpy==4.2.0`, Infinigen 1.19.x (editable, `--no-deps`) |
+
+Each simulation and training host carries the Isaac Lab env, and the services
+host `.venv_vlm`; `env_infinigen` is needed only where scenes are generated.
 
 **Why separate — each split is forced, not incidental:**
 
@@ -68,7 +77,7 @@ role.
 **Recreate** (each recipe is documented once — link, don't duplicate):
 
 - the Isaac Lab env — Isaac Sim 6 + tagged Isaac Lab build:
-  [`source/strafer_lab/README.md` → Install (DGX Spark)](../../source/strafer_lab/README.md#install).
+  [`source/strafer_lab/README.md` → Install](../../source/strafer_lab/README.md#install).
   That is the recipe a host builds from scratch, and the only Isaac Lab recipe
   maintained here.
 - `.venv_vlm` — venv + CUDA-torch + NVRTC-swap bootstrap:
@@ -78,13 +87,13 @@ role.
   this repo).
 
 The Jetson uses system Python 3.10 (Ubuntu 22.04 / ROS 2 Humble default)
-+ a colcon workspace; it uses none of the DGX envs above.
++ a colcon workspace; it uses none of the envs above.
 
 `env_setup.sh` sources `.env` (operator-tuned) and exports
 `STRAFER_ISAACLAB_PYTHON`, `STRAFER_INFINIGEN_PYTHON`, `ISAACLAB`,
 `COLCON_WS`, `CONDA_ROOT`, `CONDA_ENV`. Always `source env_setup.sh`
-before running any DGX-side command. The `$ISAACLAB` symbol pins to
-`isaaclab.sh -p` in the bundled Isaac Sim install.
+before running any command on an off-robot host. The `$ISAACLAB` symbol
+pins to `isaaclab.sh -p` in the bundled Isaac Sim install.
 
 `CONDA_ENV` / `ISAACLAB` in `.env` are the only place the Isaac Lab environment
 and its clone are named, and the Makefile carries the same pair as `?=` defaults
@@ -119,8 +128,8 @@ Ownership boundaries are spelled out in
   effect on next interpreter start.
 - **ROS 2 packages** (`strafer_ros/*`): `colcon build` from the
   Jetson's `~/strafer_ws`. Re-source `install/setup.bash` after.
-- Both Jetson and DGX assume `pip install -e .` is already done for
-  the Python-only packages they consume.
+- Every host assumes `pip install -e .` is already done for the
+  Python-only packages it consumes.
 
 ## Key entry-point scripts
 

@@ -1,13 +1,15 @@
 # Ownership boundaries
 
-The repo is worked on by two parallel agents (one per host). Each
-agent owns a subset of the source tree. **You do not edit files
-outside your lane**, and **you do not talk to the other agent
-directly** — the operator (the human user) relays observations
-between you.
+The source tree is split into two code lanes, the DGX lane and the
+Jetson lane, each owning a subset of it. A lane is a set of files, not
+a machine: an agent works in one lane on whichever host its task runs,
+and the hosts are listed in [`repo-topology.md`](repo-topology.md#hosts).
+**You do not edit files outside your lane**, and **you do not talk to
+an agent in the other lane directly** — the operator (the human user)
+relays observations between you.
 
-If a task brief is addressed to "Either" (`Owner: either`), pick the
-host whose lane the change lives in.
+If a task brief is addressed to "Either" (`Owner: either`), work it in
+the lane the change lives in.
 
 ## DGX agent's lane
 

@@ -1624,6 +1624,77 @@ class TestMissionEndStopIsLast(unittest.TestCase):
             node.destroy_node()
 
 
+class TestLastActionAtMissionStart(unittest.TestCase):
+    """Training's action manager zeroes the action at every episode reset, so
+    an episode's first observation carries a zero last_action. A goal's first
+    observation must too, not the previous goal's final command."""
+
+    def test_the_next_goal_first_observation_carries_a_zero_last_action(self) -> None:
+        from unittest.mock import patch
+
+        from strafer_inference import inference_node as node_mod
+
+        node = _real_assembly_depth_node()
+        node._policy = _ConstantPolicy()
+        node._active_goal_count = 0
+        node._active_goal_pub = MagicMock()
+        distance = [1.0]
+        node._current_goal_distance = lambda goal_pose: distance[0]  # type: ignore
+        threads = []
+
+        def start_goal(pose: PoseStamped):
+            goal_handle = MagicMock()
+            goal_handle.request.pose = pose
+            goal_handle.is_cancel_requested = False
+            accepts = node._active_goal_pub.publish.call_count
+            node._handle_accepted(goal_handle)
+            thread = threading.Thread(
+                target=node._execute_callback, args=(goal_handle,))
+            thread.start()
+            threads.append(thread)
+            # The accept publish follows the mission-start reset.
+            _wait_until(
+                lambda: node._active_goal_pub.publish.call_count > accepts)
+            return goal_handle, thread
+
+        seen = []
+        real_build = node_mod.build_raw_obs_dict
+
+        def recording_build(*args, **kwargs):
+            seen.append(np.array(kwargs["last_action"], dtype=np.float32))
+            return real_build(*args, **kwargs)
+
+        try:
+            node._on_depth(_full_depth_msg(fill=2.0))
+            with patch.object(node_mod, "build_raw_obs_dict", recording_build):
+                goal_a, thread_a = start_goal(_make_pose(2.0, 0.0))
+                _restamp(node)
+                node._on_tick()
+                np.testing.assert_array_equal(
+                    node._last_action, _ConstantPolicy.ACTION)
+
+                distance[0] = 0.0  # A arrives and publishes its stop
+                thread_a.join(timeout=2.0)
+                self.assertFalse(thread_a.is_alive())
+                goal_a.succeed.assert_called_once()
+
+                distance[0] = 1.0
+                start_goal(_make_pose(-2.0, 0.0))
+                seen.clear()
+                _restamp(node)
+                node._on_tick()
+
+            self.assertEqual(len(seen), 1)
+            np.testing.assert_array_equal(seen[0], np.zeros(3, dtype=np.float32))
+            np.testing.assert_array_equal(
+                node._last_action, _ConstantPolicy.ACTION)  # B's own, published
+        finally:
+            distance[0] = 0.0
+            for thread in threads:
+                thread.join(timeout=2.0)
+            node.destroy_node()
+
+
 # =============================================================================
 # Mission deadline clock domain
 # =============================================================================

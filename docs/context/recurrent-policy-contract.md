@@ -77,6 +77,11 @@ boundary. The trigger set the inference-side caller commits to:
   clears, then the *next* mission boundary calls `reset()` as normal.
   The pause itself does not reset.
 
+At the same boundary, in the same hold of the policy lock, the node
+zeroes the `last_action` observation term. Training's action manager
+zeroes the action at every episode reset, so a mission's first
+observation carries no command from the mission before it.
+
 Stateless policies expose a no-op `reset()` so callers can invoke it
 unconditionally without an `is_recurrent` branch.
 

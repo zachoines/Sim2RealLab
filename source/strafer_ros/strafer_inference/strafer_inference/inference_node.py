@@ -972,9 +972,12 @@ class InferenceNode(Node):
 
         try:
             # New mission boundary → reset hidden state per recurrent
-            # contract trigger 4.1.
+            # contract trigger 4.1, and zero the last-action term with it:
+            # training's action manager zeroes the action at every episode
+            # reset, so a mission's first observation carries no command.
             with self._policy_lock:
                 self._policy.reset()
+                self._last_action = np.zeros(3, dtype=np.float32)
 
             self._active_goal_pub.publish(goal_pose)
             last_keepalive_t = time.monotonic()

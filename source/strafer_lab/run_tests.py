@@ -409,7 +409,7 @@ def _run_multi_process(name: str, paths: list[str], per_file_timeout: int) -> di
         merged["errors"] += result["errors"]
         merged["skipped"] += result["skipped"]
         merged["details"].extend(f"  {file_label}: {ln.strip()}"
-                                 if ln.startswith("  ERROR  TIMEOUT") else ln
+                                 if ln.startswith(("  ERROR  TIMEOUT", "  ERROR  exit code 0")) else ln
                                  for ln in result["details"])
         merged["watchdog"].extend(result.get("watchdog", []))
 

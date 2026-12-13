@@ -447,7 +447,8 @@ def _():
         kernels.fill_step_mean(
             wp.array([True], dtype=wp.bool, device="cpu"), identity,
             wp.array([[decimation * dt, 0, 0, 0, 0, 0]], dtype=wp.spatial_vectorf, device="cpu"), identity, zero[0],
-            wp.array([[0, 0, 0, 1.0]], dtype=wp.quatf, device="cpu"), zero[1], zero[2], elapsed,
+            wp.array([[0, 0, 0, 1.0]], dtype=wp.quatf, device="cpu"), zero[1], zero[2],
+            wp.zeros(1, dtype=wp.quatf, device="cpu"), elapsed,
             wp.array([1.0], dtype=wp.float32, device="cpu"), zero[3], zero[4], 1, "cpu")
         return float(zero[4].numpy()[0][0])
 
@@ -1072,7 +1073,7 @@ ANCHORS = {
     "events.py#L431": "def randomize_subgoal_drift", "events.py#L184": "class randomize_wheel_grip(",
     "events.py#L369": "def randomize_mass", "events.py#L776": "def reset_robot_proc_room",
     "noise_models.py#L188": "class IMUNoiseModel(", "noise_models.py#L360": "class EncoderNoiseModel(",
-    "step_mean_imu_kernels.py#L26": "def step_mean_imu_update_kernel(",
+    "step_mean_imu_kernels.py#L38": "def step_mean_imu_update_kernel(",
     "noise_models.py#L491": "class DepthNoiseModel(", "d555_noise.py#L91": "class D555NoiseCfg",
     "d555_sensor.py#L111": "def stereo_validity",
     "observations.py#L47": "def reduce_depth_to_policy_grid", "d555_cfg.py#L150": "focal_length=",

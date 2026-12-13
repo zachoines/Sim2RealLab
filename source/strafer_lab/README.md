@@ -245,6 +245,11 @@ aarch64 needs:
   `nvidia-nccl-cu13` and `nvidia-nvshmem-cu13` with `--no-deps` at their pinned
   versions. `pip list | grep -- -cu12` then prints nothing, as on aarch64.
 
+The x86_64 environment also holds eight distributions that the aarch64 one
+lacks and the constraint file does not list: Isaac Lab requires `usd-core`,
+`pytetwild`, `isaacteleop` and `dex-retargeting` on x86_64 only, and step 6
+installs them with four of their dependencies. All eight stay.
+
 **Build.** `$ENV` is the name you gave `CONDA_ENV`; `$CLONE` the path in
 `ISAACLAB`.
 
@@ -395,11 +400,11 @@ export PIP_CONSTRAINT=$PWD/source/strafer_lab/constraints-isaac-lab.txt
    final versions come from the recipe's own ordering, which is why they need no
    constraint.
 
-This was run: the recipe above, with these three rules, built from an empty conda
-env into **300 distributions with all 282 pinned versions identical** to the
-environment the constraints came from — the only difference being the two
-editable lines, which carry the working-tree revision rather than an environment
-fact.
+This was run on the DGX Spark (aarch64): the recipe above, with these three
+rules, built from an empty conda env into **300 distributions with all 282
+pinned versions identical** to the environment the constraints came from — the
+only difference being the two editable lines, which carry the working-tree
+revision rather than an environment fact.
 
 **DGX Spark limitations** (Isaac Sim aarch64 build): no SkillGen, no OpenXR, no
 JAX-GPU, no Livestream — none affect `strafer_lab`. `nvidia-smi` reports VRAM as

@@ -3,8 +3,7 @@
 The adapter defers torch/warp imports and takes ``step_dt`` explicitly, so its
 stepping logic is testable against a fake env without Isaac Sim. These cover
 the scripted driver's raw-action seam (``action_source``) and the
-exactly-one-source contract; the camera ``capture()`` path needs a live scene
-and is exercised by the Kit smoke.
+exactly-one-source contract.
 """
 
 from __future__ import annotations

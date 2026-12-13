@@ -43,13 +43,13 @@ batch width constant, so no env's convolution numerics shift with its schedule.
 Examples:
     # Baseline plus two degraded profiles for one checkpoint, one launch:
     $ISAACLAB -p source/strafer_lab/scripts/eval_cadence_emulation.py \\
-        --env Isaac-Strafer-Nav-RLDepth-Subgoal-Enriched-Robust-Play-v0 \\
+        --env Isaac-Strafer-Nav-RLDepth-Subgoal-Robust-Play-v0 \\
         --checkpoint logs/rsl_rl/strafer_navigation/run_<timestamp>/model_<step>.pt \\
         --profile clean,band,degraded --num_envs 16 --episodes 100 --headless
 
     # Replay a temporal profile measured from an inference-node observation dump:
     $ISAACLAB -p source/strafer_lab/scripts/eval_cadence_emulation.py \\
-        --env Isaac-Strafer-Nav-RLDepth-Subgoal-Enriched-Robust-Play-v0 \\
+        --env Isaac-Strafer-Nav-RLDepth-Subgoal-Robust-Play-v0 \\
         --checkpoint logs/rsl_rl/strafer_navigation/run_<timestamp>/model_<step>.pt \\
         --profile measured --profile-dump captures/inference_obs.jsonl --headless
 
@@ -58,7 +58,7 @@ Examples:
     # the arm would not be comparable to the rest of a sweep, so the harness
     # refuses the composition rather than reporting it under the gain's name:
     $ISAACLAB -p source/strafer_lab/scripts/eval_cadence_emulation.py \\
-        --env Isaac-Strafer-Nav-RLDepth-Subgoal-Enriched-Robust-Play-v0 \\
+        --env Isaac-Strafer-Nav-RLDepth-Subgoal-Robust-Play-v0 \\
         --checkpoint logs/rsl_rl/strafer_navigation/run_<timestamp>/model_<step>.pt \\
         --subgoal-drift-m 0.166 --subgoal-drift-deg 6.7 --subgoal-drift-gain 1.0 \\
         --suppress-env-drift --headless
@@ -1079,8 +1079,9 @@ def _parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
                         help="Normalized commanded speed below which the direction "
                              "offset is undefined and the tick leaves that metric")
     parser.add_argument("--disable-obs-corruption", action="store_true",
-                        help="Turn the policy observation group's noise models off, "
-                             "isolating the emulated cadence from the trained noise")
+                        help="Turn the policy observation group's noise models and the depth "
+                             "term's sensor function off, isolating the emulated cadence from "
+                             "the trained noise")
     parser.add_argument("--no-hidden-reset", action="store_true",
                         help="Carry the recurrent hidden state across episode "
                              "boundaries. Environments still reset normally, so the "
@@ -1101,12 +1102,15 @@ def _parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
                         help="Scales both drift magnitudes together, for a sweep at a "
                              "fixed correlation time")
     parser.add_argument("--suppress-env-drift", action="store_true",
-                        help="Drop the environment's own referent-frame drift so the "
+                        help="Drop the environment's own referent-frame drift, its "
+                             "wander and its loop-closure snap together, so the "
                              "knobs above are the only drift in the rollout. Needed "
                              "for a fixed-gain arm on a tier that drifts natively: "
                              "the harness perturbs the referent the env already "
                              "moved, so without this the arm measures the env's band "
-                             "plus the requested gain rather than the gain")
+                             "plus the requested gain rather than the gain. The "
+                             "harness adds no snap, so such an arm differs from "
+                             "training by the snap as well")
     parser.add_argument("--allow-composed-drift", action="store_true",
                         help="Run a drift arm on top of the environment's own drift "
                              "deliberately. The arm then measures the composition, "
@@ -1504,6 +1508,10 @@ def main() -> None:
         env_cfg.episode_length_s = args.episode_length_s
     if args.disable_obs_corruption:
         env_cfg.observations.policy.enable_corruption = False
+        # The depth term's sensor function runs inside the term, outside the corruption switch,
+        # so its event is dropped too.
+        if hasattr(env_cfg.events, "randomize_d555_sensor"):
+            env_cfg.events.randomize_d555_sensor = None
 
     drift_position_m = args.subgoal_drift_m * args.subgoal_drift_gain
     drift_heading_rad = math.radians(args.subgoal_drift_deg * args.subgoal_drift_gain)

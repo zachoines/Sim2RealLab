@@ -4,10 +4,12 @@ The KINEMATIC_MATRIX defined here is imported by both the ROS2 hardware
 nodes and the Isaac Lab action term (actions.py converts it to a PyTorch
 tensor).  This eliminates any risk of sim-real kinematic drift.
 
-Note: WHEEL_AXIS_SIGNS are NOT baked into this matrix.  Those signs
-compensate for USD revolute-joint axis orientation in Isaac Sim and
-are applied separately in actions.py.  The real motors don't need
-that correction.
+Note: WHEEL_AXIS_SIGNS are NOT baked into this matrix.  The matrix
+works in the motor frame, positive forward on every wheel.  The signs
+compensate for USD revolute-joint axis orientation in Isaac Sim: the
+action term applies them to its targets and the encoder observations to
+their joint readings, so the sim's commands and readings are in the
+motor frame too.  The real motors don't need that correction.
 """
 
 import numpy as np
@@ -117,8 +119,7 @@ def l1_clamp_twist(
 
     Scaling ``(vx, vy)`` by the same factor keeps the commanded
     heading; clipping each axis independently would skew it. omega
-    clamps independently because it routes through a different
-    per-wheel sign-correction pathway.
+    clamps independently, to its own cap.
 
     Scalar form for single-tick callers (deployment-time inference
     node, unit tests). Sim's num_envs-parallel path uses
@@ -141,16 +142,18 @@ def l1_clamp_twist(
 def l1_clamp_twist_batched(
     body_velocities,
     *,
-    vel_cap_linear_m_s: float,
-    vel_cap_angular_rad_s: float,
+    vel_cap_linear_m_s,
+    vel_cap_angular_rad_s,
 ):
     """Torch-vectorized form of :func:`l1_clamp_twist` for sim training.
 
     Args:
         body_velocities: Tensor of shape ``(..., 3)`` whose last axis is
             ``(vx, vy, omega)`` in (m/s, m/s, rad/s).
-        vel_cap_linear_m_s: L1 budget shared by ``vx``/``vy``.
-        vel_cap_angular_rad_s: Independent clamp on ``omega``.
+        vel_cap_linear_m_s: L1 budget shared by ``vx``/``vy``: a float, or a
+            tensor broadcasting against the leading axes (one cap per env).
+        vel_cap_angular_rad_s: Independent clamp on ``omega``: a float, or a
+            tensor of the leading axes' shape.
 
     Returns:
         Tensor with the same shape and dtype as ``body_velocities``,

@@ -6,11 +6,10 @@
 Functions under test (``strafer_lab.tasks.navigation.mdp.events``):
 
 * ``reset_robot_state``            — reset robot pose at episode start.
-* ``randomize_friction``           — per-env wheel friction randomization.
+* ``randomize_wheel_grip``         — per-env wheel-floor grip on the roller covers (all shapes by default).
 * ``randomize_mass``               — per-env body mass randomization.
 * ``randomize_motor_strength``     — per-joint effort limit randomization.
 * ``randomize_d555_mount_offset``  — D555 mounting angle randomization.
-* ``randomize_goal_noise``         — Gaussian noise on goal position.
 
 Usage:
     cd source/strafer_lab
@@ -26,13 +25,13 @@ import warp as wp
 # XYZW quaternion component indices (Isaac Lab 3.0 convention)
 QX, QY, QZ, QW = 0, 1, 2, 3
 
+from strafer_shared.constants import MECANUM_ROLLERS_PER_WHEEL, WHEEL_JOINT_NAMES
 from strafer_lab.tasks.navigation.mdp.events import (
     reset_robot_state,
-    randomize_friction,
+    randomize_wheel_grip,
     randomize_mass,
     randomize_motor_strength,
     randomize_d555_mount_offset,
-    randomize_goal_noise,
 )
 
 
@@ -134,23 +133,36 @@ def test_reset_robot_state_partial_env_ids(env):
 
 
 # =====================================================================
-# randomize_friction — Tests
+# randomize_wheel_grip — Tests
 # =====================================================================
 
 
-def test_randomize_friction_within_range(env):
+def _grip(env, env_ids, cover_range, **kw):
+    """The grip term with the covers' static band ``cover_range`` against the 0.5 floor (grip = (cover + 0.5) / 2)."""
+    from types import SimpleNamespace
+
+    lo, hi = cover_range
+    params = dict(grip_range=((lo + 0.5) / 2, (hi + 0.5) / 2), floor_friction=0.5, dynamic_ratio=0.9,
+                  chassis_mode="same", chassis_friction=0.5, chassis_friction_range=None)
+    params.update(kw)
+    term = randomize_wheel_grip(SimpleNamespace(params=params), env)
+    term(env, env_ids, **params)
+    return term
+
+
+def test_randomize_wheel_grip_within_range(env):
     """Friction values after randomization must lie within the specified range."""
     env.reset()
     env_ids = torch.arange(env.num_envs, device=env.device)
     friction_range = (0.3, 1.2)
 
-    randomize_friction(env, env_ids, friction_range)
+    _grip(env, env_ids, friction_range)
 
     robot = env.scene["robot"]
     materials = wp.to_torch(robot.root_view.get_material_properties())
     static_friction = materials[:, :, 0]
 
-    print(f"\n  randomize_friction:")
+    print(f"\n  randomize_wheel_grip:")
     print(f"    Static friction range: [{static_friction.min().item():.3f}, "
           f"{static_friction.max().item():.3f}]")
 
@@ -163,12 +175,12 @@ def test_randomize_friction_within_range(env):
     )
 
 
-def test_randomize_friction_dynamic_less_than_static(env):
+def test_randomize_wheel_grip_dynamic_less_than_static(env):
     """Dynamic friction should be less than or equal to static friction."""
     env.reset()
     env_ids = torch.arange(env.num_envs, device=env.device)
 
-    randomize_friction(env, env_ids, (0.3, 1.2))
+    _grip(env, env_ids, (0.3, 1.2))
 
     robot = env.scene["robot"]
     materials = wp.to_torch(robot.root_view.get_material_properties())
@@ -184,13 +196,29 @@ def test_randomize_friction_dynamic_less_than_static(env):
     )
 
 
-def test_randomize_friction_empty_env_ids(env):
+def test_randomize_wheel_grip_empty_env_ids(env):
     """Passing empty env_ids should be a no-op (no crash)."""
     env.reset()
     empty_ids = torch.tensor([], dtype=torch.long, device=env.device)
 
     # Should not raise
-    randomize_friction(env, empty_ids, (0.3, 1.2))
+    _grip(env, empty_ids, (0.3, 1.2))
+
+
+def test_randomize_wheel_grip_resolves_the_robots_roller_covers(env):
+    """On the robot asset the covers are one shape per roller on each wheel, and outside "same" the chassis rows take
+    their own value."""
+    env.reset()
+    env_ids = torch.arange(env.num_envs, device=env.device)
+    term = _grip(env, env_ids, (0.6, 1.2), chassis_mode="fixed", chassis_friction=0.45)
+    assert len(term._cover_rows) == MECANUM_ROLLERS_PER_WHEEL * len(WHEEL_JOINT_NAMES)
+    materials = wp.to_torch(env.scene["robot"].root_view.get_material_properties())
+    rows = term._cover_rows.to(materials.device)
+    is_cover = torch.zeros(materials.shape[1], dtype=torch.bool, device=materials.device)
+    is_cover[rows] = True
+    assert torch.allclose(materials[:, ~is_cover, 0], torch.full_like(materials[:, ~is_cover, 0], 0.45))
+    covers = materials[:, is_cover, 0]
+    assert bool(((covers >= 0.6 - 1e-6) & (covers <= 1.2 + 1e-6)).all())
 
 
 # =====================================================================
@@ -374,40 +402,3 @@ def test_d555_mount_offset_small_angles(env):
         f"Mount offset too large for 2° max: "
         f"w_min = {w_component.min().item():.6f}"
     )
-
-
-# =====================================================================
-# randomize_goal_noise — Tests
-# =====================================================================
-
-
-def test_randomize_goal_noise_perturbs_goals(env):
-    """Goal positions should change after applying noise."""
-    env.reset()
-
-    # Capture original goal
-    command_term = env.command_manager.get_term("goal_command")
-    goal_before = command_term.command[:, :2].clone()
-
-    env_ids = torch.arange(env.num_envs, device=env.device)
-    randomize_goal_noise(env, env_ids, command_name="goal_command", noise_std=0.5)
-
-    goal_after = command_term.command[:, :2]
-    diff = (goal_after - goal_before).abs()
-    max_diff = diff.max().item()
-
-    print(f"\n  randomize_goal_noise:")
-    print(f"    Max position change: {max_diff:.4f} m")
-
-    assert max_diff > 0.0, (
-        "Goal noise did not change any goal positions"
-    )
-
-
-def test_randomize_goal_noise_empty_env_ids(env):
-    """Passing empty env_ids should be a no-op."""
-    env.reset()
-    empty_ids = torch.tensor([], dtype=torch.long, device=env.device)
-
-    # Should not raise
-    randomize_goal_noise(env, empty_ids, command_name="goal_command", noise_std=0.5)

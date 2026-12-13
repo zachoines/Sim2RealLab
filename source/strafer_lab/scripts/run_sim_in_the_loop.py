@@ -492,23 +492,25 @@ def _parse_args() -> argparse.Namespace:
         type=int,
         default=1,
         help="Physics ticks per env.step. RL training defaults to 4 to "
-             "compress sim-time (motor dynamics / command delay are tuned "
-             "for that), but for sim-in-the-loop we want high wall-clock "
+             "compress sim-time; the motor lag, the acceleration limit and the "
+             "command delay and hold are set in seconds, so they keep their "
+             "meaning at a decimation whose env step divides the delay band's "
+             "ends (1, 2 or 4 for the tiers); others raise at build. "
+             "For sim-in-the-loop we want high wall-clock "
              "publish rate, not sim-time compression. Decimation=1 runs "
-             "one physics tick per env.step, which on DGX Spark gets the "
-             "perception env to ~29 steps/s vs ~8 at the training default. "
-             "Raise back to 4 only if you need training-equivalent dynamics.",
+             "one physics tick per env.step, so each step costs less wall "
+             "time; how much less depends on the platform.",
     )
     parser.add_argument(
         "--render-interval",
         type=int,
         default=1,
         help="Override env_cfg.sim.render_interval (physics ticks per render). "
-             "Default 1 (render every tick): on DGX Spark, env.step is "
-             "render-paced, and lower render_interval means higher tick rate "
-             "(counterintuitive but measured — per-render wall time grows "
-             "with render_interval, so fewer-but-slower renders is a net loss). "
-             "Training defaults to 4 and is untouched.",
+             "Default 1 (render every tick). Where env.step is render-paced, "
+             "a lower render_interval can give a higher tick rate, because "
+             "the wall time of one render can grow with render_interval; "
+             "measure on the platform at hand. Training defaults to 4 and is "
+             "untouched.",
     )
     parser.add_argument(
         "--no-camera-bridge",
@@ -696,7 +698,7 @@ def _apply_sim_in_the_loop_overrides(
 ) -> None:
     """Adapt an RL env cfg for sim-in-the-loop use.
 
-    Three overrides, all safe to apply to any Strafer nav env cfg:
+    The overrides, all safe to apply to any Strafer nav env cfg:
 
     - **Pin spawn yaw** to a fixed value. The reset event either exposes
       ``yaw_range`` (Infinigen floor-spawn variant) or
@@ -711,10 +713,15 @@ def _apply_sim_in_the_loop_overrides(
       layering boundary. Training keeps its terminations — the RL wrapper
       never runs this path, and the cfg classes are untouched.
     - **Override physics decimation.** RL training runs with
-      ``decimation=4`` so motor-dynamics and command-delay are tuned
-      against a 33 ms env-step. Bridge mode needs high wall-clock
-      publish rate, not sim-time compression; running at ``decimation=1``
-      cuts wall-time per step by ~3×.
+      ``decimation=4``, one policy period (``POLICY_PERIOD_S``) per env-step;
+      the motor lag, the acceleration limit and the command delay and hold are
+      in seconds. Bridge mode needs a high wall-clock publish rate, not
+      sim-time compression: ``decimation=1`` runs one physics tick per
+      env-step, so each step costs less wall time. How much less depends on
+      the platform.
+    - **Drop the policy depth term's sensor function.** Nothing reads the
+      env's policy observation here, so the function would run at every
+      env-step for nothing.
     """
     reset_term = getattr(env_cfg.events, "reset_robot", None)
     if reset_term is not None and getattr(reset_term, "params", None):
@@ -739,6 +746,11 @@ def _apply_sim_in_the_loop_overrides(
         prev = env_cfg.sim.render_interval
         env_cfg.sim.render_interval = render_interval
         print(f"[sim_in_the_loop] sim.render_interval {prev} -> {render_interval}")
+
+    # Sim-in-the-loop reads no policy observation, so the depth term's sensor function would run for nothing
+    if getattr(env_cfg.events, "randomize_d555_sensor", None) is not None:
+        env_cfg.events.randomize_d555_sensor = None
+        print("[sim_in_the_loop] the policy depth term's sensor function dropped (no policy observation is read)")
 
 
 # ---------------------------------------------------------------------------
@@ -890,7 +902,6 @@ def _run_bridge_mode(simulation_app, env, args, config) -> None:
 
     from strafer_lab.bridge.async_camera_publisher import StraferCameraAsyncPublisher
     from strafer_lab.bridge.async_publisher import StraferAsyncPublisher
-    from strafer_shared.constants import D555_FOCAL_LENGTH_MM, D555_HORIZONTAL_APERTURE_MM
 
     unwrapped = env.unwrapped
     env.reset()
@@ -974,8 +985,10 @@ def _run_bridge_mode(simulation_app, env, args, config) -> None:
             camera_sensor=unwrapped.scene["d555_camera_perception"],
             color_stream=config.color_camera,
             depth_stream=config.depth_camera,
-            focal_length_mm=D555_FOCAL_LENGTH_MM,
-            horizontal_aperture_mm=D555_HORIZONTAL_APERTURE_MM,
+            # CameraInfo carries the intrinsics the camera renders at: a variant
+            # may override the focal length on top of the shared constants.
+            focal_length_mm=unwrapped.scene["d555_camera_perception"].cfg.spawn.focal_length,
+            horizontal_aperture_mm=unwrapped.scene["d555_camera_perception"].cfg.spawn.horizontal_aperture,
             frame_skip=config.camera_frame_skip,
             on_readback_ms=readback_cb,
             on_publish_ms=publish_cb,
@@ -1203,7 +1216,6 @@ def _run_harness_mode(simulation_app, env, args, config, cameras_required) -> No
     from strafer_lab.tools.lerobot_detections import DETECTIONS_MAX_DEFAULT
     from strafer_lab.tools.lerobot_writer import StraferLeRobotWriter, hash_scene_metadata
     from strafer_lab.tools.scene_paths import resolve_scene_usd_path
-    from strafer_shared.constants import D555_FOCAL_LENGTH_MM, D555_HORIZONTAL_APERTURE_MM
 
     # --- mission stream -------------------------------------------------
     scene_usd_path = resolve_scene_usd_path(
@@ -1258,8 +1270,10 @@ def _run_harness_mode(simulation_app, env, args, config, cameras_required) -> No
             camera_sensor=unwrapped.scene["d555_camera_perception"],
             color_stream=config.color_camera,
             depth_stream=config.depth_camera,
-            focal_length_mm=D555_FOCAL_LENGTH_MM,
-            horizontal_aperture_mm=D555_HORIZONTAL_APERTURE_MM,
+            # CameraInfo carries the intrinsics the camera renders at: a variant
+            # may override the focal length on top of the shared constants.
+            focal_length_mm=unwrapped.scene["d555_camera_perception"].cfg.spawn.focal_length,
+            horizontal_aperture_mm=unwrapped.scene["d555_camera_perception"].cfg.spawn.horizontal_aperture,
             frame_skip=config.camera_frame_skip,
         )
         print(

@@ -23,24 +23,25 @@ Both render at the deploy stream's resolution, which is 16:9 like the
 Source of truth for real hardware specs: :mod:`strafer_shared.constants`.
 Every value that mirrors a real-world D555 property — native capture
 resolution (``PERCEPTION_WIDTH`` / ``PERCEPTION_HEIGHT``), lens specs
-(``D555_FOCAL_LENGTH_MM`` / ``D555_HORIZONTAL_APERTURE_MM``), frame rate
+(``D555_MEASURED_FOCAL_LENGTH_MM`` / ``D555_HORIZONTAL_APERTURE_MM``), frame rate
 (``CAMERA_HZ`` / ``CAMERA_UPDATE_PERIOD_S``), IMU rate (``IMU_HZ`` /
 ``IMU_UPDATE_PERIOD_S``), depth-sensor saturation limits
 (``DEPTH_CLIP_NEAR``, ``DEPTH_CLIP_FAR`` — applied in software in
 ``observations.depth_image``), and mount offset (``CAMERA_OFFSET_X/Y/Z``)
 — lives in ``strafer_shared`` so the Jetson real-robot driver and the
-Isaac Sim cameras share one authoritative specification and can never
-drift against each other. The renderer frustum clip
-(``D555_RENDER_FAR_CLIP_M``) is sim-only and intentionally decoupled
-from the depth-sensor limit so RGB and other render-product channels
-extend through the full scene.
+Isaac Sim cameras share one specification. Both factories build from the real
+unit's measured focal length (``D555_MEASURED_FOCAL_LENGTH_MM``: fx = fy =
+321.522 px at 640x360) over the datasheet aperture; the datasheet focal length
+(``D555_FOCAL_LENGTH_MM``, 335.652 px) stays beside it. The renderer
+frustum clip (``D555_RENDER_FAR_CLIP_M``) is sim-only and intentionally
+decoupled from the depth-sensor limit so RGB and other render-product
+channels extend through the full scene.
 What stays local to this module is sim-only: Isaac Sim USD prim-path
 strings, the Isaac Sim → ROS camera-frame quaternion, and the Isaac Sim
 ``data_types`` channel names.
 
-Both cameras share the same physical parameters, so a single physical
-D555 at deployment serves both pipelines without recalibration. They
-differ ONLY in resolution and prim path.
+Both factories build the same physical parameters at the same resolution;
+they differ only in prim path and channel set.
 """
 
 from __future__ import annotations
@@ -53,8 +54,8 @@ from strafer_shared.constants import (
     CAMERA_OFFSET_Y,
     CAMERA_OFFSET_Z,
     CAMERA_UPDATE_PERIOD_S,
-    D555_FOCAL_LENGTH_MM,
     D555_HORIZONTAL_APERTURE_MM,
+    D555_MEASURED_FOCAL_LENGTH_MM,
     D555_RENDER_FAR_CLIP_M,
     DEPTH_SIM_CLIP_NEAR,
     IMU_UPDATE_PERIOD_S,
@@ -90,13 +91,18 @@ D555_CAMERA_OFFSET = (CAMERA_OFFSET_X, CAMERA_OFFSET_Y, CAMERA_OFFSET_Z)
 D555_CAMERA_ROT_ROS = (-0.5, 0.5, -0.5, 0.5)
 D555_IMU_ROT = (0.0, 0.0, 0.0, 1.0)  # identity, XYZW
 
+# The D555 IMU's sensor class, by import string so the cfg builds without Kit: the step-mean IMU reads the sensor
+# point's mean acceleration since its previous fill (one control step under the scene's lazy sensor update), as the
+# robot's D555 reports it at 1x. Isaac Lab's own sensor, ``ImuCfg``'s default, reads it at ``decimation`` times that.
+D555_IMU_CLASS = "strafer_lab.tasks.navigation.step_mean_imu:StepMeanImu"
+
 # Renderer frustum clip applied to the camera prim. Both ends are
 # sim-only and decoupled from the real D555's depth saturation limit.
 #
-# Near (DEPTH_SIM_CLIP_NEAR = 0.01 m): sim renders below the D555's
-# 0.4 m stereo blind zone so objects don't pop out of view next to the
-# robot. The depth-sensor min-range model (0.4 m saturation to
-# DEPTH_NEARFIELD_FILL) is enforced in software in observations.depth_image.
+# Near (DEPTH_SIM_CLIP_NEAR = 0.01 m): sim renders below the D555's minimum depth (about 0.244 m), so objects
+# don't pop out of view next to the robot. observations.depth_image models the near range: a block median under
+# 0.4 m, the deploy node's near-fill threshold, takes DEPTH_NEARFIELD_FILL, and on the realistic and robust tiers
+# the stereo validity writes a pixel nearer than the minimum as the far clamp.
 #
 # Far (D555_RENDER_FAR_CLIP_M = 50 m): sim renders the entire room.
 # Using DEPTH_CLIP_FAR (6 m) here is wrong — the renderer's frustum cull
@@ -126,9 +132,12 @@ def make_d555_camera_cfg(*, data_types: tuple[str, ...]) -> TiledCameraCfg:
     is the deploy field rather than a separately rendered one.
 
     640x360 and 80x45 are both 16:9, so Isaac Sim's resolution-derived
-    (square-pixel) vertical FOV is 56.4 deg either way — matching the real
-    D555. (RTX ignores the authored ``vertical_aperture``; resolution is the
-    only lever — see ``strafer_shared.constants.DEPTH_HEIGHT``.)
+    (square-pixel) vertical FOV is the same either way: 58.5 deg at this
+    focal length, the real unit's measured fx = fy = 321.522 px at 640x360
+    (the datasheet's 1.93 mm gives 335.652 px, 56.4 deg). The principal point
+    stays at the image centre; the unit measures (318.441, 180.322). (RTX
+    ignores the authored ``vertical_aperture``; the aspect comes from the
+    resolution — see ``strafer_shared.constants.DEPTH_HEIGHT``.)
     """
 
     return TiledCameraCfg(
@@ -138,7 +147,7 @@ def make_d555_camera_cfg(*, data_types: tuple[str, ...]) -> TiledCameraCfg:
         width=PERCEPTION_WIDTH,
         data_types=list(data_types),
         spawn=sim_utils.PinholeCameraCfg(
-            focal_length=D555_FOCAL_LENGTH_MM,
+            focal_length=D555_MEASURED_FOCAL_LENGTH_MM,
             horizontal_aperture=D555_HORIZONTAL_APERTURE_MM,
             clipping_range=D555_CAMERA_CLIPPING_RANGE,
         ),
@@ -159,9 +168,7 @@ def make_d555_perception_camera_cfg() -> TiledCameraCfg:
 
     All physical parameters (focal length, aperture, clipping range, mount
     offset, update rate) are imported from :mod:`strafer_shared.constants`
-    and therefore identical to the policy camera's spec, which guarantees a
-    single physical D555 at deployment serves both pipelines without
-    recalibration.
+    and therefore identical to the policy camera factory's spec.
     """
 
     return TiledCameraCfg(
@@ -171,7 +178,7 @@ def make_d555_perception_camera_cfg() -> TiledCameraCfg:
         width=PERCEPTION_WIDTH,
         data_types=list(D555_PERCEPTION_DATA_TYPES),
         spawn=sim_utils.PinholeCameraCfg(
-            focal_length=D555_FOCAL_LENGTH_MM,
+            focal_length=D555_MEASURED_FOCAL_LENGTH_MM,
             horizontal_aperture=D555_HORIZONTAL_APERTURE_MM,
             clipping_range=D555_CAMERA_CLIPPING_RANGE,
         ),
@@ -183,10 +190,18 @@ def make_d555_perception_camera_cfg() -> TiledCameraCfg:
     )
 
 
-def make_d555_imu_cfg() -> ImuCfg:
-    """Create the standard Strafer D555 IMU config."""
+def make_d555_imu_cfg(*, stock: bool = False) -> ImuCfg:
+    """Create the standard Strafer D555 IMU config.
 
+    The sensor is the step-mean IMU (``D555_IMU_CLASS``). ``stock=True`` builds Isaac Lab's own sensor instead, whose
+    dynamic acceleration under the lazy sensor update reads ``decimation`` times the sensor point's. Select it this
+    way, not by assigning a string to ``class_type`` after the cfg is built: only a string given to the constructor
+    becomes resolvable.
+    """
+
+    sensor_class = {} if stock else {"class_type": D555_IMU_CLASS}
     return ImuCfg(
+        **sensor_class,
         prim_path=D555_IMU_PRIM_PATH,
         update_period=IMU_UPDATE_PERIOD_S,
         offset=ImuCfg.OffsetCfg(

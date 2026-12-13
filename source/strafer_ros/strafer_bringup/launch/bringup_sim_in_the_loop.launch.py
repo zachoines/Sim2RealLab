@@ -33,7 +33,7 @@ A ``foxglove_bridge`` node is brought up on TCP 8765 by default so an
 operator on a remote workstation can SSH-tunnel back and inspect the
 robot's camera, depth, TF, and map state in Foxglove Studio. Disable
 with ``viewer:=false``. End-to-end setup walkthrough lives in
-``docs/INTEGRATION_SIM_IN_THE_LOOP.md``.
+``docs/archived/INTEGRATION_SIM_IN_THE_LOOP.md``.
 """
 
 import logging
@@ -273,7 +273,11 @@ def generate_launch_description():
         ),
         DeclareLaunchArgument(
             "database_path", default_value="~/.ros/rtabmap.db",
-            description="RTAB-Map database file path.",
+            description=(
+                "RTAB-Map database file path. This default, or an empty value, "
+                "makes strafer_slam derive ~/.ros/rtabmap_<key>.db "
+                "(scene key @ camera mount); any other value is the path."
+            ),
         ),
         DeclareLaunchArgument(
             "rtabmap_args", default_value="",

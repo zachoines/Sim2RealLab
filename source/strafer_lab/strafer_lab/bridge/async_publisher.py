@@ -42,7 +42,7 @@ from sensor_msgs.msg import Imu, JointState
 from tf2_ros import TransformBroadcaster
 
 from .cmd_watchdog import CmdVelWatchdog
-from .proprio import WHEEL_JOINT_NAMES, ordered_wheel_values, resolve_wheel_indices
+from .proprio import WHEEL_JOINT_NAMES, motor_frame_wheel_values, odom_twist_from_wheel_rates, resolve_wheel_indices
 
 
 def _to_torch(arr):
@@ -80,10 +80,11 @@ class StraferAsyncPublisher:
     robot:
         Isaac Lab ``Articulation`` handle for the Strafer chassis. Used
         to read ``root_link_pos_w`` / ``root_link_quat_w`` (world-frame
-        pose, XYZW quaternion convention on Isaac Lab 3.0),
-        ``root_lin_vel_b`` / ``root_ang_vel_b`` (body-frame twist), and
+        pose, XYZW quaternion convention on Isaac Lab 3.0) and
         ``joint_vel`` / ``joint_pos`` (wheel state) each
-        ``publish_state(...)`` call.
+        ``publish_state(...)`` call. The wheels are published in the
+        motor frame and odom's twist is their inverse kinematics, as the
+        robot's driver publishes them.
     imu_sensor:
         Isaac Lab ``Imu`` sensor handle (the scene's ``d555_imu``), or
         ``None`` to skip IMU publishing. Read for ``lin_acc_b`` /
@@ -278,8 +279,13 @@ class StraferAsyncPublisher:
         # view (zero-copy on CUDA) so we can index the single-env row.
         pos = _to_torch(data.root_link_pos_w)[0]
         quat = _to_torch(data.root_link_quat_w)[0]  # XYZW on Isaac Lab 3.0
-        lin = _to_torch(data.root_lin_vel_b)[0]
-        ang = _to_torch(data.root_ang_vel_b)[0]
+        # The wheels in the motor frame, positive forward on every wheel, and the twist as their inverse kinematics:
+        # the driver's joint states and odom twist.
+        if self._wheel_indices is None:
+            self._wheel_indices = resolve_wheel_indices(self._robot.joint_names)
+        wheel_vel = motor_frame_wheel_values(self._wheel_indices, _to_torch(data.joint_vel)[0])
+        wheel_pos = motor_frame_wheel_values(self._wheel_indices, _to_torch(data.joint_pos)[0])
+        vx, vy, wz = odom_twist_from_wheel_rates(wheel_vel)
 
         px = float(pos[0])
         py = float(pos[1])
@@ -288,12 +294,6 @@ class StraferAsyncPublisher:
         qy = float(quat[1])
         qz = float(quat[2])
         qw = float(quat[3])
-        vx = float(lin[0])
-        vy = float(lin[1])
-        vz = float(lin[2])
-        wx = float(ang[0])
-        wy = float(ang[1])
-        wz = float(ang[2])
 
         if self._odom_origin_xy is None:
             self._odom_origin_xy = (px, py)
@@ -313,9 +313,9 @@ class StraferAsyncPublisher:
         odom.pose.pose.orientation.w = qw
         odom.twist.twist.linear.x = vx
         odom.twist.twist.linear.y = vy
-        odom.twist.twist.linear.z = vz
-        odom.twist.twist.angular.x = wx
-        odom.twist.twist.angular.y = wy
+        odom.twist.twist.linear.z = 0.0
+        odom.twist.twist.angular.x = 0.0
+        odom.twist.twist.angular.y = 0.0
         odom.twist.twist.angular.z = wz
         self._odom_pub.publish(odom)
 
@@ -333,19 +333,14 @@ class StraferAsyncPublisher:
         self._tf_broadcaster.sendTransform(tf)
 
         # ── Wheel joint state ──────────────────────────────────────────
-        # The inference obs pipeline reconstructs body velocity from these
-        # wheel velocities via the shared mecanum inverse-FK, so publish the
-        # sim articulation's wheel-joint state in canonical wheel order.
+        # The wheel joint state in canonical wheel order and the motor frame,
+        # as the driver publishes it; the node reads its encoder field here.
         if self._joint_states_pub is not None:
-            if self._wheel_indices is None:
-                self._wheel_indices = resolve_wheel_indices(self._robot.joint_names)
-            jvel = _to_torch(data.joint_vel)[0]
-            jpos = _to_torch(data.joint_pos)[0]
             js = JointState()
             js.header.stamp = stamp
             js.name = list(WHEEL_JOINT_NAMES)
-            js.velocity = ordered_wheel_values(self._wheel_indices, jvel)
-            js.position = ordered_wheel_values(self._wheel_indices, jpos)
+            js.velocity = wheel_vel
+            js.position = wheel_pos
             self._joint_states_pub.publish(js)
 
         # ── D555 IMU ───────────────────────────────────────────────────

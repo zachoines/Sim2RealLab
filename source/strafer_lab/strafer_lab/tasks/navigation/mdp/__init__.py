@@ -60,6 +60,12 @@ from .noise_models import (
     IMUNoiseModelCfg,
     EncoderNoiseModel,
     EncoderNoiseModelCfg,
+    BodyVelocityNoiseModel,
+    BodyVelocityNoiseModelCfg,
+    pair_wheel_reading,
+    HeldLastActionNoiseModel,
+    HeldLastActionNoiseModelCfg,
+    ReportedSpeedLag,
     DepthNoiseModel,
     DepthNoiseModelCfg,
     RGBNoiseModel,
@@ -68,6 +74,10 @@ from .noise_models import (
 
 # Referent-frame drift (goal-shaped observations)
 from .subgoal_drift import SubgoalDriftProcess, drift_referent
+from .tf_age import TfAgeProcess
+from .sensor_outage import OutageProcess, current_outage
+from .d555_sensor import D555SensorCfg, D555SensorProcess, sensor_frame, stereo_validity
+from .d555_noise import D555NoiseCfg, D555NoiseProcess
 
 # Custom actions
 from .actions import MecanumWheelActionCfg
@@ -104,6 +114,8 @@ from .terminations import (
     sustained_collision,
     path_complete,
     off_path_divergence,
+    path_time_out,
+    path_time_out_limit,
 )
 
 # Custom events
@@ -111,10 +123,12 @@ from .events import (
     reset_robot_state,
     reset_robot_state_on_floor,
     reset_robot_proc_room,
-    randomize_friction,
+    randomize_wheel_grip,
+    randomize_tf_age,
+    randomize_sensor_outages,
+    randomize_d555_sensor,
     randomize_obstacles,
     randomize_mass,
-    randomize_goal_noise,
     randomize_subgoal_drift,
     randomize_motor_strength,
     randomize_d555_mount_offset,

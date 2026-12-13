@@ -28,13 +28,14 @@ Four axis configurations drive the composition:
   read whatever the active command term emits.
 
 The composition root selects among the *existing* MDP building blocks for the
-requested axes, so an RL variant composed here is structurally identical to
-the hand-written class it replaces — the observation tensor, action layout,
-DR sequence, and scene a trained policy depends on are preserved exactly. The
-selector keeps the capture-facing variants (teleop, bridge, scripted) free to
-render a narrower or wider camera set than any RL variant, since those
-consumers read camera data through scene handles rather than the policy
-observation tensor.
+requested axes; each RL variant's observation tensor, action layout, DR
+sequence and scene size are frozen by the contract test. On the ProcRoom source
+the sensor profile selects the room: a stack carrying the policy depth camera
+(depth/full) composes the enclosed room, and the camera-free profile the
+open-top one. The selector keeps the capture-facing variants (teleop, bridge,
+scripted) free to render a narrower or wider camera set than any RL variant,
+since those consumers read camera data through scene handles rather than the
+policy observation tensor.
 """
 
 from __future__ import annotations
@@ -62,9 +63,9 @@ from .strafer_env_cfg import (
     EventsCfg_Infinigen_Realistic,
     EventsCfg_Infinigen_Robust,
     EventsCfg_ProcRoom_Realistic,
-    EventsCfg_ProcRoom_Realistic_Enriched,
+    EventsCfg_ProcRoom_Realistic_Enclosed,
     EventsCfg_ProcRoom_Robust,
-    EventsCfg_ProcRoom_Robust_Enriched,
+    EventsCfg_ProcRoom_Robust_Enclosed,
     EventsCfg_Realistic,
     EventsCfg_Robust,
     ObsCfg_Depth_Ideal,
@@ -86,14 +87,14 @@ from .strafer_env_cfg import (
     StraferSceneCfg_NoCam,
     StraferSceneCfg_ProcRoom,
     StraferSceneCfg_ProcRoom_NoCam,
-    StraferSceneCfg_ProcRoomEnriched,
+    StraferSceneCfg_ProcRoomEnclosed,
     StraferSceneCfg_ProcRoomPerception,
-    StraferSceneCfg_ProcRoomPerceptionEnriched,
+    StraferSceneCfg_ProcRoomPerceptionEnclosed,
     TerminationsCfg,
     TerminationsCfg_ProcRoom,
     TerminationsCfg_ProcRoom_Subgoal,
     _apply_default_nav_runtime,
-    _apply_enrich_render_face_culling,
+    _apply_enclosed_render_face_culling,
     _apply_infinigen_scene_setup,
     _apply_play_num_envs,
     _apply_procroom_physx_buffers,
@@ -215,18 +216,15 @@ class SceneSourceCfg:
     runtime knobs. ``num_envs`` / ``env_spacing`` default to ``None`` so the
     per-source defaults apply; set them to override (e.g. a play preset).
 
-    ``enrich_depth`` opts a ``procroom`` variant into the depth-statistics
-    enrichment (enclosure + un-pinned density + spawn/clutter/doorway widening).
-    It engages only for the ``procroom`` source on a depth/full observation
-    profile (a policy-depth-camera stack); it is inert for any other source or
-    profile, so the default reproduces the open-top generator exactly. Not a
-    hashed contract field.
+    The ``procroom`` source composes the enclosed room (enclosure + un-pinned
+    density + spawn/clutter/doorway widening) on a depth/full observation
+    profile, a stack carrying the policy depth camera, and the open-top room on
+    the camera-free profile.
     """
 
     kind: str = "procroom"
     num_envs: int | None = None
     env_spacing: float | None = None
-    enrich_depth: bool = False
 
 
 @configclass
@@ -294,14 +292,14 @@ _EVENTS_BY_SOURCE_REALISM = {
     ("procroom", "robust"): EventsCfg_ProcRoom_Robust,
 }
 
-# Depth-enrichment events (un-pinned difficulty + enriched generation), keyed on
-# realism. Selected only when a procroom variant opts into ``enrich_depth`` and
-# carries the policy depth camera (profile depth/full); NOCAM keeps the base
-# events above, so its manager hash is unchanged. Mirrors the profile-keyed
-# reward override below.
-_EVENTS_ENRICHED_BY_REALISM = {
-    "real": EventsCfg_ProcRoom_Realistic_Enriched,
-    "robust": EventsCfg_ProcRoom_Robust_Enriched,
+# The enclosed room's events (difficulty drawn on levels 4-7, the enclosed
+# room's generator arguments, the rendered camera pointed through the mount
+# offset), keyed on realism. Selected for a procroom variant that carries the
+# policy depth camera (profile depth/full). NOCAM keeps the base events above,
+# the open-top room. Mirrors the profile-keyed reward override below.
+_EVENTS_ENCLOSED_BY_REALISM = {
+    "real": EventsCfg_ProcRoom_Realistic_Enclosed,
+    "robust": EventsCfg_ProcRoom_Robust_Enclosed,
 }
 
 _COMMANDS_BY_SOURCE = {
@@ -363,10 +361,11 @@ _CURRICULUM_BY_SOURCE = {
 def _select_scene(scene_source: SceneSourceCfg, sensors: SensorStackCfg):
     """Pick + size the scene class for the requested source and sensor stack.
 
-    For RL sources (plane / procroom / depth-only infinigen) this returns the
-    same scene class the hand-written variant used, so the composed env is
-    scene-identical. The Infinigen perception scene (both cameras) backs the
-    capture variants and is pruned to the requested stack afterwards.
+    On ProcRoom the profile selects the room: a depth/full stack gets the
+    enclosed scene (the perception or the depth one), and a camera-free stack
+    the open-top NoCam scene. The Infinigen perception scene (both cameras)
+    backs the capture variants and is pruned to the requested stack
+    afterwards.
     """
     kind = scene_source.kind
     has_policy_cam = sensors.has_policy_camera()
@@ -384,18 +383,19 @@ def _select_scene(scene_source: SceneSourceCfg, sensors: SensorStackCfg):
                 env_spacing=base._STANDARD_ENV_SPACING,
             )
     elif kind == "procroom":
-        # Enrichment adds enclosure + a ceiling slab, only on a depth/full
-        # profile carrying the policy depth camera (the NOCAM scene is never
-        # enriched, so its palette stays byte-identical). Gate matches the
-        # events fork in ``__post_init__`` so scene and events never disagree.
-        enrich = scene_source.enrich_depth and sensors.obs_profile() in ("depth", "full")
+        # A depth/full profile carries the policy depth camera and gets the
+        # enclosed room's scene: tall walls and furniture, and the ceiling
+        # surface. Every other profile keeps the open-top scene, so the NOCAM
+        # palette stays byte-identical. The same gate selects the events in
+        # ``__post_init__``, so scene and events never disagree.
+        enclosed = sensors.obs_profile() in ("depth", "full")
         # Perception first: the bridge stack requests BOTH a policy and a
         # perception camera, so has_policy_cam is also true — check
         # has_perception_cam first so the perception scene wins.
         if has_perception_cam:
             perception_cls = (
-                StraferSceneCfg_ProcRoomPerceptionEnriched
-                if enrich
+                StraferSceneCfg_ProcRoomPerceptionEnclosed
+                if enclosed
                 else StraferSceneCfg_ProcRoomPerception
             )
             scene = perception_cls(
@@ -404,7 +404,7 @@ def _select_scene(scene_source: SceneSourceCfg, sensors: SensorStackCfg):
             )
         elif has_policy_cam:
             depth_cls = (
-                StraferSceneCfg_ProcRoomEnriched if enrich else StraferSceneCfg_ProcRoom
+                StraferSceneCfg_ProcRoomEnclosed if enclosed else StraferSceneCfg_ProcRoom
             )
             scene = depth_cls(
                 num_envs=base._PROCROOM_DEPTH_TRAIN_NUM_ENVS,
@@ -512,13 +512,14 @@ class _ComposedStraferNavEnvCfg(base._BaseStraferNavEnvCfg):
         # --- Managers (select shared building blocks) ---
         self.observations = _OBS_BY_REALISM_PROFILE[(level, profile)]()
         self.actions = _ACTIONS_BY_REALISM[level]()
-        # A procroom depth/full variant that opted into enrichment gets the
-        # enriched events (enclosure + un-pinned density); every other variant,
-        # and the NOCAM profile, keeps the base source/realism events.
-        enrich = kind == "procroom" and source.enrich_depth and profile in ("depth", "full")
+        # A procroom depth/full variant gets the enclosed room's events (its
+        # generator arguments, difficulty drawn on levels 4-7, the rendered
+        # camera's mount jitter); every other source, and the NOCAM profile,
+        # keeps the base source/realism events.
+        enclosed = kind == "procroom" and profile in ("depth", "full")
         try:
-            if enrich:
-                self.events = _EVENTS_ENRICHED_BY_REALISM[level]()
+            if enclosed:
+                self.events = _EVENTS_ENCLOSED_BY_REALISM[level]()
             else:
                 self.events = _EVENTS_BY_SOURCE_REALISM[(kind, level)]()
         except KeyError as exc:
@@ -529,6 +530,9 @@ class _ComposedStraferNavEnvCfg(base._BaseStraferNavEnvCfg):
             self.events, "randomize_subgoal_drift"
         ):
             self.events.randomize_subgoal_drift = None
+        # The stereo validity reads the policy camera's depth; a profile without one has none to read
+        if profile == "nocam" and hasattr(self.events, "randomize_d555_sensor"):
+            self.events.randomize_d555_sensor = None
         if objective == "subgoal":
             try:
                 self.commands = _COMMANDS_BY_SOURCE_SUBGOAL[kind]()
@@ -547,11 +551,6 @@ class _ComposedStraferNavEnvCfg(base._BaseStraferNavEnvCfg):
                     f"scene_source={kind!r}; valid: "
                     f"{sorted(_COMMANDS_BY_SOURCE_SUBGOAL)}",
                 ) from exc
-            # Goal-pose reset noise targets the fixed-goal command's state;
-            # the subgoal task's deployment-noise analog is the planner's
-            # per-waypoint perturbation, configured on the command term.
-            if hasattr(self.events, "randomize_goal_noise"):
-                self.events.randomize_goal_noise = None
             # Randomize the lookahead distance per the realistic-vs-robust DR
             # convention (both tiers range; robust is wider), so the policy is
             # not brittle to the deployed selector's exact lookahead.
@@ -561,6 +560,10 @@ class _ComposedStraferNavEnvCfg(base._BaseStraferNavEnvCfg):
             }.get(level)
             if _lookahead_band is not None:
                 self.commands.goal_command.lookahead_randomization_m = _lookahead_band
+            self.commands.goal_command.replan_period_s = {
+                "real": base._SUBGOAL_REAL_REPLAN_PERIOD_S,
+                "robust": base._SUBGOAL_ROBUST_REPLAN_PERIOD_S,
+            }.get(level)
         else:
             self.commands = _COMMANDS_BY_SOURCE[kind]()
             self.rewards = _REWARDS_BY_SOURCE[kind]()
@@ -569,16 +572,25 @@ class _ComposedStraferNavEnvCfg(base._BaseStraferNavEnvCfg):
 
         # --- Shared runtime defaults (dt / decimation / render / episode) ---
         _apply_default_nav_runtime(self)
+        # One render after each reset on a stack whose policy reads a camera, so
+        # an env's first observation shows the new episode rather than the frame
+        # rendered before it. Outside the hashed contract; pinned by its own test.
+        if profile in ("depth", "full"):
+            self.num_rerenders_on_reset = 1
+        else:
+            # Set on every composition, so re-composing a stack to camera-free
+            # (capture.py --sensors) does not keep a camera stack's re-render.
+            self.num_rerenders_on_reset = 0
 
         # --- Per-source structural setup ---
         if kind == "infinigen":
             _apply_infinigen_scene_setup(self)
         elif kind == "procroom":
             _apply_procroom_physx_buffers(self)
-            # Same gate as the scene/events fork above: only the enriched
-            # variants carry the one-sided ceiling the culling switch is for.
-            if enrich:
-                _apply_enrich_render_face_culling(self)
+            # Same gate as the scene/events fork above: only the enclosed room
+            # carries the one-sided ceiling the culling switch is for.
+            if enclosed:
+                _apply_enclosed_render_face_culling(self)
 
         # --- Play/eval shrink ---
         if self.play_num_envs is not None:
@@ -589,15 +601,15 @@ class _ComposedStraferNavEnvCfg(base._BaseStraferNavEnvCfg):
 # Named composed variants
 #
 # RL variants (fixed sensor stack — the obs contract a trained policy was
-# fitted against). Each is structurally identical to the hand-written class
-# it replaces; the snapshot contract test asserts the byte-level identity.
+# fitted against). The depth variants compose the enclosed ProcRoom and the
+# NOCAM variants the open-top one; the snapshot contract test freezes each
+# variant's contract.
 # ---------------------------------------------------------------------------
 
 
 @configclass
 class StraferNavCfg_RLDepth_Real(_ComposedStraferNavEnvCfg):
-    """RL depth training (ProcRoom, realistic). Replaces the realistic
-    ProcRoom depth variant; obs/action/DR preserved byte-identical."""
+    """RL depth training (ProcRoom, realistic)."""
 
     sensors = SensorStackCfg(cameras_required=("depth_policy",))
     scene_source = SceneSourceCfg(kind="procroom")
@@ -613,8 +625,7 @@ class StraferNavCfg_RLDepth_Real_PLAY(StraferNavCfg_RLDepth_Real):
 
 @configclass
 class StraferNavCfg_RLDepth_Robust(_ComposedStraferNavEnvCfg):
-    """RL depth training (ProcRoom, robust DR). Replaces the robust ProcRoom
-    depth variant; obs/action/DR preserved byte-identical."""
+    """RL depth training (ProcRoom, robust DR)."""
 
     sensors = SensorStackCfg(cameras_required=("depth_policy",))
     scene_source = SceneSourceCfg(kind="procroom")
@@ -723,83 +734,6 @@ class StraferNavCfg_RLDepthSubgoal_Robust_PLAY(StraferNavCfg_RLDepthSubgoal_Robu
 
 
 # ---------------------------------------------------------------------------
-# Depth-enrichment RL variants (new IDs, own frozen goldens). Identical to the
-# depth variants above except the ProcRoom generator is enriched toward
-# enclosed, Infinigen-like depth statistics (enclosure + un-pinned density +
-# spawn/clutter/doorway widening). Separate IDs so the depth checkpoints trained
-# against the open-top generator keep their frozen contract; the enrichment
-# retrain targets these. NOCAM/NOCAM_SUBGOAL are never enriched.
-# ---------------------------------------------------------------------------
-
-
-@configclass
-class StraferNavCfg_RLDepthEnriched_Real(_ComposedStraferNavEnvCfg):
-    """RL depth training on the enriched ProcRoom generator (realistic)."""
-
-    sensors = SensorStackCfg(cameras_required=("depth_policy",))
-    scene_source = SceneSourceCfg(kind="procroom", enrich_depth=True)
-    realism = RealismCfg(level="real")
-
-
-@configclass
-class StraferNavCfg_RLDepthEnriched_Real_PLAY(StraferNavCfg_RLDepthEnriched_Real):
-    """Play/eval preset for enriched RL depth (realistic)."""
-
-    play_num_envs = base._PROCROOM_DEPTH_PLAY_NUM_ENVS
-
-
-@configclass
-class StraferNavCfg_RLDepthEnriched_Robust(_ComposedStraferNavEnvCfg):
-    """RL depth training on the enriched ProcRoom generator (robust DR)."""
-
-    sensors = SensorStackCfg(cameras_required=("depth_policy",))
-    scene_source = SceneSourceCfg(kind="procroom", enrich_depth=True)
-    realism = RealismCfg(level="robust")
-
-
-@configclass
-class StraferNavCfg_RLDepthEnriched_Robust_PLAY(StraferNavCfg_RLDepthEnriched_Robust):
-    """Play/eval preset for enriched RL depth (robust)."""
-
-    play_num_envs = base._PROCROOM_DEPTH_PLAY_NUM_ENVS
-
-
-@configclass
-class StraferNavCfg_RLDepthSubgoalEnriched_Real(_ComposedStraferNavEnvCfg):
-    """RL depth-camera subgoal tracking on the enriched generator (realistic) —
-    the enrichment retrain's primary target."""
-
-    sensors = SensorStackCfg(cameras_required=("depth_policy",))
-    scene_source = SceneSourceCfg(kind="procroom", enrich_depth=True)
-    realism = RealismCfg(level="real")
-    objective = ObjectiveCfg(kind="subgoal")
-
-
-@configclass
-class StraferNavCfg_RLDepthSubgoalEnriched_Real_PLAY(StraferNavCfg_RLDepthSubgoalEnriched_Real):
-    """Play/eval preset for enriched RL depth subgoal tracking (realistic)."""
-
-    play_num_envs = base._PROCROOM_DEPTH_PLAY_NUM_ENVS
-
-
-@configclass
-class StraferNavCfg_RLDepthSubgoalEnriched_Robust(_ComposedStraferNavEnvCfg):
-    """RL depth-camera subgoal tracking on the enriched generator (robust DR)."""
-
-    sensors = SensorStackCfg(cameras_required=("depth_policy",))
-    scene_source = SceneSourceCfg(kind="procroom", enrich_depth=True)
-    realism = RealismCfg(level="robust")
-    objective = ObjectiveCfg(kind="subgoal")
-
-
-@configclass
-class StraferNavCfg_RLDepthSubgoalEnriched_Robust_PLAY(StraferNavCfg_RLDepthSubgoalEnriched_Robust):
-    """Play/eval preset for enriched RL depth subgoal tracking (robust)."""
-
-    play_num_envs = base._PROCROOM_DEPTH_PLAY_NUM_ENVS
-
-
-# ---------------------------------------------------------------------------
 # Capture variants (operator-selectable stack — NOT snapshot-gated). These
 # read camera data through scene handles, not the policy obs tensor, so their
 # render set is free to differ from any RL variant. The ``cameras_required``
@@ -838,8 +772,11 @@ class StraferNavCfg_BridgeAutonomy_ProcRoom(_ComposedStraferNavEnvCfg):
     The expanded capture stack (full RGB + full depth + policy depth) on the
     ``procroom`` scene source: the world is a procedural primitive room
     generated in-env, and the robot spawns from the room's own BFS free-space
-    events. Runs the deploy pipeline against a training-distribution scene — the
-    scene axis of the drive-fault matrix. ``--mode bridge`` only: the procedural
+    events. The stack carries the policy depth camera, so the room is the
+    enclosed one the depth variants train in. Runs the deploy pipeline against
+    a training-distribution scene — the scene axis of the drive-fault matrix.
+    Composed with a stack that lacks ``depth_policy``, it gets the open-top room.
+    ``--mode bridge`` only: the procedural
     scene is event-generated, so there is no scene USD for ``--scene-usd`` /
     ``--mode harness`` to load."""
 
@@ -847,22 +784,6 @@ class StraferNavCfg_BridgeAutonomy_ProcRoom(_ComposedStraferNavEnvCfg):
         cameras_required=("rgb_full", "depth_full", "depth_policy"),
     )
     scene_source = SceneSourceCfg(kind="procroom")
-    realism = RealismCfg(level="real", localization_drift=False)
-
-
-@configclass
-class StraferNavCfg_BridgeAutonomy_ProcRoomEnriched(_ComposedStraferNavEnvCfg):
-    """Bridge sim-in-the-loop on the enriched procedural-room generator.
-
-    The ProcRoom bridge A/B instrument against the enriched scene distribution,
-    so a policy retrained on enriched statistics deploys against matching rooms
-    (the open-top bridge variant would otherwise generate vanilla rooms under an
-    enriched-trained policy). ``--mode bridge`` only, like the open-top twin."""
-
-    sensors = SensorStackCfg(
-        cameras_required=("rgb_full", "depth_full", "depth_policy"),
-    )
-    scene_source = SceneSourceCfg(kind="procroom", enrich_depth=True)
     realism = RealismCfg(level="real", localization_drift=False)
 
 

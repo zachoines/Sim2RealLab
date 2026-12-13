@@ -49,7 +49,18 @@ from . import mdp
 
 # Import robot configuration
 from strafer_lab.assets import STRAFER_CFG
-from strafer_shared.constants import GOAL_ARRIVAL_RADIUS_M
+from strafer_shared.constants import (
+    GOAL_ARRIVAL_RADIUS_M,
+    NAV_ANGULAR_VEL,
+    NAV_VEL_SCALE,
+    POLICY_DECIMATION,
+    POLICY_MISSION_TIMEOUT_S,
+    POLICY_SIM_DT,
+    TRACK_WIDTH,
+    WHEEL_AXIS_SIGNS,
+    WHEEL_BASE,
+    WHEEL_RADIUS,
+)
 
 # Import sim-real contracts and helper functions
 from .sim_real_cfg import (
@@ -59,11 +70,17 @@ from .sim_real_cfg import (
     ROBUST_TRAINING_CONTRACT,
     get_imu_accel_noise,
     get_imu_gyro_noise,
+    get_body_velocity_noise,
     get_encoder_noise,
     get_depth_noise,
     get_rgb_noise,
     get_action_config_params,
     get_subgoal_drift_params,
+    get_tf_age_params,
+    get_outage_params,
+    get_d555_sensor_params,
+    get_last_action_hold,
+    get_replan_period,
 )
 from .ceiling_surface import CeilingSurfaceCfg
 from .d555_cfg import (
@@ -165,6 +182,10 @@ def _get_scenes_metadata() -> dict | None:
     return json.loads(meta_path.read_text())
 
 
+# The floor's static and dynamic friction, on every scene; the wheel-grip term draws the covers' friction against it.
+_FLOOR_FRICTION = 0.5
+
+
 # =============================================================================
 # Scene Configurations
 # =============================================================================
@@ -179,8 +200,8 @@ class StraferSceneCfg(InteractiveSceneCfg):
         terrain_type="plane",
         collision_group=-1,
         physics_material=sim_utils.RigidBodyMaterialCfg(
-            static_friction=0.5,
-            dynamic_friction=0.5,
+            static_friction=_FLOOR_FRICTION,
+            dynamic_friction=_FLOOR_FRICTION,
             restitution=0.0,
         ),
         debug_vis=False,
@@ -193,13 +214,15 @@ class StraferSceneCfg(InteractiveSceneCfg):
         spawn=sim_utils.DomeLightCfg(intensity=2000.0, color=(0.8, 0.8, 0.8)),
     )
 
-    # Intel RealSense D555 depth camera (87° FOV, 0.4-6m usable range)
+    # Intel RealSense D555 depth camera (87° FOV; depth from its ~0.244 m minimum, clamped at 6 m)
     # Camera mount: 20cm forward (+X), 25cm up (+Z) from body_link (ROS frame)
     # Rotation: ROS camera frame (Z-forward, X-right, Y-down) aligned to robot frame
     #
     # Near clip set to 0.01m (not 0.4m) so sim renders close objects.
-    # The depth_image() observation handles the D555's real 0.4m blind zone
-    # by filling nearfield pixels with a saturated value (see observations.py).
+    # The depth_image() observation fills a block whose median is under 0.4 m
+    # (the deploy node's near-fill threshold) with a saturated value. The D555
+    # returns depth down to about 0.244 m; nearer, the realistic and robust tiers'
+    # stereo validity writes the far clamp, as the node does (see observations.py).
     d555_camera: TiledCameraCfg = make_d555_camera_cfg(
         data_types=("rgb", "distance_to_image_plane"),
     )
@@ -227,8 +250,8 @@ class StraferSceneCfg_NoCam(InteractiveSceneCfg):
         terrain_type="plane",
         collision_group=-1,
         physics_material=sim_utils.RigidBodyMaterialCfg(
-            static_friction=0.5,
-            dynamic_friction=0.5,
+            static_friction=_FLOOR_FRICTION,
+            dynamic_friction=_FLOOR_FRICTION,
             restitution=0.0,
         ),
         debug_vis=False,
@@ -241,16 +264,8 @@ class StraferSceneCfg_NoCam(InteractiveSceneCfg):
         spawn=sim_utils.DomeLightCfg(intensity=2000.0, color=(0.8, 0.8, 0.8)),
     )
 
-    # IMU only (no camera overhead)
-    # Same placement as camera scene for consistency (ROS frame)
-    d555_imu: ImuCfg = ImuCfg(
-        prim_path="{ENV_REGEX_NS}/Robot/strafer/body_link",
-        update_period=1.0 / 200.0,
-        offset=ImuCfg.OffsetCfg(
-            pos=(0.20, 0.0, 0.25),
-            rot=(0.0, 0.0, 0.0, 1.0),  # identity quaternion (XYZW)
-        ),
-    )
+    # IMU only (no camera overhead), placed as in the camera scene
+    d555_imu: ImuCfg = make_d555_imu_cfg()
 
     # Contact sensor on body_link for collision detection.
     # Uses net_forces_w — body_link is wheel-suspended (~10cm above ground),
@@ -288,8 +303,8 @@ class StraferSceneCfg_Infinigen(InteractiveSceneCfg):
         terrain_type="plane",
         collision_group=-1,
         physics_material=sim_utils.RigidBodyMaterialCfg(
-            static_friction=0.5,
-            dynamic_friction=0.5,
+            static_friction=_FLOOR_FRICTION,
+            dynamic_friction=_FLOOR_FRICTION,
             restitution=0.0,
         ),
         debug_vis=False,
@@ -370,8 +385,8 @@ class StraferSceneCfg_InfinigenPerception(InteractiveSceneCfg):
         terrain_type="plane",
         collision_group=-1,
         physics_material=sim_utils.RigidBodyMaterialCfg(
-            static_friction=0.5,
-            dynamic_friction=0.5,
+            static_friction=_FLOOR_FRICTION,
+            dynamic_friction=_FLOOR_FRICTION,
             restitution=0.0,
         ),
         debug_vis=False,
@@ -428,10 +443,10 @@ class ActionsCfg_Ideal:
     wheel_velocities = mdp.MecanumWheelActionCfg(
         asset_name="robot",
         joint_names=["wheel_1_drive", "wheel_2_drive", "wheel_3_drive", "wheel_4_drive"],
-        wheel_axis_signs=(-1.0, 1.0, -1.0, 1.0),
-        wheel_radius=0.048,
-        wheel_base=0.336,
-        track_width=0.4132,
+        wheel_axis_signs=WHEEL_AXIS_SIGNS,
+        wheel_radius=WHEEL_RADIUS,
+        wheel_base=WHEEL_BASE,
+        track_width=TRACK_WIDTH,
         **get_action_config_params(IDEAL_SIM_CONTRACT),
     )
 
@@ -442,10 +457,10 @@ class ActionsCfg_Realistic:
     wheel_velocities = mdp.MecanumWheelActionCfg(
         asset_name="robot",
         joint_names=["wheel_1_drive", "wheel_2_drive", "wheel_3_drive", "wheel_4_drive"],
-        wheel_axis_signs=(-1.0, 1.0, -1.0, 1.0),
-        wheel_radius=0.048,
-        wheel_base=0.336,
-        track_width=0.4132,
+        wheel_axis_signs=WHEEL_AXIS_SIGNS,
+        wheel_radius=WHEEL_RADIUS,
+        wheel_base=WHEEL_BASE,
+        track_width=TRACK_WIDTH,
         **get_action_config_params(REAL_ROBOT_CONTRACT),
     )
 
@@ -456,10 +471,10 @@ class ActionsCfg_Robust:
     wheel_velocities = mdp.MecanumWheelActionCfg(
         asset_name="robot",
         joint_names=["wheel_1_drive", "wheel_2_drive", "wheel_3_drive", "wheel_4_drive"],
-        wheel_axis_signs=(-1.0, 1.0, -1.0, 1.0),
-        wheel_radius=0.048,
-        wheel_base=0.336,
-        track_width=0.4132,
+        wheel_axis_signs=WHEEL_AXIS_SIGNS,
+        wheel_radius=WHEEL_RADIUS,
+        wheel_base=WHEEL_BASE,
+        track_width=TRACK_WIDTH,
         **get_action_config_params(ROBUST_TRAINING_CONTRACT),
     )
 
@@ -491,6 +506,8 @@ _IMU_ACCEL_PARAMS = {"sensor_cfg": SceneEntityCfg("d555_imu")}
 _IMU_GYRO_PARAMS = {"sensor_cfg": SceneEntityCfg("d555_imu")}
 _ENCODER_PARAMS = {}  # No params needed - raw output
 _DEPTH_PARAMS = {"sensor_cfg": SceneEntityCfg("d555_camera"), "max_depth": DEPTH_MAX}
+# The privileged critic reads the clean render, never the sensor's invalid pixels
+_CRITIC_DEPTH_PARAMS = {**_DEPTH_PARAMS, "perceived": False}
 _RGB_PARAMS = {"sensor_cfg": SceneEntityCfg("d555_camera")}  # Returns [0,1] directly
 
 
@@ -527,7 +544,7 @@ class ObsCfg_Full_Ideal:
         goal_heading_to_goal = ObsTerm(func=mdp.goal_heading_to_goal, params={"command_name": "goal_command", "perceived": False}, scale=_HEADING_SCALE)
         body_velocity_xy = ObsTerm(func=mdp.body_velocity_xy, scale=_BODY_VEL_SCALE)
         last_action = ObsTerm(func=mdp.last_action)
-        depth_image = ObsTerm(func=mdp.depth_image, params=_DEPTH_PARAMS, scale=_DEPTH_SCALE)
+        depth_image = ObsTerm(func=mdp.depth_image, params=_CRITIC_DEPTH_PARAMS, scale=_DEPTH_SCALE)
         rgb_image = ObsTerm(func=mdp.rgb_image, params=_RGB_PARAMS)
         def __post_init__(self):
             self.enable_corruption = False
@@ -565,7 +582,7 @@ class ObsCfg_Depth_Ideal:
         goal_heading_to_goal = ObsTerm(func=mdp.goal_heading_to_goal, params={"command_name": "goal_command", "perceived": False}, scale=_HEADING_SCALE)
         body_velocity_xy = ObsTerm(func=mdp.body_velocity_xy, scale=_BODY_VEL_SCALE)
         last_action = ObsTerm(func=mdp.last_action)
-        depth_image = ObsTerm(func=mdp.depth_image, params=_DEPTH_PARAMS, scale=_DEPTH_SCALE)
+        depth_image = ObsTerm(func=mdp.depth_image, params=_CRITIC_DEPTH_PARAMS, scale=_DEPTH_SCALE)
         def __post_init__(self):
             self.enable_corruption = False
             self.concatenate_terms = True
@@ -617,6 +634,8 @@ class ObsCfg_NoCam_Ideal:
 _REAL_ACCEL_NOISE = get_imu_accel_noise(REAL_ROBOT_CONTRACT)
 _REAL_GYRO_NOISE = get_imu_gyro_noise(REAL_ROBOT_CONTRACT)
 _REAL_ENCODER_NOISE = get_encoder_noise(REAL_ROBOT_CONTRACT)
+_LAST_ACTION_HOLD_REAL = get_last_action_hold(REAL_ROBOT_CONTRACT)
+_REAL_BODY_VEL_NOISE = get_body_velocity_noise(REAL_ROBOT_CONTRACT)
 _REAL_DEPTH_NOISE = get_depth_noise(REAL_ROBOT_CONTRACT)
 _REAL_RGB_NOISE = get_rgb_noise(REAL_ROBOT_CONTRACT)
 
@@ -632,8 +651,8 @@ class ObsCfg_Full_Realistic:
         goal_position = ObsTerm(func=mdp.goal_position_relative, params={"command_name": "goal_command"}, scale=_GOAL_DIST_SCALE)
         goal_distance = ObsTerm(func=mdp.goal_distance, params={"command_name": "goal_command"}, scale=_GOAL_DIST_SCALE)
         goal_heading_to_goal = ObsTerm(func=mdp.goal_heading_to_goal, params={"command_name": "goal_command"}, scale=_HEADING_SCALE)
-        body_velocity_xy = ObsTerm(func=mdp.body_velocity_xy, scale=_BODY_VEL_SCALE)
-        last_action = ObsTerm(func=mdp.last_action)
+        body_velocity_xy = ObsTerm(func=mdp.body_velocity_xy, noise=_REAL_BODY_VEL_NOISE, scale=_BODY_VEL_SCALE)
+        last_action = ObsTerm(func=mdp.last_action, noise=_LAST_ACTION_HOLD_REAL)
         depth_image = ObsTerm(func=mdp.depth_image, params=_DEPTH_PARAMS, noise=_REAL_DEPTH_NOISE, scale=_DEPTH_SCALE)
         rgb_image = ObsTerm(func=mdp.rgb_image, params=_RGB_PARAMS, noise=_REAL_RGB_NOISE)
         def __post_init__(self):
@@ -650,7 +669,7 @@ class ObsCfg_Full_Realistic:
         goal_heading_to_goal = ObsTerm(func=mdp.goal_heading_to_goal, params={"command_name": "goal_command", "perceived": False}, scale=_HEADING_SCALE)
         body_velocity_xy = ObsTerm(func=mdp.body_velocity_xy, scale=_BODY_VEL_SCALE)
         last_action = ObsTerm(func=mdp.last_action)
-        depth_image = ObsTerm(func=mdp.depth_image, params=_DEPTH_PARAMS, scale=_DEPTH_SCALE)
+        depth_image = ObsTerm(func=mdp.depth_image, params=_CRITIC_DEPTH_PARAMS, scale=_DEPTH_SCALE)
         rgb_image = ObsTerm(func=mdp.rgb_image, params=_RGB_PARAMS)
         def __post_init__(self):
             self.enable_corruption = False
@@ -658,6 +677,10 @@ class ObsCfg_Full_Realistic:
 
     policy: PolicyCfg = PolicyCfg()
     critic: CriticCfg = CriticCfg()
+
+    def __post_init__(self):
+        # the policy group is one field here, which configclass then copies whole, the link inside it
+        mdp.pair_wheel_reading(self.policy)
 
 
 @configclass
@@ -671,8 +694,8 @@ class ObsCfg_Depth_Realistic:
         goal_position = ObsTerm(func=mdp.goal_position_relative, params={"command_name": "goal_command"}, scale=_GOAL_DIST_SCALE)
         goal_distance = ObsTerm(func=mdp.goal_distance, params={"command_name": "goal_command"}, scale=_GOAL_DIST_SCALE)
         goal_heading_to_goal = ObsTerm(func=mdp.goal_heading_to_goal, params={"command_name": "goal_command"}, scale=_HEADING_SCALE)
-        body_velocity_xy = ObsTerm(func=mdp.body_velocity_xy, scale=_BODY_VEL_SCALE)
-        last_action = ObsTerm(func=mdp.last_action)
+        body_velocity_xy = ObsTerm(func=mdp.body_velocity_xy, noise=_REAL_BODY_VEL_NOISE, scale=_BODY_VEL_SCALE)
+        last_action = ObsTerm(func=mdp.last_action, noise=_LAST_ACTION_HOLD_REAL)
         depth_image = ObsTerm(func=mdp.depth_image, params=_DEPTH_PARAMS, noise=_REAL_DEPTH_NOISE, scale=_DEPTH_SCALE)
         def __post_init__(self):
             self.enable_corruption = True
@@ -688,13 +711,17 @@ class ObsCfg_Depth_Realistic:
         goal_heading_to_goal = ObsTerm(func=mdp.goal_heading_to_goal, params={"command_name": "goal_command", "perceived": False}, scale=_HEADING_SCALE)
         body_velocity_xy = ObsTerm(func=mdp.body_velocity_xy, scale=_BODY_VEL_SCALE)
         last_action = ObsTerm(func=mdp.last_action)
-        depth_image = ObsTerm(func=mdp.depth_image, params=_DEPTH_PARAMS, scale=_DEPTH_SCALE)
+        depth_image = ObsTerm(func=mdp.depth_image, params=_CRITIC_DEPTH_PARAMS, scale=_DEPTH_SCALE)
         def __post_init__(self):
             self.enable_corruption = False
             self.concatenate_terms = True
 
     policy: PolicyCfg = PolicyCfg()
     critic: CriticCfg = CriticCfg()
+
+    def __post_init__(self):
+        # the policy group is one field here, which configclass then copies whole, the link inside it
+        mdp.pair_wheel_reading(self.policy)
 
 
 @configclass
@@ -708,8 +735,8 @@ class ObsCfg_NoCam_Realistic:
         goal_position = ObsTerm(func=mdp.goal_position_relative, params={"command_name": "goal_command"}, scale=_GOAL_DIST_SCALE)
         goal_distance = ObsTerm(func=mdp.goal_distance, params={"command_name": "goal_command"}, scale=_GOAL_DIST_SCALE)
         goal_heading_to_goal = ObsTerm(func=mdp.goal_heading_to_goal, params={"command_name": "goal_command"}, scale=_HEADING_SCALE)
-        body_velocity_xy = ObsTerm(func=mdp.body_velocity_xy, scale=_BODY_VEL_SCALE)
-        last_action = ObsTerm(func=mdp.last_action)
+        body_velocity_xy = ObsTerm(func=mdp.body_velocity_xy, noise=_REAL_BODY_VEL_NOISE, scale=_BODY_VEL_SCALE)
+        last_action = ObsTerm(func=mdp.last_action, noise=_LAST_ACTION_HOLD_REAL)
         def __post_init__(self):
             self.enable_corruption = True
             self.concatenate_terms = True
@@ -731,6 +758,10 @@ class ObsCfg_NoCam_Realistic:
     policy: PolicyCfg = PolicyCfg()
     critic: CriticCfg = CriticCfg()
 
+    def __post_init__(self):
+        # the policy group is one field here, which configclass then copies whole, the link inside it
+        mdp.pair_wheel_reading(self.policy)
+
 
 # -----------------------------------------------------------------------------
 # ROBUST: Aggressive noise from ROBUST_TRAINING_CONTRACT
@@ -740,6 +771,8 @@ class ObsCfg_NoCam_Realistic:
 _ROBUST_ACCEL_NOISE = get_imu_accel_noise(ROBUST_TRAINING_CONTRACT)
 _ROBUST_GYRO_NOISE = get_imu_gyro_noise(ROBUST_TRAINING_CONTRACT)
 _ROBUST_ENCODER_NOISE = get_encoder_noise(ROBUST_TRAINING_CONTRACT)
+_LAST_ACTION_HOLD_ROBUST = get_last_action_hold(ROBUST_TRAINING_CONTRACT)
+_ROBUST_BODY_VEL_NOISE = get_body_velocity_noise(ROBUST_TRAINING_CONTRACT)
 _ROBUST_DEPTH_NOISE = get_depth_noise(ROBUST_TRAINING_CONTRACT)
 _ROBUST_RGB_NOISE = get_rgb_noise(ROBUST_TRAINING_CONTRACT)
 
@@ -755,8 +788,8 @@ class ObsCfg_Full_Robust:
         goal_position = ObsTerm(func=mdp.goal_position_relative, params={"command_name": "goal_command"}, scale=_GOAL_DIST_SCALE)
         goal_distance = ObsTerm(func=mdp.goal_distance, params={"command_name": "goal_command"}, scale=_GOAL_DIST_SCALE)
         goal_heading_to_goal = ObsTerm(func=mdp.goal_heading_to_goal, params={"command_name": "goal_command"}, scale=_HEADING_SCALE)
-        body_velocity_xy = ObsTerm(func=mdp.body_velocity_xy, scale=_BODY_VEL_SCALE)
-        last_action = ObsTerm(func=mdp.last_action)
+        body_velocity_xy = ObsTerm(func=mdp.body_velocity_xy, noise=_ROBUST_BODY_VEL_NOISE, scale=_BODY_VEL_SCALE)
+        last_action = ObsTerm(func=mdp.last_action, noise=_LAST_ACTION_HOLD_ROBUST)
         depth_image = ObsTerm(func=mdp.depth_image, params=_DEPTH_PARAMS, noise=_ROBUST_DEPTH_NOISE, scale=_DEPTH_SCALE)
         rgb_image = ObsTerm(func=mdp.rgb_image, params=_RGB_PARAMS, noise=_ROBUST_RGB_NOISE)
         def __post_init__(self):
@@ -773,7 +806,7 @@ class ObsCfg_Full_Robust:
         goal_heading_to_goal = ObsTerm(func=mdp.goal_heading_to_goal, params={"command_name": "goal_command", "perceived": False}, scale=_HEADING_SCALE)
         body_velocity_xy = ObsTerm(func=mdp.body_velocity_xy, scale=_BODY_VEL_SCALE)
         last_action = ObsTerm(func=mdp.last_action)
-        depth_image = ObsTerm(func=mdp.depth_image, params=_DEPTH_PARAMS, scale=_DEPTH_SCALE)
+        depth_image = ObsTerm(func=mdp.depth_image, params=_CRITIC_DEPTH_PARAMS, scale=_DEPTH_SCALE)
         rgb_image = ObsTerm(func=mdp.rgb_image, params=_RGB_PARAMS)
         def __post_init__(self):
             self.enable_corruption = False
@@ -781,6 +814,10 @@ class ObsCfg_Full_Robust:
 
     policy: PolicyCfg = PolicyCfg()
     critic: CriticCfg = CriticCfg()
+
+    def __post_init__(self):
+        # the policy group is one field here, which configclass then copies whole, the link inside it
+        mdp.pair_wheel_reading(self.policy)
 
 
 @configclass
@@ -794,8 +831,8 @@ class ObsCfg_Depth_Robust:
         goal_position = ObsTerm(func=mdp.goal_position_relative, params={"command_name": "goal_command"}, scale=_GOAL_DIST_SCALE)
         goal_distance = ObsTerm(func=mdp.goal_distance, params={"command_name": "goal_command"}, scale=_GOAL_DIST_SCALE)
         goal_heading_to_goal = ObsTerm(func=mdp.goal_heading_to_goal, params={"command_name": "goal_command"}, scale=_HEADING_SCALE)
-        body_velocity_xy = ObsTerm(func=mdp.body_velocity_xy, scale=_BODY_VEL_SCALE)
-        last_action = ObsTerm(func=mdp.last_action)
+        body_velocity_xy = ObsTerm(func=mdp.body_velocity_xy, noise=_ROBUST_BODY_VEL_NOISE, scale=_BODY_VEL_SCALE)
+        last_action = ObsTerm(func=mdp.last_action, noise=_LAST_ACTION_HOLD_ROBUST)
         depth_image = ObsTerm(func=mdp.depth_image, params=_DEPTH_PARAMS, noise=_ROBUST_DEPTH_NOISE, scale=_DEPTH_SCALE)
         def __post_init__(self):
             self.enable_corruption = True
@@ -811,13 +848,17 @@ class ObsCfg_Depth_Robust:
         goal_heading_to_goal = ObsTerm(func=mdp.goal_heading_to_goal, params={"command_name": "goal_command", "perceived": False}, scale=_HEADING_SCALE)
         body_velocity_xy = ObsTerm(func=mdp.body_velocity_xy, scale=_BODY_VEL_SCALE)
         last_action = ObsTerm(func=mdp.last_action)
-        depth_image = ObsTerm(func=mdp.depth_image, params=_DEPTH_PARAMS, scale=_DEPTH_SCALE)
+        depth_image = ObsTerm(func=mdp.depth_image, params=_CRITIC_DEPTH_PARAMS, scale=_DEPTH_SCALE)
         def __post_init__(self):
             self.enable_corruption = False
             self.concatenate_terms = True
 
     policy: PolicyCfg = PolicyCfg()
     critic: CriticCfg = CriticCfg()
+
+    def __post_init__(self):
+        # the policy group is one field here, which configclass then copies whole, the link inside it
+        mdp.pair_wheel_reading(self.policy)
 
 
 @configclass
@@ -831,8 +872,8 @@ class ObsCfg_NoCam_Robust:
         goal_position = ObsTerm(func=mdp.goal_position_relative, params={"command_name": "goal_command"}, scale=_GOAL_DIST_SCALE)
         goal_distance = ObsTerm(func=mdp.goal_distance, params={"command_name": "goal_command"}, scale=_GOAL_DIST_SCALE)
         goal_heading_to_goal = ObsTerm(func=mdp.goal_heading_to_goal, params={"command_name": "goal_command"}, scale=_HEADING_SCALE)
-        body_velocity_xy = ObsTerm(func=mdp.body_velocity_xy, scale=_BODY_VEL_SCALE)
-        last_action = ObsTerm(func=mdp.last_action)
+        body_velocity_xy = ObsTerm(func=mdp.body_velocity_xy, noise=_ROBUST_BODY_VEL_NOISE, scale=_BODY_VEL_SCALE)
+        last_action = ObsTerm(func=mdp.last_action, noise=_LAST_ACTION_HOLD_ROBUST)
         def __post_init__(self):
             self.enable_corruption = True
             self.concatenate_terms = True
@@ -853,6 +894,10 @@ class ObsCfg_NoCam_Robust:
 
     policy: PolicyCfg = PolicyCfg()
     critic: CriticCfg = CriticCfg()
+
+    def __post_init__(self):
+        # the policy group is one field here, which configclass then copies whole, the link inside it
+        mdp.pair_wheel_reading(self.policy)
 
 
 # =============================================================================
@@ -914,8 +959,8 @@ class TerminationsCfg:
 # Events: tiered domain randomization (Ideal / Realistic / Robust)
 #
 # Structural events (robot reset) are identical across tiers.
-# Domain randomization (friction, mass, motor strength, mount offset,
-# goal noise) scales with realism level.
+# Domain randomization (friction, mass, motor strength, mount offset)
+# scales with realism level.
 # ---------------------------------------------------------------------------
 
 # Structural event shared by all tiers
@@ -930,6 +975,37 @@ _RESET_ROBOT = EventTerm(
 # one realization it produces, so the band is set here and nowhere else.
 _D555_MOUNT_ANGLE_REAL_DEG = 1.0
 _D555_MOUNT_ANGLE_ROBUST_DEG = 3.0
+# The housing's translation band per body axis, in metres; (0, 0, 0) draws nothing.
+_D555_MOUNT_TRANSLATION_REAL_M = (0.0, 0.0, 0.0)
+_D555_MOUNT_TRANSLATION_ROBUST_M = (0.0, 0.0, 0.0)
+
+# The payload on the chassis body: what the robot carries that the asset's mechanical chassis does not (the camera,
+# the motor controllers, the pack, the Jetson, the wiring). Its mass in kg, and the shift of body_link's centre of mass
+# it makes, m (p - c0) / (M0 + m) in body_link's frame (p the payload's centre of mass, M0 and c0 the body's). Added
+# once at startup through Isaac Lab's own terms, before the per-reset mass factor reads the masses; at 0 kg no term is
+# installed.
+_PAYLOAD_MASS_KG = 0.0
+_PAYLOAD_COM_SHIFT_M = (0.0, 0.0, 0.0)
+
+
+def _payload_terms() -> tuple[EventTerm | None, EventTerm | None]:
+    """The payload's two startup terms on body_link, or (None, None) at no payload."""
+    if _PAYLOAD_MASS_KG <= 0.0:
+        return None, None
+    body = SceneEntityCfg("robot", body_names="body_link")
+    mass = EventTerm(
+        func=mdp.randomize_rigid_body_mass, mode="startup",
+        params={"asset_cfg": body, "mass_distribution_params": (_PAYLOAD_MASS_KG, _PAYLOAD_MASS_KG),
+                "operation": "add", "recompute_inertia": True},
+    )
+    com = EventTerm(
+        func=mdp.randomize_rigid_body_com, mode="startup",
+        params={"asset_cfg": body, "com_range": {k: (v, v) for k, v in zip("xyz", _PAYLOAD_COM_SHIFT_M)}},
+    )
+    return mass, com
+
+
+_PAYLOAD_MASS_TERM, _PAYLOAD_COM_TERM = _payload_terms()
 
 # Referent-frame drift, one term per realism tier, declared last in every event
 # cfg that carries it: the draw it adds must not shift the random stream the
@@ -944,6 +1020,37 @@ _SUBGOAL_DRIFT_ROBUST = EventTerm(
 )
 
 
+def _tf_age_term(contract) -> EventTerm | None:
+    """The TF-age reset event, after the drift's in each class so its draws follow the other events'; None where off."""
+    params = get_tf_age_params(contract)
+    return None if params is None else EventTerm(func=mdp.randomize_tf_age, mode="reset", params=params)
+
+
+_TF_AGE_REAL = _tf_age_term(REAL_ROBOT_CONTRACT)
+_TF_AGE_ROBUST = _tf_age_term(ROBUST_TRAINING_CONTRACT)
+
+
+def _outage_term(contract) -> EventTerm | None:
+    """The sensor-outage reset event, last in each class. It draws nothing at reset; None where off."""
+    params = get_outage_params(contract)
+    return None if params is None else EventTerm(func=mdp.randomize_sensor_outages, mode="reset", params=params)
+
+
+_OUTAGES_REAL = _outage_term(REAL_ROBOT_CONTRACT)
+_OUTAGES_ROBUST = _outage_term(ROBUST_TRAINING_CONTRACT)
+
+
+def _d555_sensor_term(contract) -> EventTerm | None:
+    """The stereo-validity reset event; its draws come from its own generator, so its place in the class moves no
+    other term's stream. None where the mask is off."""
+    params = get_d555_sensor_params(contract)
+    return None if params is None else EventTerm(func=mdp.randomize_d555_sensor, mode="reset", params=params)
+
+
+_D555_SENSOR_REAL = _d555_sensor_term(REAL_ROBOT_CONTRACT)
+_D555_SENSOR_ROBUST = _d555_sensor_term(ROBUST_TRAINING_CONTRACT)
+
+
 @configclass
 class EventsCfg_Ideal:
     """Ideal: no domain randomization. For debugging and ablation."""
@@ -954,9 +1061,12 @@ class EventsCfg_Ideal:
 class EventsCfg_Realistic:
     """Realistic: moderate domain randomization for sim-to-real transfer."""
     reset_robot = _RESET_ROBOT
+    add_payload_mass = _PAYLOAD_MASS_TERM
+    shift_payload_com = _PAYLOAD_COM_TERM
     randomize_friction = EventTerm(
-        func=mdp.randomize_friction, mode="reset",
-        params={"friction_range": (0.6, 1.2)},
+        func=mdp.randomize_wheel_grip, mode="reset",
+        params={"grip_range": (0.55, 0.85), "floor_friction": _FLOOR_FRICTION, "dynamic_ratio": 0.9,
+                "chassis_mode": "same", "chassis_friction": _FLOOR_FRICTION, "chassis_friction_range": None},
     )
     randomize_mass = EventTerm(
         func=mdp.randomize_mass, mode="reset",
@@ -968,22 +1078,24 @@ class EventsCfg_Realistic:
     )
     randomize_d555_mount = EventTerm(
         func=mdp.randomize_d555_mount_offset, mode="reset",
-        params={"max_angle_deg": _D555_MOUNT_ANGLE_REAL_DEG},
-    )
-    randomize_goal_noise = EventTerm(
-        func=mdp.randomize_goal_noise, mode="reset",
-        params={"command_name": "goal_command", "noise_std": 0.15},
+        params={"max_angle_deg": _D555_MOUNT_ANGLE_REAL_DEG, "max_translation_m": _D555_MOUNT_TRANSLATION_REAL_M},
     )
     randomize_subgoal_drift = _SUBGOAL_DRIFT_REAL
+    randomize_tf_age = _TF_AGE_REAL
+    randomize_d555_sensor = _D555_SENSOR_REAL
+    randomize_sensor_outages = _OUTAGES_REAL
 
 
 @configclass
 class EventsCfg_Robust:
     """Robust: aggressive domain randomization for worst-case robustness."""
     reset_robot = _RESET_ROBOT
+    add_payload_mass = _PAYLOAD_MASS_TERM
+    shift_payload_com = _PAYLOAD_COM_TERM
     randomize_friction = EventTerm(
-        func=mdp.randomize_friction, mode="reset",
-        params={"friction_range": (0.3, 1.5)},
+        func=mdp.randomize_wheel_grip, mode="reset",
+        params={"grip_range": (0.40, 1.00), "floor_friction": _FLOOR_FRICTION, "dynamic_ratio": 0.9,
+                "chassis_mode": "same", "chassis_friction": _FLOOR_FRICTION, "chassis_friction_range": None},
     )
     randomize_mass = EventTerm(
         func=mdp.randomize_mass, mode="reset",
@@ -995,13 +1107,12 @@ class EventsCfg_Robust:
     )
     randomize_d555_mount = EventTerm(
         func=mdp.randomize_d555_mount_offset, mode="reset",
-        params={"max_angle_deg": _D555_MOUNT_ANGLE_ROBUST_DEG},
-    )
-    randomize_goal_noise = EventTerm(
-        func=mdp.randomize_goal_noise, mode="reset",
-        params={"command_name": "goal_command", "noise_std": 0.35},
+        params={"max_angle_deg": _D555_MOUNT_ANGLE_ROBUST_DEG, "max_translation_m": _D555_MOUNT_TRANSLATION_ROBUST_M},
     )
     randomize_subgoal_drift = _SUBGOAL_DRIFT_ROBUST
+    randomize_tf_age = _TF_AGE_ROBUST
+    randomize_d555_sensor = _D555_SENSOR_ROBUST
+    randomize_sensor_outages = _OUTAGES_ROBUST
 
 
 @configclass
@@ -1096,9 +1207,12 @@ class EventsCfg_Infinigen_Realistic:
     reset_robot = _RESET_ROBOT_INFINIGEN
     lift_ground = _LIFT_GROUND_INFINIGEN
     stamp_d555_opencv_pinhole = _STAMP_D555_OPENCV_PINHOLE
+    add_payload_mass = _PAYLOAD_MASS_TERM
+    shift_payload_com = _PAYLOAD_COM_TERM
     randomize_friction = EventTerm(
-        func=mdp.randomize_friction, mode="reset",
-        params={"friction_range": (0.6, 1.2)},
+        func=mdp.randomize_wheel_grip, mode="reset",
+        params={"grip_range": (0.55, 0.85), "floor_friction": _FLOOR_FRICTION, "dynamic_ratio": 0.9,
+                "chassis_mode": "same", "chassis_friction": _FLOOR_FRICTION, "chassis_friction_range": None},
     )
     randomize_mass = EventTerm(
         func=mdp.randomize_mass, mode="reset",
@@ -1110,13 +1224,12 @@ class EventsCfg_Infinigen_Realistic:
     )
     randomize_d555_mount = EventTerm(
         func=mdp.randomize_d555_mount_offset, mode="reset",
-        params={"max_angle_deg": _D555_MOUNT_ANGLE_REAL_DEG},
-    )
-    randomize_goal_noise = EventTerm(
-        func=mdp.randomize_goal_noise, mode="reset",
-        params={"command_name": "goal_command", "noise_std": 0.15},
+        params={"max_angle_deg": _D555_MOUNT_ANGLE_REAL_DEG, "max_translation_m": _D555_MOUNT_TRANSLATION_REAL_M},
     )
     randomize_subgoal_drift = _SUBGOAL_DRIFT_REAL
+    randomize_tf_age = _TF_AGE_REAL
+    randomize_d555_sensor = _D555_SENSOR_REAL
+    randomize_sensor_outages = _OUTAGES_REAL
 
 
 @configclass
@@ -1125,9 +1238,12 @@ class EventsCfg_Infinigen_Robust:
     reset_robot = _RESET_ROBOT_INFINIGEN
     lift_ground = _LIFT_GROUND_INFINIGEN
     stamp_d555_opencv_pinhole = _STAMP_D555_OPENCV_PINHOLE
+    add_payload_mass = _PAYLOAD_MASS_TERM
+    shift_payload_com = _PAYLOAD_COM_TERM
     randomize_friction = EventTerm(
-        func=mdp.randomize_friction, mode="reset",
-        params={"friction_range": (0.3, 1.5)},
+        func=mdp.randomize_wheel_grip, mode="reset",
+        params={"grip_range": (0.40, 1.00), "floor_friction": _FLOOR_FRICTION, "dynamic_ratio": 0.9,
+                "chassis_mode": "same", "chassis_friction": _FLOOR_FRICTION, "chassis_friction_range": None},
     )
     randomize_mass = EventTerm(
         func=mdp.randomize_mass, mode="reset",
@@ -1139,13 +1255,12 @@ class EventsCfg_Infinigen_Robust:
     )
     randomize_d555_mount = EventTerm(
         func=mdp.randomize_d555_mount_offset, mode="reset",
-        params={"max_angle_deg": _D555_MOUNT_ANGLE_ROBUST_DEG},
-    )
-    randomize_goal_noise = EventTerm(
-        func=mdp.randomize_goal_noise, mode="reset",
-        params={"command_name": "goal_command", "noise_std": 0.35},
+        params={"max_angle_deg": _D555_MOUNT_ANGLE_ROBUST_DEG, "max_translation_m": _D555_MOUNT_TRANSLATION_ROBUST_M},
     )
     randomize_subgoal_drift = _SUBGOAL_DRIFT_ROBUST
+    randomize_tf_age = _TF_AGE_ROBUST
+    randomize_d555_sensor = _D555_SENSOR_ROBUST
+    randomize_sensor_outages = _OUTAGES_ROBUST
 
 
 @configclass
@@ -1171,9 +1286,10 @@ class CurriculumCfg_Infinigen:
 # a variant from the sensor / scene-source / realism axes.
 # =============================================================================
 
-_DEFAULT_NAV_SIM_DT = 1.0 / 120.0
+_DEFAULT_NAV_SIM_DT = POLICY_SIM_DT
+# The renderer's cadence, a sim-only knob, not the policy step rate.
 _DEFAULT_NAV_RENDER_INTERVAL = 4
-_DEFAULT_NAV_DECIMATION = 4
+_DEFAULT_NAV_DECIMATION = POLICY_DECIMATION
 _DEFAULT_NAV_EPISODE_LENGTH_S = 20.0
 
 _STANDARD_TRAIN_NUM_ENVS = 4096
@@ -1308,15 +1424,15 @@ def _apply_infinigen_render_exposure(cfg: ManagerBasedRLEnvCfg) -> None:
 # into a one-way ceiling; without it RTX draws both sides of every face. Geometry
 # that does not carry the custom ``singleSided`` attribute stays two-sided, so
 # the switch reaches only the ceiling.
-_ENRICH_RENDER_FACE_CULLING_CARB: dict[str, object] = {
+_ENCLOSED_RENDER_FACE_CULLING_CARB: dict[str, object] = {
     "rtx.hydra.faceCulling.enabled": True,
 }
 
 
-def _apply_enrich_render_face_culling(cfg: ManagerBasedRLEnvCfg) -> None:
+def _apply_enclosed_render_face_culling(cfg: ManagerBasedRLEnvCfg) -> None:
     """Merge the back-face-culling carb setting into the sim's RenderCfg."""
     existing = cfg.sim.render.carb_settings or {}
-    cfg.sim.render.carb_settings = {**existing, **_ENRICH_RENDER_FACE_CULLING_CARB}
+    cfg.sim.render.carb_settings = {**existing, **_ENCLOSED_RENDER_FACE_CULLING_CARB}
 
 
 def _apply_infinigen_scene_setup(cfg: ManagerBasedRLEnvCfg) -> None:
@@ -1393,41 +1509,43 @@ from .mdp.proc_room import (
 )
 
 
-# --- ProcRoom depth-enrichment parameters (enriched depth variants only) ---
-# Move ProcRoom's open-top, close-quarters depth statistics toward enclosed,
-# Infinigen-like values. Applied only to the enriched depth variant IDs; the
-# NOCAM / vanilla-depth generator path keeps the generator argument defaults.
-_ENRICH_WALL_HEIGHT = 2.7               # enclosing walls (open-top default 1.0)
-_ENRICH_DOOR_WIDTH_MAX = 2.0            # doorway U[0.8, 2.0] (default 1.2)
-_ENRICH_SPAN_MAX = 7.5                  # room span U[4.0, 7.5] (default 7.0)
-_ENRICH_MAX_SPAN_SUM = 13.4            # perimeter cap for the 26 m wall stock
-_ENRICH_CLUTTER_WALL_BIAS = 0.3        # per-episode perimeter-biased clutter prob
+# --- The enclosed room's parameters (the depth variants on ProcRoom) ---
+# ProcRoom is a fast, low-memory, fairly coarse generator that adds room-like depth
+# characteristics to training. The enclosed room closes the open-top room in: tall
+# walls and furniture, a ceiling on most episodes, mid-room columns and wall-biased
+# clutter. Applied to the depth variants on ProcRoom; the NOCAM generator path keeps
+# the generator argument defaults.
+_ENCLOSED_WALL_HEIGHT = 2.7               # enclosing walls (open-top default 1.0)
+_ENCLOSED_DOOR_WIDTH_MAX = 2.0            # doorway U[0.8, 2.0] (default 1.2)
+_ENCLOSED_SPAN_MAX = 7.5                  # room span U[4.0, 7.5] (default 7.0)
+_ENCLOSED_MAX_SPAN_SUM = 13.4            # perimeter cap for the 26 m wall stock
+_ENCLOSED_CLUTTER_WALL_BIAS = 0.3        # per-episode perimeter-biased clutter prob
 # Extra spawn erosion cells (0.1 m standoff). The shared pool's 0.3 m disc
 # inflation is quantized on a 0.1 m grid, so it alone leaves a small tail of
 # candidates inside the 0.28 m chassis radius; one erosion cell clears it.
-_ENRICH_ROBOT_SPAWN_INFLATION = 1
-_ENRICH_MIN_LEVEL = 4                  # un-pin difficulty to U[4, 7] (default pins 7)
-_ENRICH_MAX_LEVEL = 7
-_ENRICH_P_CEIL = 0.7                    # per-episode enclosure probability
-_ENRICH_CEILING_HEIGHT_RANGE = (2.2, 2.9)
-_ENRICH_CEILING_SPAN = (7.6, 7.6)       # spans the largest room + overhang
+_ENCLOSED_ROBOT_SPAWN_INFLATION = 1
+_ENCLOSED_MIN_LEVEL = 4                  # un-pin difficulty to U[4, 7] (default pins 7)
+_ENCLOSED_MAX_LEVEL = 7
+_ENCLOSED_P_CEIL = 0.7                    # per-episode ceiling probability
+_ENCLOSED_CEILING_HEIGHT_RANGE = (2.2, 2.9)
+_ENCLOSED_CEILING_SPAN = (7.6, 7.6)       # spans the largest room + overhang
 # The rendered surface hangs 5 cm under the entity's pose, which is where the
-# height band's 2.2 m lower bound puts the enclosure the camera sees at 2.15 m.
-_ENRICH_CEILING_SURFACE_OFFSET = -0.05
+# height band's 2.2 m lower bound puts the ceiling the camera sees at 2.15 m.
+_ENCLOSED_CEILING_SURFACE_OFFSET = -0.05
 # Open-top defaults shelf 0.8 / cabinet 0.6 / tall_cyl 0.7. Must stay under the
-# lowest ceiling surface (2.15 m) or a tall object pierces the enclosure.
-_ENRICH_TALL_OBJECT_HEIGHTS = {"shelf": 2.0, "cabinet": 2.1, "tall_cyl": 1.8}
+# lowest ceiling surface (2.15 m) or a tall object pierces the ceiling.
+_ENCLOSED_TALL_OBJECT_HEIGHTS = {"shelf": 2.0, "cabinet": 2.1, "tall_cyl": 1.8}
 # Mid-room tall columns. The two tall-cylinder slots sit at the end of the
 # clutter sequence, so only level 7 reaches them and the retry ladder parks them
 # first; the phase makes their presence a per-episode draw and the rank moves
 # them behind the rest of their own category. A probability rather than a
 # promotion: full promotion overshoots to near-certain presence.
-_ENRICH_COLUMN_PROB = 0.5
-_ENRICH_COLUMN_COUNT = 2
-_ENRICH_PLACEMENT = PlacementCfg(
+_ENCLOSED_COLUMN_PROB = 0.5
+_ENCLOSED_COLUMN_COUNT = 2
+_ENCLOSED_PLACEMENT = PlacementCfg(
     park_rank=column_protected_park_rank(),
-    column_prob=_ENRICH_COLUMN_PROB,
-    column_count=_ENRICH_COLUMN_COUNT,
+    column_prob=_ENCLOSED_COLUMN_PROB,
+    column_count=_ENCLOSED_COLUMN_COUNT,
     relocate_blocked_bfs_seed=True,
     # Reject interpenetrating furniture by true footprint AABB rather than the
     # extent-blind centre test, so a couch no longer seats inside a table. The
@@ -1452,8 +1570,8 @@ def _make_ceiling_surface_cfg() -> RigidObjectCfg:
     return RigidObjectCfg(
         prim_path="{ENV_REGEX_NS}/Ceiling",
         spawn=CeilingSurfaceCfg(
-            size=_ENRICH_CEILING_SPAN,
-            surface_offset=_ENRICH_CEILING_SURFACE_OFFSET,
+            size=_ENCLOSED_CEILING_SPAN,
+            surface_offset=_ENCLOSED_CEILING_SURFACE_OFFSET,
             rigid_props=sim_utils.RigidBodyPropertiesCfg(kinematic_enabled=True),
             mass_props=sim_utils.MassPropertiesCfg(mass=1.0),
             visual_material=sim_utils.PreviewSurfaceCfg(diffuse_color=(0.6, 0.6, 0.62)),
@@ -1471,8 +1589,8 @@ class StraferSceneCfg_ProcRoom(InteractiveSceneCfg):
         terrain_type="plane",
         collision_group=-1,
         physics_material=sim_utils.RigidBodyMaterialCfg(
-            static_friction=0.5,
-            dynamic_friction=0.5,
+            static_friction=_FLOOR_FRICTION,
+            dynamic_friction=_FLOOR_FRICTION,
             restitution=0.0,
         ),
         debug_vis=False,
@@ -1535,8 +1653,8 @@ class StraferSceneCfg_ProcRoomPerception(InteractiveSceneCfg):
         terrain_type="plane",
         collision_group=-1,
         physics_material=sim_utils.RigidBodyMaterialCfg(
-            static_friction=0.5,
-            dynamic_friction=0.5,
+            static_friction=_FLOOR_FRICTION,
+            dynamic_friction=_FLOOR_FRICTION,
             restitution=0.0,
         ),
         debug_vis=False,
@@ -1583,8 +1701,8 @@ class StraferSceneCfg_ProcRoom_NoCam(InteractiveSceneCfg):
         terrain_type="plane",
         collision_group=-1,
         physics_material=sim_utils.RigidBodyMaterialCfg(
-            static_friction=0.5,
-            dynamic_friction=0.5,
+            static_friction=_FLOOR_FRICTION,
+            dynamic_friction=_FLOOR_FRICTION,
             restitution=0.0,
         ),
         debug_vis=False,
@@ -1598,14 +1716,7 @@ class StraferSceneCfg_ProcRoom_NoCam(InteractiveSceneCfg):
     )
 
     # IMU only (no camera overhead)
-    d555_imu: ImuCfg = ImuCfg(
-        prim_path="{ENV_REGEX_NS}/Robot/strafer/body_link",
-        update_period=1.0 / 200.0,
-        offset=ImuCfg.OffsetCfg(
-            pos=(0.20, 0.0, 0.25),
-            rot=(0.0, 0.0, 0.0, 1.0),  # identity quaternion (XYZW)
-        ),
-    )
+    d555_imu: ImuCfg = make_d555_imu_cfg()
 
     # 44-object primitive palette (walls, furniture, clutter)
     room_primitives: RigidObjectCollectionCfg = RigidObjectCollectionCfg(
@@ -1621,29 +1732,29 @@ class StraferSceneCfg_ProcRoom_NoCam(InteractiveSceneCfg):
 
 
 @configclass
-class StraferSceneCfg_ProcRoomEnriched(StraferSceneCfg_ProcRoom):
+class StraferSceneCfg_ProcRoomEnclosed(StraferSceneCfg_ProcRoom):
     """Depth scene with enclosing (tall) walls + a standalone ceiling surface.
 
     Same geometry pipeline and depth camera as :class:`StraferSceneCfg_ProcRoom`,
-    but the walls reach ``_ENRICH_WALL_HEIGHT``, the shelf / cabinet / tall-
-    cylinder slots stand at ``_ENRICH_TALL_OBJECT_HEIGHTS``, and a per-env ceiling
-    surface (outside the collection — never in occupancy / BFS / the proximity
-    mask) closes the room's top over enclosed episodes. Depth is geometry-only,
-    so no added light is needed here (see the perception variant for the RGB
-    path).
+    but the walls reach ``_ENCLOSED_WALL_HEIGHT``, the shelf / cabinet / tall-
+    cylinder slots stand at ``_ENCLOSED_TALL_OBJECT_HEIGHTS``, and a per-env
+    ceiling surface (outside the collection — never in occupancy / BFS / the
+    proximity mask) closes the room's top on the episodes that draw a ceiling.
+    Depth is geometry-only, so no added light is needed here (see the perception
+    variant for the RGB path).
     """
 
     room_primitives: RigidObjectCollectionCfg = RigidObjectCollectionCfg(
         rigid_objects=build_proc_room_collection_cfg(
-            wall_height=_ENRICH_WALL_HEIGHT,
-            tall_object_heights=_ENRICH_TALL_OBJECT_HEIGHTS,
+            wall_height=_ENCLOSED_WALL_HEIGHT,
+            tall_object_heights=_ENCLOSED_TALL_OBJECT_HEIGHTS,
         ),
     )
     ceiling: RigidObjectCfg = _make_ceiling_surface_cfg()
 
 
 @configclass
-class StraferSceneCfg_ProcRoomPerceptionEnriched(StraferSceneCfg_ProcRoomPerception):
+class StraferSceneCfg_ProcRoomPerceptionEnclosed(StraferSceneCfg_ProcRoomPerception):
     """Perception (bridge/capture) scene with enclosure + a per-env fill light.
 
     The ceiling shades the single global DomeLight out of the room, so the
@@ -1652,7 +1763,7 @@ class StraferSceneCfg_ProcRoomPerceptionEnriched(StraferSceneCfg_ProcRoomPercept
     geometry-only and unaffected. Only the single-env perception path carries
     this light. The depth path's policy camera still force-includes an rgb
     channel (so the viewport/--video pipeline comes up) but gets no fill light —
-    under enclosure its debug RGB is lit only by what reaches the room past the
+    under the ceiling its debug RGB is lit only by what reaches the room past the
     walls, which leaves the overhead recording legible and the floor dark. The
     depth observation it trains on is unaffected. Intensity is a debug-RGB fill,
     not a training signal.
@@ -1660,8 +1771,8 @@ class StraferSceneCfg_ProcRoomPerceptionEnriched(StraferSceneCfg_ProcRoomPercept
 
     room_primitives: RigidObjectCollectionCfg = RigidObjectCollectionCfg(
         rigid_objects=build_proc_room_collection_cfg(
-            wall_height=_ENRICH_WALL_HEIGHT,
-            tall_object_heights=_ENRICH_TALL_OBJECT_HEIGHTS,
+            wall_height=_ENCLOSED_WALL_HEIGHT,
+            tall_object_heights=_ENCLOSED_TALL_OBJECT_HEIGHTS,
         ),
     )
     ceiling: RigidObjectCfg = _make_ceiling_surface_cfg()
@@ -1713,9 +1824,12 @@ class EventsCfg_ProcRoom_Realistic:
     randomize_difficulty = _RANDOMIZE_PROC_ROOM_DIFFICULTY
     generate_room = _GENERATE_PROC_ROOM
     reset_robot = _RESET_ROBOT_PROC_ROOM
+    add_payload_mass = _PAYLOAD_MASS_TERM
+    shift_payload_com = _PAYLOAD_COM_TERM
     randomize_friction = EventTerm(
-        func=mdp.randomize_friction, mode="reset",
-        params={"friction_range": (0.6, 1.2)},
+        func=mdp.randomize_wheel_grip, mode="reset",
+        params={"grip_range": (0.55, 0.85), "floor_friction": _FLOOR_FRICTION, "dynamic_ratio": 0.9,
+                "chassis_mode": "same", "chassis_friction": _FLOOR_FRICTION, "chassis_friction_range": None},
     )
     randomize_mass = EventTerm(
         func=mdp.randomize_mass, mode="reset",
@@ -1727,11 +1841,12 @@ class EventsCfg_ProcRoom_Realistic:
     )
     randomize_d555_mount = EventTerm(
         func=mdp.randomize_d555_mount_offset, mode="reset",
-        params={"max_angle_deg": _D555_MOUNT_ANGLE_REAL_DEG},
+        params={"max_angle_deg": _D555_MOUNT_ANGLE_REAL_DEG, "max_translation_m": _D555_MOUNT_TRANSLATION_REAL_M},
     )
-    # Goal noise disabled for initial training (Phase 1).
-    # Re-enable with noise_std=0.15 for Phase 3 robustness hardening.
     randomize_subgoal_drift = _SUBGOAL_DRIFT_REAL
+    randomize_tf_age = _TF_AGE_REAL
+    randomize_d555_sensor = _D555_SENSOR_REAL
+    randomize_sensor_outages = _OUTAGES_REAL
 
 
 @configclass
@@ -1740,9 +1855,12 @@ class EventsCfg_ProcRoom_Robust:
     randomize_difficulty = _RANDOMIZE_PROC_ROOM_DIFFICULTY
     generate_room = _GENERATE_PROC_ROOM
     reset_robot = _RESET_ROBOT_PROC_ROOM
+    add_payload_mass = _PAYLOAD_MASS_TERM
+    shift_payload_com = _PAYLOAD_COM_TERM
     randomize_friction = EventTerm(
-        func=mdp.randomize_friction, mode="reset",
-        params={"friction_range": (0.3, 1.5)},
+        func=mdp.randomize_wheel_grip, mode="reset",
+        params={"grip_range": (0.40, 1.00), "floor_friction": _FLOOR_FRICTION, "dynamic_ratio": 0.9,
+                "chassis_mode": "same", "chassis_friction": _FLOOR_FRICTION, "chassis_friction_range": None},
     )
     randomize_mass = EventTerm(
         func=mdp.randomize_mass, mode="reset",
@@ -1754,41 +1872,40 @@ class EventsCfg_ProcRoom_Robust:
     )
     randomize_d555_mount = EventTerm(
         func=mdp.randomize_d555_mount_offset, mode="reset",
-        params={"max_angle_deg": _D555_MOUNT_ANGLE_ROBUST_DEG},
-    )
-    randomize_goal_noise = EventTerm(
-        func=mdp.randomize_goal_noise, mode="reset",
-        params={"command_name": "goal_command", "noise_std": 0.35},
+        params={"max_angle_deg": _D555_MOUNT_ANGLE_ROBUST_DEG, "max_translation_m": _D555_MOUNT_TRANSLATION_ROBUST_M},
     )
     randomize_subgoal_drift = _SUBGOAL_DRIFT_ROBUST
+    randomize_tf_age = _TF_AGE_ROBUST
+    randomize_d555_sensor = _D555_SENSOR_ROBUST
+    randomize_sensor_outages = _OUTAGES_ROBUST
 
 
-# Depth-enrichment event terms: un-pin difficulty to a room-mode range and feed
-# the generator the enrichment arguments. Used only by the enriched depth
-# variants; the vanilla terms above keep the generator defaults.
-_GENERATE_PROC_ROOM_ENRICHED = EventTerm(
+# The enclosed room's event terms: difficulty drawn on levels 4-7, and the
+# generator fed the enclosed room's arguments. Used by the depth variants on
+# ProcRoom; the base terms above keep the generator defaults.
+_GENERATE_PROC_ROOM_ENCLOSED = EventTerm(
     func=mdp.generate_proc_room,
     mode="reset",
     params={
         "collection_name": "room_primitives",
-        "wall_height": _ENRICH_WALL_HEIGHT,
-        "door_width_max": _ENRICH_DOOR_WIDTH_MAX,
-        "span_max": _ENRICH_SPAN_MAX,
-        "max_span_sum": _ENRICH_MAX_SPAN_SUM,
-        "clutter_wall_bias_prob": _ENRICH_CLUTTER_WALL_BIAS,
-        "robot_spawn_inflation_cells": _ENRICH_ROBOT_SPAWN_INFLATION,
+        "wall_height": _ENCLOSED_WALL_HEIGHT,
+        "door_width_max": _ENCLOSED_DOOR_WIDTH_MAX,
+        "span_max": _ENCLOSED_SPAN_MAX,
+        "max_span_sum": _ENCLOSED_MAX_SPAN_SUM,
+        "clutter_wall_bias_prob": _ENCLOSED_CLUTTER_WALL_BIAS,
+        "robot_spawn_inflation_cells": _ENCLOSED_ROBOT_SPAWN_INFLATION,
         "ceiling_entity_name": "ceiling",
-        "p_ceil": _ENRICH_P_CEIL,
-        "ceiling_height_range": _ENRICH_CEILING_HEIGHT_RANGE,
-        "tall_object_heights": _ENRICH_TALL_OBJECT_HEIGHTS,
-        "placement": _ENRICH_PLACEMENT,
+        "p_ceil": _ENCLOSED_P_CEIL,
+        "ceiling_height_range": _ENCLOSED_CEILING_HEIGHT_RANGE,
+        "tall_object_heights": _ENCLOSED_TALL_OBJECT_HEIGHTS,
+        "placement": _ENCLOSED_PLACEMENT,
     },
 )
 
-_RANDOMIZE_PROC_ROOM_DIFFICULTY_ENRICHED = EventTerm(
+_RANDOMIZE_PROC_ROOM_DIFFICULTY_ENCLOSED = EventTerm(
     func=mdp.randomize_proc_room_difficulty,
     mode="reset",
-    params={"min_level": _ENRICH_MIN_LEVEL, "max_level": _ENRICH_MAX_LEVEL},
+    params={"min_level": _ENCLOSED_MIN_LEVEL, "max_level": _ENCLOSED_MAX_LEVEL},
 )
 
 # Point the rendered policy camera through the mount offset the IMU
@@ -1802,21 +1919,21 @@ _JITTER_D555_CAMERA_PRIM = EventTerm(
 
 
 @configclass
-class EventsCfg_ProcRoom_Realistic_Enriched(EventsCfg_ProcRoom_Realistic):
-    """Realistic ProcRoom events with depth-enrichment generation (un-pinned
-    difficulty + enclosure/clutter/spawn enrichment) and the rendered camera
+class EventsCfg_ProcRoom_Realistic_Enclosed(EventsCfg_ProcRoom_Realistic):
+    """Realistic ProcRoom events for the enclosed room (difficulty on levels
+    4-7, the enclosed room's generator arguments) and the rendered camera
     carrying the mount offset; DR bands unchanged."""
-    randomize_difficulty = _RANDOMIZE_PROC_ROOM_DIFFICULTY_ENRICHED
-    generate_room = _GENERATE_PROC_ROOM_ENRICHED
+    randomize_difficulty = _RANDOMIZE_PROC_ROOM_DIFFICULTY_ENCLOSED
+    generate_room = _GENERATE_PROC_ROOM_ENCLOSED
     jitter_d555_camera_prim = _JITTER_D555_CAMERA_PRIM
 
 
 @configclass
-class EventsCfg_ProcRoom_Robust_Enriched(EventsCfg_ProcRoom_Robust):
-    """Robust ProcRoom events with depth-enrichment generation and the rendered
-    camera carrying the mount offset; DR bands unchanged."""
-    randomize_difficulty = _RANDOMIZE_PROC_ROOM_DIFFICULTY_ENRICHED
-    generate_room = _GENERATE_PROC_ROOM_ENRICHED
+class EventsCfg_ProcRoom_Robust_Enclosed(EventsCfg_ProcRoom_Robust):
+    """Robust ProcRoom events for the enclosed room and the rendered camera
+    carrying the mount offset; DR bands unchanged."""
+    randomize_difficulty = _RANDOMIZE_PROC_ROOM_DIFFICULTY_ENCLOSED
+    generate_room = _GENERATE_PROC_ROOM_ENCLOSED
     jitter_d555_camera_prim = _JITTER_D555_CAMERA_PRIM
 
 
@@ -1877,6 +1994,9 @@ _SUBGOAL_MAX_OFF_PATH_M = INFLATION_CELLS * GRID_RES  # 0.3 m
 # distance. The training workflow is train-on-robust, evaluate-on-realistic.
 _SUBGOAL_REAL_LOOKAHEAD_BAND = (0.9, 1.1)
 _SUBGOAL_ROBUST_LOOKAHEAD_BAND = (0.7, 1.3)
+# The subgoal command's replan period per tier (None plans once at reset), from the contract.
+_SUBGOAL_REAL_REPLAN_PERIOD_S = get_replan_period(REAL_ROBOT_CONTRACT)
+_SUBGOAL_ROBUST_REPLAN_PERIOD_S = get_replan_period(ROBUST_TRAINING_CONTRACT)
 
 
 @configclass
@@ -1998,13 +2118,44 @@ class RewardsCfg_ProcRoom_Subgoal_Depth(RewardsCfg_ProcRoom_Subgoal):
     )
 
 
+# The subgoal episode's time-out. The reference scale and the turn rate are the deploy node's speed cap: NAV_VEL_SCALE
+# of the chassis maximum, and its angular speed NAV_ANGULAR_VEL. 11.87 s + 1.53 s per metre of the installed path are
+# measured, not derived: a trained policy's completion bound under that cap (a least-squares slope in the arc, and the
+# intercept that puts 99 % of completions under it). The planned path's total turning is added as an in-place turn at
+# the turn rate; below the reference scale the whole bound stretches by reference / s. A retune of the node's caps
+# moves the two derived values and fails the time-out's tests, which pin all four, until the bound is measured again
+# at the new cap. The limit is never below the env's episode length, and above it never past the larger of that and
+# POLICY_MISSION_TIMEOUT_S, the node's bound on one goal.
+_SUBGOAL_TIME_OUT_INTERCEPT_S = 11.87
+_SUBGOAL_TIME_OUT_PER_M_S = 1.53
+_SUBGOAL_TIME_OUT_TURN_RATE_RAD_S = NAV_ANGULAR_VEL
+_SUBGOAL_TIME_OUT_REFERENCE_SCALE = NAV_VEL_SCALE
+
+
 @configclass
 class TerminationsCfg_ProcRoom_Subgoal(TerminationsCfg):
     """Terminations for the ProcRoom subgoal objective.
 
     Episodes end on path completion, off-path divergence, sustained
-    collision (ProcRoom-tight threshold), robot flip, or timeout.
+    collision (ProcRoom-tight threshold), robot flip, or a time-out scaled to
+    the path's length and turning and the episode's speed cap (``time_out``,
+    which replaces the inherited fixed one under the same name and stays a
+    time-out).
     """
+
+    time_out = DoneTerm(
+        func=mdp.path_time_out,
+        time_out=True,
+        params={
+            "command_name": "goal_command",
+            "action_name": "wheel_velocities",
+            "intercept_s": _SUBGOAL_TIME_OUT_INTERCEPT_S,
+            "time_per_m_s": _SUBGOAL_TIME_OUT_PER_M_S,
+            "turn_rate_rad_s": _SUBGOAL_TIME_OUT_TURN_RATE_RAD_S,
+            "reference_speed_scale": _SUBGOAL_TIME_OUT_REFERENCE_SCALE,
+            "ceiling_s": POLICY_MISSION_TIMEOUT_S,
+        },
+    )
 
     path_complete = DoneTerm(
         func=mdp.path_complete,

@@ -28,9 +28,11 @@ from strafer_shared.constants import (
     DEPTH_WIDTH,
     PERCEPTION_HEIGHT,
     PERCEPTION_WIDTH,
+    WHEEL_AXIS_SIGNS,
 )
 from strafer_shared.mecanum_kinematics import INVERSE_KINEMATIC_MATRIX
 
+from .d555_sensor import sensor_frame
 from .subgoal_drift import drift_referent
 
 # XYZW quaternion component indices (Isaac Lab 3.0 convention)
@@ -154,6 +156,25 @@ def _get_wheel_joint_indices(robot) -> list[int]:
     return robot._wheel_joint_indices
 
 
+_WHEEL_AXIS_SIGNS_TORCH_CACHE: dict[tuple[str, torch.dtype], torch.Tensor] = {}
+
+
+def _wheel_values(robot, values) -> torch.Tensor:
+    """The wheel joints' columns of a per-joint array, ``[FL, FR, RL, RR]``, in the motor frame.
+
+    Positive rolls a wheel forward, on every wheel, as the robot's encoders count. The USD's left drive axes point
+    -Y of ``body_link``, so a forward roll is a negative left joint value; ``WHEEL_AXIS_SIGNS`` turns it back, as the
+    action term does for its targets.
+    """
+    columns = wp.to_torch(values)[:, _get_wheel_joint_indices(robot)]
+    key = (str(columns.device), columns.dtype)
+    signs = _WHEEL_AXIS_SIGNS_TORCH_CACHE.get(key)
+    if signs is None:
+        signs = torch.tensor(WHEEL_AXIS_SIGNS, device=columns.device, dtype=columns.dtype)
+        _WHEEL_AXIS_SIGNS_TORCH_CACHE[key] = signs
+    return columns * signs
+
+
 def wheel_encoder_positions(
     env: ManagerBasedEnv,
     asset_cfg: SceneEntityCfg | None = None,
@@ -184,11 +205,8 @@ def wheel_encoder_positions(
     asset_name = asset_cfg.name if asset_cfg is not None else "robot"
     robot = env.scene[asset_name]
     
-    # Get indices for wheel joints only
-    wheel_indices = _get_wheel_joint_indices(robot)
-    
-    # Get joint positions for wheel joints only
-    joint_pos = wp.to_torch(robot.data.joint_pos)[:, wheel_indices]  # Shape: (num_envs, 4)
+    # The wheel joints' positions in the motor frame
+    joint_pos = _wheel_values(robot, robot.data.joint_pos)  # Shape: (num_envs, 4)
     
     # Convert radians to encoder ticks
     encoder_ticks = joint_pos * RADIANS_TO_ENCODER_TICKS
@@ -203,8 +221,10 @@ def wheel_encoder_velocities(
     env: ManagerBasedEnv,
     asset_cfg: SceneEntityCfg | None = None,
 ) -> torch.Tensor:
-    """Get wheel encoder velocities in ticks per second (RAW).
-    
+    """Get wheel encoder velocities in ticks per second (RAW), in the motor frame.
+
+    Positive rolls a wheel forward, on every wheel, as the robot's ``joint_states`` reports it.
+
     This represents what you'd compute from encoder tick deltas:
     velocity = (current_ticks - previous_ticks) / dt
     
@@ -224,11 +244,8 @@ def wheel_encoder_velocities(
     asset_name = asset_cfg.name if asset_cfg is not None else "robot"
     robot = env.scene[asset_name]
     
-    # Get indices for wheel joints only
-    wheel_indices = _get_wheel_joint_indices(robot)
-    
-    # Get joint velocities for wheel joints only
-    joint_vel = wp.to_torch(robot.data.joint_vel)[:, wheel_indices]  # Shape: (num_envs, 4)
+    # The wheel joints' velocities in the motor frame
+    joint_vel = _wheel_values(robot, robot.data.joint_vel)  # Shape: (num_envs, 4)
     
     # Convert rad/s to ticks/s (RAW - no normalization)
     encoder_vel = joint_vel * RADIANS_TO_ENCODER_TICKS
@@ -260,11 +277,8 @@ def wheel_encoder_deltas(
     asset_name = asset_cfg.name if asset_cfg is not None else "robot"
     robot = env.scene[asset_name]
     
-    # Get indices for wheel joints only
-    wheel_indices = _get_wheel_joint_indices(robot)
-    
-    # Get joint velocities for wheel joints and multiply by dt
-    joint_vel = wp.to_torch(robot.data.joint_vel)[:, wheel_indices]
+    # The wheel joints' velocities in the motor frame, times dt below
+    joint_vel = _wheel_values(robot, robot.data.joint_vel)
     dt = env.step_dt  # Environment step dt
     
     # Delta ticks = velocity * dt * conversion
@@ -316,6 +330,19 @@ def imu_angular_velocity(
     return ang_vel
 
 
+def _mount_lever_arm(env: ManagerBasedEnv, omega: torch.Tensor, translation: torch.Tensor) -> torch.Tensor:
+    """alpha x dr + omega x (omega x dr): the acceleration a housing moved by dr adds, in the body frame (the IMU's
+    frame is the body's), alpha the chassis body's angular acceleration and omega the IMU's rate."""
+    robot = env.scene["robot"]
+    index = getattr(env, "_d555_body_index", None)
+    if index is None:
+        index = robot.find_bodies("body_link")[0][0]
+        env._d555_body_index = index
+    quat = wp.to_torch(robot.data.body_quat_w)[:, index]
+    alpha = quat_apply_inverse(quat, wp.to_torch(robot.data.body_ang_acc_w)[:, index])
+    return torch.linalg.cross(alpha, translation) + torch.linalg.cross(omega, torch.linalg.cross(omega, translation))
+
+
 def imu_linear_acceleration(
     env: ManagerBasedEnv,
     sensor_cfg: SceneEntityCfg,
@@ -329,7 +356,10 @@ def imu_linear_acceleration(
 
     If ``env._d555_mount_quat`` exists (set by :func:`randomize_d555_mount_offset`),
     the reading is rotated into the slightly-misaligned mount frame, simulating
-    imperfect physical mounting of the D555 housing.
+    imperfect physical mounting of the D555 housing. If the offset also drew a
+    translation dr of the housing (``env._d555_mount_translation``), the reading
+    gains its lever arm, alpha x dr + omega x (omega x dr), with the chassis
+    body's angular acceleration and the sensor's rate, before that rotation.
 
     Note: Returns RAW values in m/s². Normalization should be handled via
     the ObservationTermCfg.scale parameter so that noise is applied to
@@ -344,6 +374,11 @@ def imu_linear_acceleration(
     """
     sensor: Imu = env.scene.sensors[sensor_cfg.name]
     lin_acc = wp.to_torch(sensor.data.lin_acc_b).clone()
+
+    # The housing's drawn translation from its nominal position adds its lever arm
+    translation = getattr(env, "_d555_mount_translation", None)
+    if translation is not None:
+        lin_acc = lin_acc + _mount_lever_arm(env, wp.to_torch(sensor.data.ang_vel_b), translation)
 
     # Apply D555 mount offset (if randomized)
     if hasattr(env, "_d555_mount_quat"):
@@ -409,8 +444,20 @@ def _drift_offsets(env: ManagerBasedEnv) -> torch.Tensor | None:
     return process.advance_to(env.common_step_counter)
 
 
-def _referent_body_xy(env: ManagerBasedEnv, command_name: str) -> torch.Tensor:
-    """True referent offset (x, y) in the robot's local frame, in metres.
+def _robot_pose(env: ManagerBasedEnv, perceived: bool) -> tuple[torch.Tensor, torch.Tensor]:
+    """The base pose (position, XYZW quaternion) a goal-shaped term projects the goal with: the live pose, or, for a
+    perceived term with the TF-age process on (``env._tf_age``), the pose its age in control steps old."""
+    robot = env.scene["robot"]
+    pos_w = wp.to_torch(robot.data.root_pos_w)
+    quat_w = wp.to_torch(robot.data.root_quat_w)  # (x, y, z, w) — XYZW (Isaac Lab 3.0)
+    process = getattr(env, "_tf_age", None)
+    if perceived and process is not None and process.enabled:
+        return process.observe(env.common_step_counter, pos_w, quat_w)
+    return pos_w, quat_w
+
+
+def _referent_body_xy(env: ManagerBasedEnv, command_name: str, perceived: bool = False) -> torch.Tensor:
+    """Referent offset (x, y) in the robot's local frame, in metres; perceived, through the aged base pose.
 
     Uses a full quaternion inverse rotation (matching TF2 on the real robot)
     rather than a yaw-only 2D rotation.  The world-frame displacement vector
@@ -420,9 +467,8 @@ def _referent_body_xy(env: ManagerBasedEnv, command_name: str) -> torch.Tensor:
     command = env.command_manager.get_command(command_name)
     goal_pos_w = command[:, :2]
 
-    robot = env.scene["robot"]
-    robot_pos_w = wp.to_torch(robot.data.root_pos_w)[:, :2]
-    robot_quat_w = wp.to_torch(robot.data.root_quat_w)  # (x, y, z, w) — XYZW (Isaac Lab 3.0)
+    robot_pos_w, robot_quat_w = _robot_pose(env, perceived)
+    robot_pos_w = robot_pos_w[:, :2]
 
     # World-frame displacement lifted to 3-D (z=0)
     rel_w = torch.zeros(robot_pos_w.shape[0], 3, device=robot_pos_w.device)
@@ -452,7 +498,7 @@ def goal_position_relative(
     Returns:
         Relative goal position (x, y) in robot's local frame. Shape: (num_envs, 2)
     """
-    rel_local = _referent_body_xy(env, command_name)
+    rel_local = _referent_body_xy(env, command_name, perceived)
     offsets = _drift_offsets(env) if perceived else None
     if offsets is None:
         return rel_local
@@ -479,14 +525,13 @@ def goal_distance(
         # projection otherwise. Taking the drifted range off the same vector
         # the offset and bearing come from matters more than that residual,
         # which is why the branch is skipped entirely at zero drift.
-        drifted = drift_referent(_referent_body_xy(env, command_name), offsets)
+        drifted = drift_referent(_referent_body_xy(env, command_name, perceived), offsets)
         return torch.norm(drifted, dim=-1, keepdim=True)
 
     command = env.command_manager.get_command(command_name)
     goal_pos_w = command[:, :2]
 
-    robot = env.scene["robot"]
-    robot_pos_w = wp.to_torch(robot.data.root_pos_w)[:, :2]
+    robot_pos_w = _robot_pose(env, perceived)[0][:, :2]
 
     distance = torch.norm(goal_pos_w - robot_pos_w, dim=-1, keepdim=True)
     return distance
@@ -516,8 +561,7 @@ def goal_heading_relative(
     command = env.command_manager.get_command(command_name)
     desired_heading = command[:, 2]
 
-    robot = env.scene["robot"]
-    robot_quat = wp.to_torch(robot.data.root_quat_w)
+    robot_quat = _robot_pose(env, perceived)[1]
     x, y, z, w = robot_quat[:, QX], robot_quat[:, QY], robot_quat[:, QZ], robot_quat[:, QW]
     robot_yaw = torch.atan2(2.0 * (w * z + x * y), 1.0 - 2.0 * (y * y + z * z))
 
@@ -553,15 +597,14 @@ def goal_heading_to_goal(
     """
     offsets = _drift_offsets(env) if perceived else None
     if offsets is not None:
-        drifted = drift_referent(_referent_body_xy(env, command_name), offsets)
+        drifted = drift_referent(_referent_body_xy(env, command_name, perceived), offsets)
         return torch.atan2(drifted[:, 1], drifted[:, 0]).unsqueeze(-1)
 
     command = env.command_manager.get_command(command_name)
     goal_pos_w = command[:, :2]
 
-    robot = env.scene["robot"]
-    robot_pos_w = wp.to_torch(robot.data.root_pos_w)[:, :2]
-    robot_quat = wp.to_torch(robot.data.root_quat_w)
+    robot_pos_w, robot_quat = _robot_pose(env, perceived)
+    robot_pos_w = robot_pos_w[:, :2]
     x, y, z, w = robot_quat[:, QX], robot_quat[:, QY], robot_quat[:, QZ], robot_quat[:, QW]
     robot_yaw = torch.atan2(2.0 * (w * z + x * y), 1.0 - 2.0 * (y * y + z * z))
 
@@ -578,25 +621,19 @@ def goal_heading_to_goal(
 def body_velocity_xy(env: ManagerBasedEnv) -> torch.Tensor:
     """Get body-frame (vx, vy) from encoder-derived forward kinematics.
 
-    Mirrors the real-robot signal chain: USD wheel-joint velocities (the
-    sim's encoder proxy) -> mecanum inverse kinematics -> body twist. On
+    Mirrors the real-robot signal chain: the wheel rates in the motor frame
+    (the encoder term) -> mecanum inverse kinematics -> body twist. On
     the Jetson, ``/strafer/odom`` is produced by the chassis driver from
     ``/strafer/joint_states.velocity`` via the same inverse-FK math; using
     that chain here keeps the policy's training-time signal distribution
     aligned with the deployment-time signal distribution rather than
     biased toward sim ground truth.
 
-    Encoder noise: this function returns the clean FK of the raw joint
-    velocity tensor. The ``wheel_encoder_velocities`` policy obs term
-    applies its ``noise=`` (an ``EncoderNoiseModel``) via Isaac Lab's
-    obs-manager AFTER the function returns, so that noise sample does
-    NOT propagate into ``body_velocity_xy``. The two policy-side terms
-    therefore see independent encoder noise channels even though both
-    are derived from the same upstream joint velocities. On the real
-    robot encoder noise and odom noise are the SAME physical noise
-    (one signal chain); closing that gap requires a per-tick noised-
-    ticks cache plus a policy/critic obs-function split, tracked as a
-    separate follow-up.
+    Encoder noise: this function returns the clean FK of the encoder term's
+    clean reading, which the critic reads. On the policy side its
+    ``noise=`` is a ``BodyVelocityNoiseModel``, which replaces it with the
+    FK of the encoder term's noised reading of the same control step, so
+    the two terms carry one noise chain, as on the robot.
 
     Args:
         env: The environment instance.
@@ -670,6 +707,7 @@ def depth_image(
     max_depth: float = DEPTH_MAX,
     nearfield_clip: float = DEPTH_MIN,
     nearfield_fill: float = DEPTH_NEARFIELD_FILL,
+    perceived: bool = True,
 ) -> torch.Tensor:
     """Get flattened depth image from D555 camera in RAW meters.
 
@@ -686,21 +724,29 @@ def depth_image(
     term downstream sees the policy grid either way.
 
     Nearfield handling:
-        The real D555 camera cannot resolve depth below ~0.4m.  In sim the near
-        clip is set to 0.01m so objects are still rendered at close range.  Any
-        pixel with depth < ``nearfield_clip`` is replaced with ``nearfield_fill``
-        — a small constant that signals "something very close" to the policy.
-        This prevents the camera from "seeing through" close objects (whose
-        clipped faces would otherwise reveal empty interiors or far walls) and
-        matches the real sensor's saturated near-field behavior.
+        The deploy node fills every block whose median is under 0.4 m
+        (``nearfield_clip``) with ``nearfield_fill``, a small constant that
+        signals "something very close"; this term does the same after the
+        same reduction. In sim the near clip is 0.01 m, so close objects still
+        render and the camera cannot "see through" their clipped faces. The
+        sensor itself returns depth nearer than 0.4 m down to its minimum
+        (0.244 m on the bench); nearer than that it returns none, which the
+        node reads far. Where the env has the stereo validity, the perceived
+        term writes those pixels far too, before the reduction.
 
     Args:
         env: The environment instance.
         sensor_cfg: Scene entity configuration for the camera sensor.
         max_depth: Maximum depth value for inf replacement and clamping.
-        nearfield_clip: Distance (m) below which depth is unreliable (D555 min range).
+        nearfield_clip: Block median (m) under which a cell reads ``nearfield_fill``: the deploy node's near-fill
+            threshold, not the sensor's minimum depth.
         nearfield_fill: Replacement value (m) for nearfield pixels. Should be small
             but nonzero so the policy distinguishes "close object" from "nothing".
+        perceived: Read the frame through the D555's stereo validity where the env
+            has a sensor process (``mdp.d555_sensor``): its invalid pixels are
+            written as the far clamp before the block median, as the deploy node
+            writes them. The privileged critic passes False and reads the clean
+            render.
 
     Returns:
         Flattened depth image in meters. Shape: (num_envs, height * width)
@@ -718,12 +764,22 @@ def depth_image(
         depth
     )
 
+    # The sensor's invalid pixels, at render resolution, before the reduction
+    process = getattr(env, "_d555_sensor", None)
+    if perceived and process is not None:
+        if tuple(depth.shape[1:3]) != (PERCEPTION_HEIGHT, PERCEPTION_WIDTH):
+            raise ValueError(
+                f"the stereo validity is computed at {PERCEPTION_HEIGHT}x{PERCEPTION_WIDTH}; "
+                f"the camera renders {depth.shape[1]}x{depth.shape[2]}"
+            )
+        depth, _ = sensor_frame(depth, process, env.common_step_counter)
+
     # Ordered as obs_pipeline.downsample_depth has it: after the non-finite
     # rescue, before the nearfield fill.
     depth = reduce_depth_to_policy_grid(depth)
 
-    # Nearfield fill: pixels closer than D555's min range get a saturated
-    # low value instead of their actual depth.  This prevents the policy
+    # Nearfield fill: a cell whose block median is under nearfield_clip (the
+    # deploy node's near-fill threshold) gets a saturated low value.  This prevents the policy
     # from seeing through clipped geometry and provides a "something very
     # close" signal that transfers to the real sensor.
     depth = torch.where(
@@ -752,7 +808,8 @@ def rgb_image(
     1. Noise is applied to normalized pixel values
     2. Output is already bounded, no additional scale needed
     
-    WARNING: RGB observations are very high dimensional (80*60*3 = 14400 dims).
+    WARNING: RGB observations are very high dimensional: the camera's render,
+    unreduced (640*360*3 = 691,200 dims for the policy camera).
     Consider using a CNN encoder or feature extractor for RGB-based policies.
     
     Preprocesses the RGB image by:

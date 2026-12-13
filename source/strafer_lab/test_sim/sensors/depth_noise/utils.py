@@ -92,6 +92,8 @@ def save_depth_image(
     Returns:
         Tuple of (depth_tensor, save_path) for further inspection
     """
+    import matplotlib
+    matplotlib.use("Agg")
     import matplotlib.pyplot as plt
 
     # Ensure output directory exists

@@ -10,17 +10,17 @@ scene's labeled metadata into the USD's `customData` and applies the
 description pipeline over teleop frames for VLM / CLIP fine-tune data
 prep, and (in sim-in-the-loop mode) bridges simulated sensor streams
 onto real robot ROS topics so the Jetson autonomy stack can drive the
-sim unchanged. It runs on the DGX Spark (aarch64, preferred) or a
-Windows workstation.
+sim unchanged. It runs on Linux, aarch64 or x86_64, or on Windows, with an
+NVIDIA GPU.
 
 ## Role in the system
 
 | Surface | Host | Consumes | Produces |
 |---|---|---|---|
-| RL training environments | DGX Spark / Windows GPU | Gym reset → step loop | PPO checkpoints under `logs/rsl_rl/strafer_navigation/` |
-| Synthetic-data pipeline | DGX Spark | Infinigen + teleop frames | Perception frames, scene metadata, VLM / CLIP SFT datasets |
-| Isaac Sim ROS 2 bridge | DGX Spark | `/cmd_vel` from LAN (Nav2 / rqt) | Simulated D555 + `/strafer/odom` + TF on the wire |
-| Sim-in-the-loop harness | DGX Spark | Jetson executor via `execute_mission` + mission metadata | LeRobot v3 datasets (one episode per mission, outcome-labelled) |
+| RL training environments | Linux (aarch64 or x86_64) or Windows, with an NVIDIA GPU | Gym reset → step loop | PPO checkpoints under `logs/rsl_rl/strafer_navigation/` |
+| Synthetic-data pipeline | Linux aarch64, with an NVIDIA GPU | Infinigen + teleop frames | Perception frames, scene metadata, VLM / CLIP SFT datasets |
+| Isaac Sim ROS 2 bridge | Linux (aarch64 or x86_64), with an NVIDIA GPU | `/cmd_vel` from LAN (Nav2 / rqt) | Simulated D555 + `/strafer/odom` + TF on the wire |
+| Sim-in-the-loop harness | Linux aarch64, with an NVIDIA GPU | Jetson executor via `execute_mission` + mission metadata | LeRobot v3 datasets (one episode per mission, outcome-labelled) |
 
 Sibling packages it interacts with:
 
@@ -33,7 +33,7 @@ Sibling packages it interacts with:
 
 - **Composed Gym environments** over three orthogonal axes — sensor stack × scene source × realism — registered as a small set of named variants (RL training: depth / no-cam, realistic / robust; capture: teleop / bridge / coverage). Capture variants take an operator-selectable sensor stack via `capture.py --sensors`. See Contracts below.
 - **Sim-to-real contract presets** (`tasks/navigation/sim_real_cfg.py`) — `IDEAL_SIM_CONTRACT`, `REAL_ROBOT_CONTRACT`, `ROBUST_TRAINING_CONTRACT` covering motor time constant, command delay, slew rate, IMU / encoder / depth noise, the temporal texture of the depth and command streams (holds and per-env observation age), and the drift of the SLAM frame the goal-shaped observations are read through.
-- **Mecanum motor model** (`assets/strafer.py`) — `DCMotorCfg` with torque-speed curve, paired with the three-layer action pipeline (command delay → slew rate limit → first-order motor dynamics filter) in `tasks/navigation/mdp/actions.py`.
+- **Mecanum motor model** (`assets/strafer.py`) — an `ImplicitActuatorCfg` velocity drive (damping 1000, effort capped flat at the stall torque; no torque-speed curve), paired with the action pipeline in `tasks/navigation/mdp/actions.py` (the twist and wheel-speed clamps, then command delay → command hold → slew rate limit → first-order motor lag).
 - **Synthetic-data pipeline** — Infinigen scene generation orchestrator, scene metadata extractor, and the harness capture drivers writing the canonical LeRobot v3 training corpus (the legacy description / SFT-prep / CLIP-CSV scripts are retired under `scripts/retired/`).
 - **Isaac Sim ROS 2 bridge** (`bridge/`) — config + OmniGraph builder that wires simulated sensors onto the real robot's ROS topic names. Runs inside Kit via `isaacsim.ros2.bridge`.
 - **Sim-in-the-loop harness** (`sim_in_the_loop/`) — pure-Python orchestrator with injectable env / mission-API / recorder adapters. Submits Jetson missions and records one LeRobot v3 episode per mission (RGB video, depth sidecars, normalized `/cmd_vel` actions, Replicator detections columns, outcome + hard-negative metadata) via `BridgeLeRobotRecorder` → `StraferLeRobotWriter`.
@@ -44,23 +44,33 @@ Sibling packages it interacts with:
 ### Gym environment registry (`strafer_lab.tasks.navigation`)
 
 Registration happens in `tasks/navigation/__init__.py` via `gym.register`. Each
-variant is composed over three orthogonal axes — sensor stack × scene source ×
-realism — in `tasks/navigation/composed_env_cfg.py`. RL variants have a fixed
+variant is composed over four orthogonal axes — sensor stack × scene source ×
+realism × objective — in `tasks/navigation/composed_env_cfg.py`. RL variants have a fixed
 sensor stack (the obs contract a trained policy was fit against); capture
 variants take an operator-selectable stack via `capture.py --sensors`.
 
-| Family | Gym ID | sensors | scene | realism | Obs dims |
-|---|---|---|---|---|---|
-| RL | `Isaac-Strafer-Nav-RLDepth-Real-v0` | depth policy | ProcRoom | Realistic | 4,819 |
-| RL | `Isaac-Strafer-Nav-RLDepth-Robust-v0` | depth policy | ProcRoom | Robust | 4,819 |
-| RL | `Isaac-Strafer-Nav-RLNoCam-v0` | none | ProcRoom | Realistic | 19 |
-| Capture | `Isaac-Strafer-Nav-Capture-Teleop-v0` | rgb_full (default) | Infinigen | Realistic | — |
-| Capture | `Isaac-Strafer-Nav-Capture-Bridge-v0` | rgb_full+depth_full+depth_policy (default) | Infinigen | Realistic | — |
-| Capture | `Isaac-Strafer-Nav-Capture-Coverage-v0` | rgb_full+depth_full (default) | Infinigen | Realistic | — |
+| Family | Gym ID | sensors | scene | realism | objective | Obs dims |
+|---|---|---|---|---|---|---|
+| RL | `Isaac-Strafer-Nav-RLDepth-Real-v0` | depth policy | ProcRoom, enclosed | Realistic | goal | 3,619 |
+| RL | `Isaac-Strafer-Nav-RLDepth-Robust-v0` | depth policy | ProcRoom, enclosed | Robust | goal | 3,619 |
+| RL | `Isaac-Strafer-Nav-RLDepth-Subgoal-Real-v0` | depth policy | ProcRoom, enclosed | Realistic | subgoal | 3,619 |
+| RL | `Isaac-Strafer-Nav-RLDepth-Subgoal-Robust-v0` | depth policy | ProcRoom, enclosed | Robust | subgoal | 3,619 |
+| RL | `Isaac-Strafer-Nav-RLNoCam-v0` | none | ProcRoom, open-top | Realistic | goal | 19 |
+| RL | `Isaac-Strafer-Nav-RLNoCam-Subgoal-Real-v0` | none | ProcRoom, open-top | Realistic | subgoal | 19 |
+| RL | `Isaac-Strafer-Nav-RLNoCam-Subgoal-Robust-v0` | none | ProcRoom, open-top | Robust | subgoal | 19 |
+| RL | `Isaac-Strafer-Nav-RLNoCam-Subgoal-Robust-GRU-v0` | none (recurrent runner) | ProcRoom, open-top | Robust | subgoal | 19 |
+| Capture | `Isaac-Strafer-Nav-Capture-Teleop-v0` | rgb_full (default) | Infinigen | Realistic | goal | — |
+| Capture | `Isaac-Strafer-Nav-Capture-Bridge-v0` | rgb_full+depth_full+depth_policy (default) | Infinigen | Realistic | goal | — |
+| Capture | `Isaac-Strafer-Nav-Capture-Bridge-ProcRoom-v0` | rgb_full+depth_full+depth_policy (default) | ProcRoom, enclosed | Realistic | goal | — |
+| Capture | `Isaac-Strafer-Nav-Capture-Coverage-v0` | rgb_full+depth_full (default) | Infinigen | Realistic | goal | — |
 
-Add the `-Play-v0` suffix to an RL ID to get its evaluation variant (fewer
-envs): `Isaac-Strafer-Nav-RLDepth-Real-Play-v0`,
-`Isaac-Strafer-Nav-RLDepth-Robust-Play-v0`, `Isaac-Strafer-Nav-RLNoCam-Play-v0`.
+Each RL ID but the GRU one has a `-Play-v0` twin for evaluation (fewer envs),
+e.g. `Isaac-Strafer-Nav-RLDepth-Subgoal-Robust-Play-v0`; the GRU arm's is
+`Isaac-Strafer-Nav-RLNoCam-Subgoal-Real-Play-GRU-v0`. 20 IDs in all.
+
+On ProcRoom the sensor stack selects the room: a stack carrying the policy
+depth camera composes the enclosed room (2.7 m walls, a ceiling, the enclosed
+room's generator arguments), and a camera-free stack the open-top room.
 
 ### Observation vector (15-19D proprioceptive base, optionally + depth + RGB)
 
@@ -74,25 +84,19 @@ envs): `Isaac-Strafer-Nav-RLDepth-Real-Play-v0`,
 | Goal heading | 1 | Angular error |
 | Body velocity | 2 | `(vx, vy)` |
 | Last action | 3 | Previous `[vx, vy, omega]` |
-| Depth image (optional) | 4,800 | D555 depth 80×60, normalized |
-| RGB image (optional) | 14,400 | D555 RGB 80×60×3, normalized |
+| Depth image (optional) | 3,600 | D555 depth, reduced to the 80×45 policy grid, normalized |
+| RGB image (optional) | 691,200 | the policy camera's 640×360×3 render, unreduced, in [0, 1]; no registered ID observes it |
 
 ### Sim-to-real contract presets
 
-| Parameter | Ideal | Realistic | Robust |
-|---|---|---|---|
-| Motor dynamics | Disabled | τ=50ms, range [30, 80]ms | τ=60ms, range [20, 100]ms |
-| Command delay | 0 steps | 1 step, range [0, 2] | 1 step, range [0, 4] |
-| Slew rate limit | ∞ | 100 rad/s² | 80 rad/s² |
-| Control jitter | 0 % | ±5 % | ±10 % |
-| IMU accel noise density | 0 | 0.0098 m/s²/√Hz | 0.015 m/s²/√Hz |
-| IMU gyro noise density | 0 | 0.00024 rad/s/√Hz | 0.00036 rad/s/√Hz |
-| Encoder velocity noise σ | 0 | 0.02 | 0.05 |
-| Depth disparity noise | 0 | 0.08 px | 0.16 px |
-| Sensor failure events | Disabled | Disabled | Enabled |
-| Domain randomization | 0× | 1× | 1.5× |
+The realism tier, `ideal` (nothing), `real` (the realistic tier) or `robust`, sets every perturbation training applies to
+the actuation, the sensors and the world. The action term, the sensor noise and the subgoal-frame drift come from the
+contracts in `tasks/navigation/sim_real_cfg.py`; the world's draws, the motor strength, the mount angle and the
+lookahead bands are per-tier values in `tasks/navigation/strafer_env_cfg.py`. What each
+perturbation models on the deployed robot, its value per tier and its basis are in
+[`docs/context/training-realism.md`](../../docs/context/training-realism.md).
 
-Full actuator and sensor tuning methodology is in [`docs/SIM_TO_REAL_TUNING_GUIDE.md`](../../docs/SIM_TO_REAL_TUNING_GUIDE.md).
+The interim actuator and sensor tuning guide is [`docs/guides/SIM_TO_REAL_TUNING_GUIDE.md`](../../docs/guides/SIM_TO_REAL_TUNING_GUIDE.md).
 
 ### Policy I/O contract
 
@@ -100,8 +104,8 @@ Lives in `strafer_shared.policy_interface` — the single source of truth for ho
 
 ```python
 PolicyVariant.NOCAM   # 19 dims, proprioceptive only
-PolicyVariant.DEPTH   # 4,819 dims, + depth
-# (Full 19,219-dim variant exists but is not the sim-to-real MVP target.)
+PolicyVariant.DEPTH   # 3,619 dims, + depth (19 + 80×45)
+# NOCAM_SUBGOAL (19) and DEPTH_SUBGOAL (3,619) share these layouts; no variant carries RGB.
 
 assemble_observation(raw, variant)    # normalize + concatenate raw sensor values
 interpret_action(action)               # [-1, 1] → physical (vx, vy, omega)
@@ -113,7 +117,7 @@ If the Isaac-side observation layout changes, `strafer_shared.policy_interface` 
 ### Scripts and tools inventory
 
 Grouped by the placement rule (see
-[`conventions.md` → Script and tool placement](../../docs/tasks/context/conventions.md#script-and-tool-placement)):
+[`conventions.md` → Script and tool placement](../../docs/context/conventions.md#script-and-tool-placement)):
 runnable scripts under `scripts/`, importable modules under
 `strafer_lab.tools.*`, deprecated code under a sibling `retired/`.
 
@@ -121,20 +125,20 @@ runnable scripts under `scripts/`, importable modules under
 
 | Path | Purpose | Runtime |
 |---|---|---|
-| `scripts/train_strafer_navigation.py` | PPO training wrapper with video capture, resume, headless | IsaacLab |
+| `scripts/train_strafer_navigation.py` | PPO training wrapper with video capture, resume, headless. Writes `train_manifest.json` into the run directory at its start: the task ID, the git SHA and a dirty flag, the seed, env count and iterations, the wheel frame the weights trained in (none where any earlier leg records none), the command line, and the resume chain back to the first leg. A warm start keeps the wheel frame only if `--resume` names the checkpoint inside the source's run directory, beside its manifest; a copied checkpoint leaves it unknown, and the policy's export then carries no `wheel_frame` | IsaacLab |
 | `scripts/play_strafer_navigation.py` | Inference rollout from a checkpoint *or* an exported `.pt` (via `--policy`) — headed in the Kit viewport or headless with MP4 capture | IsaacLab |
 | `scripts/eval_cadence_emulation.py` | Closed-loop evaluation of a checkpoint under an emulated inference cadence — per-env schedules of held ticks (no inference, previous action re-issued, recurrent state frozen) and duplicate-depth ticks, scored on completion, along-track progress, and signed direction offset. Several profiles per session; `--profile measured` replays a temporal profile out of an inference-node observation dump | IsaacLab |
 | `scripts/test_strafer_env.py` | Motion-pattern smoke test (forward / strafe / rotate / circle / figure8) | IsaacLab |
-| `scripts/export_policy.py` | Convert an rsl_rl checkpoint to a deployable TorchScript `.pt` + (where supported) ONNX `.onnx`. Round-trips the artifact through `strafer_shared.policy_interface.load_policy()` and refuses to write if the deterministic-mean head wasn't frozen. Emits a JSON sidecar with variant, dimensions, source checkpoint, repo SHA, ONNX opset, `is_recurrent`, and `trained_period_s` | IsaacLab |
+| `scripts/export_policy.py` | Convert an rsl_rl checkpoint to a deployable TorchScript `.pt` + (where supported) ONNX `.onnx`. Round-trips the artifact through `strafer_shared.policy_interface.load_policy()` and refuses to write if the deterministic-mean head wasn't frozen. Emits a JSON sidecar with variant, dimensions, source checkpoint, repo SHA, ONNX opset and the ONNX file's sha256 (`model_sha256`), `is_recurrent`, `trained_period_s`, the export env (`env_id`) and, from the checkpoint run's manifest, the training env (`training_env_id`) and the manifest's file name (`training_manifest`), both `null` where the run wrote none, and the wheel frame the weights trained in (`wheel_frame`), left out where the manifest vouches for none | IsaacLab |
 | `scripts/benchmark_policy.py` | Median / p95 / p99 inference-latency stats on an exported artifact. Accepts an ONNX execution-provider preference list so the Jetson lane can record TRT-EP latency after rsync | pure-Python |
-| `scripts/capture.py` | Unified harness data-capture entry point (`--driver × --mission-source` cross-product per `harness-architecture.md`). Wires `(teleop, scene-metadata)` via `scripts/teleop_capture.py`, `(bridge, scene-metadata)` / `(bridge, queue)` via `scripts/run_sim_in_the_loop.py --mode harness`, and `(scripted, coverage)` via `scripts/coverage_capture.py`; the scripted `queue` / `captioner` cells raise `NotImplementedError` until those mission sources ship | Isaac Sim (drivers); pure-Python for argv validation |
+| `scripts/capture.py` | Unified harness data-capture entry point (`--driver × --mission-source` cross-product). Wires `(teleop, scene-metadata)` via `scripts/teleop_capture.py`, `(bridge, scene-metadata)` / `(bridge, queue)` via `scripts/run_sim_in_the_loop.py --mode harness`, and `(scripted, coverage)` via `scripts/coverage_capture.py`; the scripted `queue` / `captioner` cells raise `NotImplementedError` until those mission sources ship | Isaac Sim (drivers); pure-Python for argv validation |
 | `scripts/teleop_capture.py` | In-process Isaac Lab teleop driver. Boots `AppLauncher`, loads `Isaac-Strafer-Nav-Capture-Teleop-v0`, reads gamepad, drives `env.step()`, and writes a LeRobot v3 dataset via `StraferLeRobotWriter` | Isaac Sim, pygame, lerobot |
 | `scripts/coverage_capture.py` | In-process scripted coverage driver — the bulk-capture default. Boots `AppLauncher`, runs the trained RL subgoal-follower (`policy_interface.load_policy`) along a deterministic geometric coverage plan (`tools/coverage_plan.py`: every room visited from spread approach headings), and records a LeRobot v3 dataset with detections + the realized-mount-quat column + the embedded `scene_metadata` sidecar. The diverse same-place / different-heading views are the training signal, not goal-reaching demos | Isaac Sim, lerobot, torch |
 | `scripts/run_sim_in_the_loop.py` | Launch Isaac Sim with the ROS 2 bridge in `--mode bridge` (manual Nav2 drive) or `--mode harness` (walks scene-metadata targets or a `mission_queue.yaml` through the Jetson autonomy stack and records a LeRobot v3 dataset with detections + optional `--inject-bad-grounding` hard negatives) | Isaac Sim, `isaacsim.ros2.bridge`, lerobot, Jetson on LAN |
 | `scripts/bridge_harness_smoke.py` | Jetson-free Kit smoke of the bridge harness capture path: scripted-`/cmd_vel` sweep through the real harness + recorder + `StraferLeRobotWriter` (detections on), then asserts the round-tripped dataset (episodes/frames, depth sidecars, detections vocab, discard path). `make harness-smoke`. Does **not** exercise the ROS publishers or the live executor | Isaac Sim, lerobot |
 | `scripts/collect_demos.py` | Gamepad teleop recorder — writes one HDF5 group per episode (`obs` / `actions` / `rewards`). No training entry point reads this format today; demo-driven training consumes the teleop driver's LeRobot datasets instead. Shares the family-aware reader at `strafer_lab.tools.gamepad_reader` with the harness teleop driver | Isaac Sim |
 | `scripts/roller_bounce_probe.py` | Headless mecanum-roller contact diagnostic: spins in place across wheel speeds and logs chassis-z to quantify the high-yaw bounce. Exposes `--sim-hz` + PhysX solver knobs | IsaacLab |
-| `scripts/ceiling_sidedness_probe.py` | Headless one-way-ceiling check on the enriched rooms: records the policy camera's depth and RGB from inside the enclosure plus an overhead camera's ceiling pixel share, with `--ceiling` / `--face-culling` arms for the geometry and the RTX culling switch separately. `--compare` reads two recordings back with no Kit boot. The answer is renderer-build-specific — re-run it on an RTX / Isaac Sim upgrade | IsaacLab |
+| `scripts/ceiling_sidedness_probe.py` | Headless one-way-ceiling check on the enclosed rooms: records the policy camera's depth and RGB from inside the enclosure plus an overhead camera's ceiling pixel share, with `--ceiling` / `--face-culling` arms for the geometry and the RTX culling switch separately. `--compare` reads two recordings back with no Kit boot. The answer is renderer-build-specific — re-run it on an RTX / Isaac Sim upgrade | IsaacLab |
 | `scripts/prep_room_usds.py` | Orchestrate Infinigen scene generation (`generate`, `ingest`, `presets` subcommands) | IsaacLab + `INFINIGEN_ROOT`, `STRAFER_INFINIGEN_PYTHON` |
 | `scripts/postprocess_scene_usd.py` | Bake colliders + ceiling-light emitters into an Infinigen-exported USDC (called by `prep_room_usds.py`, or run manually) | IsaacLab (`pxr`) |
 | `scripts/generate_scenes_metadata.py` | Walk `Assets/generated/scenes/` and author the combined `scenes_metadata.json` with per-scene spawn points + floor top Z | IsaacLab (`pxr`) |
@@ -166,15 +170,16 @@ runnable scripts under `scripts/`, importable modules under
 | `build_mission_queue` | `build_mission_queue`, `load_scene_inputs`, `GeneratorConfig`, `SceneInputs` — the canonical `mission_queue.yaml` producer: connectivity-gated free-text missions with oracle waypoints (via the shared `plan_path`), pluggable LLM/VLM passes, cache keys. Run via `scripts/build_mission_corpus.py` |
 | `grounding_injection` | `plan_injection`, `InjectionPlan`, `resolve_target_room_idx` — hard-negative goal perturbation for `--inject-bad-grounding` |
 | `infinigen_label_parser` | Infinigen-specific semantic label normalization |
+| `train_manifest` | `build_train_manifest`, `write_train_manifest`, `read_manifest_for_checkpoint`, `resume_chain`, `code_revision` — the training run's `train_manifest.json` (Kit-free) |
 | `command_overlay` | `CommandOverlay`, `draw_command`, `draw_robot`, `project` — draws the goal, rolling subgoal and planned path, and the robot's footprint, onto recorded video frames from the command state and the robot pose. The command terms create no scene geometry, so no camera renders them; `play`, `train` and `test_strafer_env` wrap `RecordVideo` with it |
 
-**Deprecated** (`scripts/retired/`, `tools/retired/`) — retained for reference / mining, **not imported or invoked by any live entry point**; the harness brief deletes each as it supersedes it:
+**Deprecated** (`scripts/retired/`, `tools/retired/`) — retained for reference / mining, **not imported or invoked by any live entry point**; each is deleted when its successor ships:
 
 | Path | Superseded by |
 |---|---|
-| `scripts/retired/generate_descriptions.py` | captioner mission source in `harness-architecture.md` |
+| `scripts/retired/generate_descriptions.py` | the captioner mission source of `scripts/capture.py` (not built) |
 | `scripts/retired/prepare_vlm_finetune_data.py` | direct LeRobot v3 loading |
-| `scripts/retired/finetune_clip.py` | the `cotrained-retrieval-augmented` multi-task recipe |
+| `scripts/retired/finetune_clip.py` | a co-trained, retrieval-augmented multi-task recipe (not built) |
 | `tools/retired/dataset_export.py` | direct LeRobot v3 loading |
 
 **Isaac Sim subpackages** (require Kit runtime):
@@ -188,34 +193,62 @@ runnable scripts under `scripts/`, importable modules under
 
 ## Install
 
-### Linux (DGX Spark, aarch64 — preferred)
+### Linux (aarch64 or x86_64)
 
 `strafer_lab` runs in a conda env carrying Isaac Sim 6 and Isaac Lab
 `v3.0.0-beta2.patch1`, paired with a clone of Isaac Lab at that tag. `.env` names
 the pair (`CONDA_ENV`, `ISAACLAB`); everything below refers to it by role.
 
-Why each step is the way it is — the ordering hazards, what a rebuild does and
-does not reproduce — is in
-[`isaac-lab-upgrade-pra-2026-08-26`](../../docs/measurements/isaac-lab-upgrade-pra-2026-08-26/README.md).
-Read that if a step surprises you; otherwise run these in order.
+The order of the steps is part of the recipe, and each step's comment names the
+hazard it avoids. Run them in order.
 
-**Prereqs** (audited on `gx10-d1d8`):
+**Prereqs**, as audited on each architecture:
 
-| Item | Value |
-|---|---|
-| OS | Ubuntu 24.04 LTS (aarch64) |
-| GPU / driver | NVIDIA GB10 (Blackwell) / 580.82.09 |
-| CUDA | 13.0 (`/usr/local/cuda-13.0`) |
-| Python | 3.12 (Isaac Sim 6 requires `==3.12.*`) |
+| Architecture | OS | NVIDIA driver | CUDA |
+|---|---|---|---|
+| aarch64 | DGX OS 7.5.0 with the 7.6.0 update: Ubuntu 24.04.5 LTS | 580.196.07 | 13.0.3 at `/usr/local/cuda-13.0` |
+| x86_64 | Ubuntu 24.04.5 LTS | 580.196.07 | no system toolkit; the env's pip packages carry the CUDA 13 runtime |
+
+Both build the env on Python 3.12 (Isaac Sim 6 requires `==3.12.*`), with
+conda from Miniforge (conda-forge, so no Anaconda terms of service to accept) at
+`~/miniconda3`, the Makefile's default `CONDA_ROOT`.
 
 ```bash
 # nlopt, quadprog and imgui-bundle build from source on aarch64. isaaclab.sh
 # installs most of this itself via apt; doing it first keeps the build
-# non-interactive.
+# non-interactive. ffmpeg: torchcodec, LeRobotDataset's video decoder, loads a
+# system FFmpeg (4 to 9).
 sudo apt-get install -y cmake swig build-essential python3.12-dev \
   libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev \
-  libxkbcommon-dev libgl1-mesa-dev libopengl-dev libglx-dev
+  libxkbcommon-dev libgl1-mesa-dev libopengl-dev libglx-dev ffmpeg
 ```
+
+**x86_64.** The recipe needs three changes on x86_64, none of which aarch64
+needs:
+
+- Steps 3 and 11 add `--extra-index-url https://pypi.org/simple`. Under the
+  constraint file (`PIP_CONSTRAINT`, below) the cu130 index alone cannot satisfy
+  every pin on x86_64: step 3 needs `Jinja2` 3.1.5, and that index carries only
+  3.1.6 there. The `+cu130` wheels still come from the cu130 index, the only one
+  that has them.
+- `PIP_CONSTRAINT` names a copy of the constraint file without its
+  `nlopt==2.6.2` line, so rule 2's convergence reads the copy too. That pin is
+  Isaac Lab's aarch64 workaround; PyPI has 2.6.2 only as source, whose build
+  fails on x86_64, so the 2.11.0 wheel that step 6 installs stays. Nothing in
+  this repository imports nlopt.
+- After step 12, the CUDA 12 libraries that step 6 leaves behind are removed.
+  Its transient torch 2.10.0 brings 15 `nvidia-*-cu12` packages; four share
+  library files with their CUDA 13 counterparts, and NCCL's copy of
+  `nvidia/nccl/lib/libnccl.so.2` stops torch importing
+  (`undefined symbol: ncclDevCommDestroy`). Uninstall the 15, then
+  force-reinstall `nvidia-cudnn-cu13`, `nvidia-cusparselt-cu13`,
+  `nvidia-nccl-cu13` and `nvidia-nvshmem-cu13` with `--no-deps` at their pinned
+  versions. `pip list | grep -- -cu12` then prints nothing, as on aarch64.
+
+The x86_64 environment also holds eight distributions that the aarch64 one
+lacks and the constraint file does not list: Isaac Lab requires `usd-core`,
+`pytetwild`, `isaacteleop` and `dex-retargeting` on x86_64 only, and step 6
+installs them with four of their dependencies. All eight stay.
 
 **Build.** `$ENV` is the name you gave `CONDA_ENV`; `$CLONE` the path in
 `ISAACLAB`.
@@ -330,9 +363,8 @@ printing the other two. Do not "fix" it.
 **Reproducing this exact set.** The commands above pin about fifteen packages;
 the rest are whatever the resolver returns on the day.
 [`constraints-isaac-lab.txt`](constraints-isaac-lab.txt) holds
-the resolved versions of the environment
-[`isaac-lab-upgrade-stage3-2026-08-23`](../../docs/measurements/isaac-lab-upgrade-stage3-2026-08-23/README.md)
-validated. Three rules make it work, and none of them is optional:
+the resolved versions of the environment this stack was validated in. Three
+rules make it work, and none of them is optional:
 
 ```bash
 export PIP_CONSTRAINT=$PWD/source/strafer_lab/constraints-isaac-lab.txt
@@ -351,7 +383,7 @@ export PIP_CONSTRAINT=$PWD/source/strafer_lab/constraints-isaac-lab.txt
    env -u PIP_CONSTRAINT ./isaaclab.sh --install mimic,newton,visualizer
    pip install --no-deps --index-url https://pypi.org/simple \
        --extra-index-url https://download.pytorch.org/whl/cu130 \
-       -r <(grep -E '^[A-Za-z0-9._-]+==' source/strafer_lab/constraints-isaac-lab.txt)
+       -r <(grep -E '^[A-Za-z0-9._-]+==' "$PIP_CONSTRAINT")
    ```
 
    `--no-deps` is what makes this work: it sets each package to its pinned
@@ -368,16 +400,15 @@ export PIP_CONSTRAINT=$PWD/source/strafer_lab/constraints-isaac-lab.txt
    final versions come from the recipe's own ordering, which is why they need no
    constraint.
 
-This was run: the recipe above, with these three rules, built from an empty conda
-env into **300 distributions with all 282 pinned versions identical** to the
-environment the constraints came from — the only difference being the two
-editable lines, which carry the working-tree revision rather than an environment
-fact. The logs are in
-[`isaac-lab-upgrade-pra-2026-08-26`](../../docs/measurements/isaac-lab-upgrade-pra-2026-08-26/README.md).
+This was run on aarch64: the recipe above, with these three rules, built from an
+empty conda env into **300 distributions with all 282 pinned versions
+identical** to the environment the constraints came from — the only difference
+being the two editable lines, which carry the working-tree revision rather than
+an environment fact.
 
-**DGX Spark limitations** (Isaac Sim aarch64 build): no SkillGen, no OpenXR, no
+**aarch64 limitations** (Isaac Sim's aarch64 build): no SkillGen, no OpenXR, no
 JAX-GPU, no Livestream — none affect `strafer_lab`. `nvidia-smi` reports VRAM as
-`[N/A]` because the GB10 shares unified memory with the CPU; watch `free -h` for
+`[N/A]` because the GPU shares unified memory with the CPU; watch `free -h` for
 memory pressure at high `--num_envs` instead.
 
 For the Infinigen-only conda env (`env_infinigen`, aarch64 source-built
@@ -394,14 +425,15 @@ cd C:\Workspace
 python -m pip install -e source/strafer_lab source/strafer_shared
 ```
 
-Three environments partition the DGX stack — the Isaac Sim / Isaac Lab conda
-env (this package), `.venv_vlm` (the VLM + planner services), and
+Three environments partition the off-robot stack — the Isaac Sim / Isaac Lab
+conda env (this package), `.venv_vlm` (the VLM + planner services), and
 `env_infinigen` (scene-gen, Python 3.11). `isaacsim-core` pins torch to an exact
 version, so the Isaac Lab env's torch is not free to move at all; `.venv_vlm`
 tracks its own. The two currently share a torch minor and differ only in the
 CUDA build.
-The full table, the why-separate rationale, and each recreate recipe live in
-[`repo-topology.md` → Python environments (DGX)](../../docs/tasks/context/repo-topology.md#python-environments-dgx).
+The full table, the hosts that carry each, the why-separate rationale, and each
+recreate recipe live in
+[`repo-topology.md` → Python environments](../../docs/context/repo-topology.md#python-environments).
 
 ## Run
 
@@ -415,13 +447,13 @@ python -c "import strafer_lab; import gymnasium as gym; \
 ### Train a PPO policy (DGX / Linux)
 
 ```bash
-cd /home/zachoines/Workspace/Sim2RealLab
+cd ~/Workspace/Sim2RealLab
 
 # NoCam Realistic (19 obs dims, fastest; recommended first run)
 ../IsaacLab/isaaclab.sh -p source/strafer_lab/scripts/train_strafer_navigation.py \
     --env Isaac-Strafer-Nav-RLNoCam-v0 --num_envs 512 --headless
 
-# Depth Realistic (4,819 obs dims; cameras auto-enabled)
+# Depth Realistic (3,619 obs dims; cameras auto-enabled)
 ../IsaacLab/isaaclab.sh -p source/strafer_lab/scripts/train_strafer_navigation.py \
     --env Isaac-Strafer-Nav-RLDepth-Real-v0 --num_envs 32 --headless
 
@@ -441,7 +473,7 @@ cd /home/zachoines/Workspace/Sim2RealLab
     --resume logs/rsl_rl/strafer_navigation/run_XXXXX/model_500.pt
 ```
 
-Windows equivalents use `.\IsaacLab\isaaclab.bat` and the `C:\Workspace` paths. Checkpoints land in `logs/rsl_rl/strafer_navigation/<timestamp>/`. TensorBoard:
+Windows equivalents use `.\IsaacLab\isaaclab.bat` and the `C:\Workspace` paths. Checkpoints land in `logs/rsl_rl/strafer_navigation/run_<timestamp>/`, beside the run's `train_manifest.json`. TensorBoard:
 
 ```bash
 tensorboard --logdir logs/rsl_rl/strafer_navigation
@@ -538,7 +570,7 @@ Jetson side (either mode) launches `bringup_sim_in_the_loop.launch.py` from [`st
 
 **Simulation is the source of truth for physics, noise, and observation layout.** Every constant the real robot uses (wheel radius, PID, encoder PPR, velocity limits) lives in `strafer_shared.constants` and is imported by both sides. The sim-to-real "envelope" is the `Realistic` / `Robust` preset — if the real hardware falls within that envelope, the policy transfers.
 
-**Four-layer actuator pipeline models real-world imperfections.** Command delay (USB serial latency) → command hold (a control step that publishes nothing, so the chassis re-executes its last command) → slew rate limiting (motor + gearbox inertia) → first-order motor dynamics filter (combined electrical + mechanical τ). The filter's time constant is the single most important sim-to-real parameter; target real τ in `[20, 100]` ms to stay inside the Robust envelope. Delay and hold are different failure modes: a delay shifts a command in time, a hold repeats it.
+**Four-layer actuator pipeline models real-world imperfections.** Command delay (USB serial latency) → command hold (a control step that publishes nothing, so the chassis re-executes its last command) → slew rate limiting (motor + gearbox inertia) → first-order motor dynamics filter (combined electrical + mechanical τ). The motor lag is the single most important sim-to-real parameter; its trained value per tier is in [`docs/context/training-realism.md`](../../docs/context/training-realism.md). Delay and hold are different failure modes: a delay shifts a command in time, a hold repeats it.
 
 **The policy contract is hermetic.** `strafer_shared.policy_interface.assemble_observation()` and `interpret_action()` are the only places observations and actions cross the boundary between Python / NumPy and the policy's `[-1, 1]` tensor space. The gym environment and the ROS inference node both go through them, never around them.
 
@@ -590,11 +622,8 @@ python -m pytest source/strafer_autonomy/tests/test_scene_labels.py \
 
 ## Deferred / known limitations
 
-Tracked in [`docs/DEFERRED_WORK.md`](../../docs/DEFERRED_WORK.md). Items currently open:
-
-- **Electronics masses in the USD** — RoboClaws, Jetson, buck converter, D555 camera meshes + masses are TODO in `source/strafer_lab/scripts/asset_authoring/setup_physics.py`. Without them, the simulated chassis inertia underestimates the real robot.
-- **`strafer_inference` Jetson package** — the deployment target for trained policies does not exist yet; see [`strafer_ros`](../strafer_ros/README.md) for the interface side.
-- **Goal position noise during final pre-deployment training** — for VLM-sourced goals, retrain with `goal_position_noise_std: 0.2-0.3 m` in `commands.py` to match Qwen2.5-VL-3B localization error; without this, the policy oscillates at deployment.
+Open and deferred items are tracked in the task repository's deferred-work list
+([`tasks-and-evidence.md`](../../docs/context/tasks-and-evidence.md)).
 
 ## References
 
@@ -602,6 +631,5 @@ Tracked in [`docs/DEFERRED_WORK.md`](../../docs/DEFERRED_WORK.md). Items current
 - [`source/strafer_ros/README.md`](../strafer_ros/README.md) — real-robot counterpart; consumes the same policy interface.
 - [`source/strafer_autonomy/README.md`](../strafer_autonomy/README.md) — Jetson executor that sim-in-the-loop drives.
 - [`source/strafer_vlm/README.md`](../strafer_vlm/README.md) — grounding service + LoRA fine-tuning tooling consuming datasets from this pipeline.
-- [`docs/SIM_TO_REAL_TUNING_GUIDE.md`](../../docs/SIM_TO_REAL_TUNING_GUIDE.md) — deep-dive actuator / sensor alignment procedure pairing sim presets with hardware measurements.
-- [`docs/INTEGRATION_SIM_IN_THE_LOOP.md`](../../docs/INTEGRATION_SIM_IN_THE_LOOP.md) — cross-host bridge runbook (Stage 2 covers `make sim-bridge` smoke-test gating this package).
-- [`docs/tasks/DEFERRED_WORK.md`](../../docs/tasks/DEFERRED_WORK.md) — open items.
+- [`docs/guides/SIM_TO_REAL_TUNING_GUIDE.md`](../../docs/guides/SIM_TO_REAL_TUNING_GUIDE.md) — deep-dive actuator / sensor alignment procedure pairing sim presets with hardware measurements.
+- [`docs/archived/INTEGRATION_SIM_IN_THE_LOOP.md`](../../docs/archived/INTEGRATION_SIM_IN_THE_LOOP.md) — cross-host bridge runbook (archived, not maintained; Stage 2 covers the `make sim-bridge` smoke test).

@@ -16,6 +16,8 @@ import math
 # Axles protrude 15.2mm from frame; wheels are 38mm wide (96mm diameter)
 WHEEL_RADIUS = 0.048  # meters (96mm diameter mecanum wheel)
 WHEEL_WIDTH = 0.038  # meters (38mm mecanum wheel width)
+# Rollers on each mecanum wheel, one roller-cover link each in the robot USD; a chassis with another wheel changes it.
+MECANUM_ROLLERS_PER_WHEEL = 10
 WHEEL_BASE = 0.336  # front-to-rear axle distance (meters, center-to-center)
 TRACK_WIDTH = 0.4132  # left-to-right axle distance (meters, center-to-center)
 
@@ -78,11 +80,22 @@ K = (WHEEL_BASE / 2.0) + (TRACK_WIDTH / 2.0)  # ~0.375 m (lever arm)
 MAX_ANGULAR_VEL = MAX_LINEAR_VEL / K  # ~4.19 rad/s
 
 # =============================================================================
-# Per-Wheel Sign Correction
-# Matches strafer_env_cfg.py wheel_axis_signs for [FL, FR, RL, RR]
+# Per-Wheel Sign Correction, [FL, FR, RL, RR]
+# The sim's USD drive axes point -Y of body_link on the left wheels, so a forward
+# roll is a negative left joint value. The sim multiplies its wheel targets and
+# its wheel readings by these signs, so both are in the motor frame, positive
+# forward on every wheel, as on the robot. The robot needs no sign correction.
 # =============================================================================
 
 WHEEL_AXIS_SIGNS = (-1.0, 1.0, -1.0, 1.0)
+
+# The frame a policy's wheel observations are in, recorded in the training run's
+# manifest as "wheel_frame" (where every leg of its resume chain trained in it)
+# and copied from it into the export sidecar. "motor": positive forward on every
+# wheel, as the robot's driver publishes them. A policy whose sidecar records
+# another frame, or none, was trained in a convention the robot does not use, or
+# in one that was not recorded, on at least one leg.
+POLICY_WHEEL_FRAME = "motor"
 
 # Wheel ordering: index 0=FL, 1=FR, 2=RL, 3=RR
 WHEEL_NAMES = ("front_left", "front_right", "rear_left", "rear_right")
@@ -96,7 +109,8 @@ WHEEL_JOINT_NAMES = ("wheel_1_drive", "wheel_2_drive", "wheel_3_drive", "wheel_4
 IMU_ACCEL_MAX = 156.96  # ±16g in m/s²
 IMU_GYRO_MAX = 34.9  # ±2000°/s in rad/s
 ENCODER_VEL_MAX = 3000.0  # Max ticks/sec (312 RPM ≈ 2796 ticks/s + margin)
-DEPTH_MIN = 0.4  # Min usable depth in meters (D555 stereo baseline limit)
+DEPTH_MIN = 0.4  # meters; a block median nearer than this takes DEPTH_NEARFIELD_FILL (the node's near fill;
+# the D555 returns depth below it down to its minimum, about 0.244 m, and none nearer)
 DEPTH_MAX = 6.0  # Max depth in meters
 
 BODY_VEL_MAX = 2.0  # Max body velocity in m/s (robot tops ~1.57 m/s, with margin)
@@ -121,14 +135,16 @@ CAMERA_OFFSET_Z = 0.25  # meters up from body_link
 # Policy depth input resolution (downsampled from the 640x360 perception
 # stream). 80x45 is 16:9, matching the real D555 / perception camera aspect.
 # Isaac Sim derives a camera's vertical FOV from its resolution aspect ratio
-# (square pixels), not from vertical_aperture, so 16:9 yields the sensor's real
-# ~56.4 deg VFOV. Both are 16:9, so deployment downsamples 640x360 -> 80x45 on
+# (square pixels), not from vertical_aperture, so 16:9 keeps the policy grid's
+# VFOV the stream's; the value follows from the focal length (58.5 deg at
+# D555_MEASURED_FOCAL_LENGTH_MM, which the camera factories build from; 56.4 deg
+# at the datasheet's D555_FOCAL_LENGTH_MM). Both are 16:9, so deployment downsamples 640x360 -> 80x45 on
 # an exact 8x integer block grid, which preserves the vertical FOV. The
 # reduction within each block is a median, not a mean -- see
 # obs_pipeline.downsample_depth.
 DEPTH_WIDTH = 80
 DEPTH_HEIGHT = 45
-DEPTH_CLIP_NEAR = 0.4  # meters — D555 stereo min range (real hardware limit)
+DEPTH_CLIP_NEAR = 0.4  # meters — the near end of the usable range, the node's near-fill threshold
 DEPTH_CLIP_FAR = 6.0  # meters
 DEPTH_SIM_CLIP_NEAR = 0.01  # meters — sim renders below D555 min range
 DEPTH_NEARFIELD_FILL = 0.2  # meters — replacement value for sub-0.4m pixels
@@ -160,6 +176,21 @@ PERCEPTION_HEIGHT = 360
 D555_FOCAL_LENGTH_MM = 1.93
 D555_HORIZONTAL_APERTURE_MM = 3.68
 
+# The real unit's measured focal length: fx = fy = 321.522 px at 640x360, as a
+# focal length over the datasheet aperture above (321.522 * 3.68 / 640 mm). Both
+# camera factories build from it; the datasheet focal length gives fx =
+# 335.652 px.
+D555_MEASURED_FX_PX = 321.522
+D555_MEASURED_FOCAL_LENGTH_MM = D555_MEASURED_FX_PX * D555_HORIZONTAL_APERTURE_MM / PERCEPTION_WIDTH
+
+# The D555's stereo baseline: 95 mm.
+D555_BASELINE_M = 0.095
+
+# The nearest depth the D555 returns: the bench sensor's nearest finite
+# return, near where a 126-disparity search ends at 640x360 (f·B / 126,
+# 0.242 m). Measured on the bench, not at the robot's mount height.
+D555_MIN_DEPTH_M = 0.244
+
 # D555 native frame rate. Both the color and the aligned depth streams
 # run at this rate on real hardware; the sim TiledCameraCfg uses the
 # derived period.
@@ -187,6 +218,11 @@ MAP_RESOLUTION = 0.05  # meters per cell — shared by RTAB-Map grid and Nav2 co
 # drift between the two lanes.
 SUBGOAL_LOOKAHEAD_M = 1.0
 
+# The subgoal generator node's replan period (replan_period_s): how often it requests a fresh path while the
+# inference node's goal telemetry is fresh. The sim's replanning, when enabled, re-roots its path on the same
+# period, so both read it here.
+SUBGOAL_REPLAN_PERIOD_S = 0.5
+
 # Goal-arrival radius shared across the same planner-follows seam: the
 # subgoal-tracking training env counts the path complete once the robot dwells
 # (parks) within this radius of the goal, and the deployed navigate_to_pose
@@ -205,6 +241,12 @@ GOAL_ARRIVAL_RADIUS_M = 0.30
 # when the policy has run out of time. Pin both references here so the two
 # cannot drift.
 POLICY_MISSION_TIMEOUT_S = 60.0
+
+# The inference node's staleness timeouts, in seconds: past them a source counts as stale and the node stops the
+# robot. OBS_TIMEOUT_S is the IMU's, the joint states' and odom's (obs_timeout_s), DEPTH_TIMEOUT_S the depth's
+# (depth_timeout_s). The sim's stale-source stop reads the same values.
+OBS_TIMEOUT_S = 0.2
+DEPTH_TIMEOUT_S = 0.5
 
 # Autonomous navigation velocity scaling (fraction of hardware max).
 # Hardware max is ~1.57 m/s / ~4.10 rad/s — too fast for indoor autonomy.
@@ -225,6 +267,21 @@ NAV_REVERSE_VEL = round(NAV_LINEAR_VEL * NAV_REVERSE_SCALE, 4)
 POLICY_SIM_DT = 1.0 / 120.0
 POLICY_DECIMATION = 4
 POLICY_PERIOD_S = POLICY_SIM_DT * POLICY_DECIMATION  # 1/30 s = 30 Hz
+
+# =============================================================================
+# Command watchdog
+# =============================================================================
+# The stop-on-silence window of the sim bridge's /cmd_vel watchdog. It mirrors the
+# robot's RoboClaw driver, whose own window is WATCHDOG_TIMEOUT_SEC in strafer_driver's
+# roboclaw_node.py. It is a stream-relative silence budget, counted in each side's own
+# clock: wall seconds on the robot, sim seconds in the bridge, where the policy tick
+# and the physics both run. So on both paths the watchdog trips after the same 15
+# missed policy ticks at 30 Hz, and the robot coasts the same distance in the world on
+# a stale command before it halts. It is not one wall-clock duration on both: a wall
+# window in the bridge would trip between healthy commands whenever the simulation
+# runs slower than real time.
+
+CMD_WATCHDOG_TIMEOUT_S = 0.5
 
 # =============================================================================
 # RoboClaw Motor Controllers

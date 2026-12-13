@@ -88,7 +88,7 @@ import strafer_lab.tasks  # noqa: F401 — registers Strafer tasks
 from isaaclab.envs.common import ViewerCfg
 from isaaclab_tasks.utils import parse_env_cfg
 
-from strafer_shared.constants import DEPTH_HEIGHT, DEPTH_WIDTH
+from strafer_shared.constants import DEPTH_HEIGHT, DEPTH_WIDTH, WHEEL_AXIS_SIGNS
 
 from strafer_lab.tools.gamepad_reader import (
     GamepadReader as _SharedGamepadReader,
@@ -504,7 +504,8 @@ def main():
 
             if episode_step % _diag_print_interval == 0:
                 rd = robot_asset.data
-                wv = wp.to_torch(rd.joint_vel)[0, _wheel_joint_ids].cpu().numpy()
+                # the wheels in the motor frame, positive forward on every wheel, as the observation reads them
+                wv = wp.to_torch(rd.joint_vel)[0, _wheel_joint_ids].cpu().numpy() * np.asarray(WHEEL_AXIS_SIGNS)
                 bv = wp.to_torch(rd.root_lin_vel_b)[0, :2].cpu().numpy()
                 print(f"    [diag] wheel_vel(rad/s)=[{wv[0]:+.2f},{wv[1]:+.2f},{wv[2]:+.2f},{wv[3]:+.2f}]"
                       f"  body_vel(m/s)=[vx={bv[0]:+.3f}, vy={bv[1]:+.3f}]"

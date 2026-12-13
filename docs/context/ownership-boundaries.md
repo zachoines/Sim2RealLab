@@ -5,8 +5,8 @@ Jetson lane, each owning a subset of it. A lane is a set of files, not
 a machine: an agent works in one lane on whichever host its task runs,
 and the hosts are listed in [`repo-topology.md`](repo-topology.md#hosts).
 **You do not edit files outside your lane**, and **you do not talk to
-an agent in the other lane directly** — the operator (the human user)
-relays observations between you.
+other agents directly** — the operator (the human user) relays
+observations between you.
 
 If a task brief is addressed to "Either" (`Owner: either`), work it in
 the lane the change lives in.
@@ -62,11 +62,11 @@ ad-hoc edits create sim-to-real drift.
 
 ## The peer-agent rule
 
-You do not ping the other agent directly. The operator may paste
-observations from one agent's session into the other's, or write a
-brief in `scratch_pad.md` / `dgx_scratch_pad.md` summarizing
-cross-lane context for you. Operate as if your peer is a black box
-whose lane you must not touch.
+You do not ping another agent directly, in your lane or the other.
+The operator may paste observations from one agent's session into
+another's, or write a brief in `scratch_pad.md` / `dgx_scratch_pad.md`
+summarizing cross-lane context for you. Operate as if every other
+agent is a black box, and touch no file outside your lane.
 
 When you write a task brief whose work crosses the boundary,
 either:

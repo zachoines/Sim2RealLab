@@ -129,7 +129,7 @@ limit for the bridged camera streams, not a free channel — see
 | Motor controllers | 2× RoboClaw ST 2x45A | USB serial, dual-controller addressing (0x80 / 0x81) |
 | Chassis | GoBilda Strafer v4 | 4-wheel mecanum platform |
 
-Windows GPU workstations can stand in for the DGX for Isaac Lab + VLM fine-tuning, though Isaac Sim on aarch64 only officially supports DGX Spark.
+An x86_64 GPU workstation can stand in for the DGX for Isaac Lab, on Linux as above or on Windows; a Windows one can also run the VLM fine-tuning. Isaac Sim on aarch64 only officially supports DGX Spark.
 
 ## Repository structure
 
@@ -392,7 +392,7 @@ commands across DGX / Jetson / operator workstation):
 
 **Sim-in-the-loop preserves topic names.** The Isaac Sim ROS 2 bridge publishes on the same topic names the real robot's Jetson stack publishes. Nav2, RTAB-Map, and the executor run unchanged against the simulator. Testing the Jetson side against sim costs zero code changes.
 
-**Durable agent-ownership split.** `strafer_ros` and the executor / CLI / ROS client are Jetson-owned. `strafer_vlm`, the planner service + deployment tooling, all of `strafer_lab`, and the semantic map are DGX-owned. `strafer_shared/constants.py` is append-only from the DGX side — new constants are safe; edits to existing ones could desync the two hosts.
+**Durable agent-ownership split.** `strafer_ros` and the executor / CLI / ROS client are Jetson-owned. `strafer_vlm`, the planner service + deployment tooling, all of `strafer_lab`, and the semantic map are DGX-owned. `strafer_shared/constants.py` is append-only from the DGX side — new constants are safe; edits to existing ones could desync the sim and the robot.
 
 ## Testing
 

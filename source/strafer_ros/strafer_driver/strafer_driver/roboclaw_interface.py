@@ -301,17 +301,26 @@ class RoboClawInterface:
         """Read motor 1 encoder count.
 
         Returns:
-            (count, status) -- count is unsigned int32, status is byte.
+            (count, status) -- count is signed int32, status is byte (bit 0
+            underflow, bit 1 direction, bit 2 overflow).
+
+        The manual (command 16) allows the 32-bit register to be read as either
+        unsigned or signed. Signed keeps a wheel that turns backward past its
+        power-up count continuous through zero: one tick back from zero reads -1, not
+        4,294,967,295. Each read stands alone. Unwrapping unsigned reads with the
+        status byte would need every read's predecessor, and a failed tick or a
+        reconnect loses it. A signed count wraps only past +/-2**31 ticks, about
+        four million wheel turns from power-up.
         """
         payload = self._retry(self._send_and_recv, CMD_READ_ENC_M1, b"", 5)
-        count = struct.unpack(">I", payload[:4])[0]
+        count = struct.unpack(">i", payload[:4])[0]
         status = payload[4]
         return count, status
 
     def read_encoder_m2(self) -> tuple[int, int]:
-        """Read motor 2 encoder count."""
+        """Read motor 2 encoder count, signed as in read_encoder_m1."""
         payload = self._retry(self._send_and_recv, CMD_READ_ENC_M2, b"", 5)
-        count = struct.unpack(">I", payload[:4])[0]
+        count = struct.unpack(">i", payload[:4])[0]
         status = payload[4]
         return count, status
 

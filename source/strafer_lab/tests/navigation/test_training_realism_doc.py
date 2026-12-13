@@ -429,6 +429,18 @@ def _():
     return {**_tiers(cell), "models": [], "basis": []}
 
 
+@row("IMU linear acceleration", {"design"})
+def _():
+    from strafer_lab.tasks.navigation.d555_cfg import D555_IMU_CLASS
+
+    def cell(t):
+        for name in (CAMERA[t], CAMERA_FREE[t]):
+            scene = _cfg(name).scene
+            assert str(scene.d555_imu.class_type) == D555_IMU_CLASS and scene.lazy_sensor_update, (t, name)
+        return [1]
+    return {**_tiers(cell), "models": [], "basis": [_c("real").decimation]}
+
+
 @row("IMU and encoder latency", {"design"})
 def _():
     def cell(t):
@@ -1042,9 +1054,10 @@ ANCHORS = {
     "events.py#L431": "def randomize_subgoal_drift", "events.py#L184": "class randomize_wheel_grip(",
     "events.py#L369": "def randomize_mass", "events.py#L776": "def reset_robot_proc_room",
     "noise_models.py#L188": "class IMUNoiseModel(", "noise_models.py#L360": "class EncoderNoiseModel(",
+    "step_mean_imu_kernels.py#L23": "def step_mean_imu_update_kernel(",
     "noise_models.py#L492": "class DepthNoiseModel(", "d555_noise.py#L91": "class D555NoiseCfg",
     "d555_sensor.py#L111": "def stereo_validity",
-    "observations.py#L47": "def reduce_depth_to_policy_grid", "d555_cfg.py#L145": "focal_length=",
+    "observations.py#L47": "def reduce_depth_to_policy_grid", "d555_cfg.py#L150": "focal_length=",
     "composed_env_cfg.py#L579": "num_rerenders_on_reset = 1", "planner.py#L251": "def perturb_waypoints(",
     "proc_room.py#L990": "def generate_proc_room", "sim_real_cfg.py#L883": "IDEAL_SIM_CONTRACT",
 }

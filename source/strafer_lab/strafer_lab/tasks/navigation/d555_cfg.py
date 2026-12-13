@@ -91,6 +91,11 @@ D555_CAMERA_OFFSET = (CAMERA_OFFSET_X, CAMERA_OFFSET_Y, CAMERA_OFFSET_Z)
 D555_CAMERA_ROT_ROS = (-0.5, 0.5, -0.5, 0.5)
 D555_IMU_ROT = (0.0, 0.0, 0.0, 1.0)  # identity, XYZW
 
+# The D555 IMU's sensor class, by import string so the cfg builds without Kit: the step-mean IMU reads the sensor
+# point's mean acceleration since its previous fill (one control step under the scene's lazy sensor update), as the
+# robot's D555 reports it at 1x. Isaac Lab's own sensor, ``ImuCfg``'s default, reads it at ``decimation`` times that.
+D555_IMU_CLASS = "strafer_lab.tasks.navigation.step_mean_imu:StepMeanImu"
+
 # Renderer frustum clip applied to the camera prim. Both ends are
 # sim-only and decoupled from the real D555's depth saturation limit.
 #
@@ -185,10 +190,17 @@ def make_d555_perception_camera_cfg() -> TiledCameraCfg:
     )
 
 
-def make_d555_imu_cfg() -> ImuCfg:
-    """Create the standard Strafer D555 IMU config."""
+def make_d555_imu_cfg(*, stock: bool = False) -> ImuCfg:
+    """Create the standard Strafer D555 IMU config.
 
+    The sensor is the step-mean IMU (``D555_IMU_CLASS``). ``stock=True`` builds Isaac Lab's own sensor instead, whose
+    dynamic acceleration under the lazy sensor update reads ``decimation`` times the sensor point's: the reading
+    every policy before v4 trained on.
+    """
+
+    sensor_class = {} if stock else {"class_type": D555_IMU_CLASS}
     return ImuCfg(
+        **sensor_class,
         prim_path=D555_IMU_PRIM_PATH,
         update_period=IMU_UPDATE_PERIOD_S,
         offset=ImuCfg.OffsetCfg(

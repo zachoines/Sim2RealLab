@@ -8,6 +8,9 @@ acceleration under the lazy update, at the robot's scale, expressed in the span'
 read's axes. An env not stepped since its reset reads the reading at rest. The scene keeps ``lazy_sensor_update``
 True, so no other sensor changes how often it fills; the angular velocity is the stock sensor's.
 
+The reading at rest uses the view's pose at the reset read. The D555 IMU's body is the articulation's root link, whose
+pose the reset writes directly; an IMU on a non-root link could read the pre-reset pose until forward kinematics run.
+
 Importing this module needs Kit; ``d555_cfg`` names the class by its import string.
 """
 

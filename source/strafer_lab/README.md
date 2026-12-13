@@ -10,17 +10,17 @@ scene's labeled metadata into the USD's `customData` and applies the
 description pipeline over teleop frames for VLM / CLIP fine-tune data
 prep, and (in sim-in-the-loop mode) bridges simulated sensor streams
 onto real robot ROS topics so the Jetson autonomy stack can drive the
-sim unchanged. It runs on the DGX Spark (aarch64, preferred), an x86_64
-Linux workstation, or a Windows workstation.
+sim unchanged. It runs on Linux, aarch64 or x86_64, or on Windows, with an
+NVIDIA GPU.
 
 ## Role in the system
 
 | Surface | Host | Consumes | Produces |
 |---|---|---|---|
-| RL training environments | DGX Spark / x86_64 workstation / Windows GPU | Gym reset → step loop | PPO checkpoints under `logs/rsl_rl/strafer_navigation/` |
-| Synthetic-data pipeline | DGX Spark | Infinigen + teleop frames | Perception frames, scene metadata, VLM / CLIP SFT datasets |
-| Isaac Sim ROS 2 bridge | DGX Spark / x86_64 workstation | `/cmd_vel` from LAN (Nav2 / rqt) | Simulated D555 + `/strafer/odom` + TF on the wire |
-| Sim-in-the-loop harness | DGX Spark | Jetson executor via `execute_mission` + mission metadata | LeRobot v3 datasets (one episode per mission, outcome-labelled) |
+| RL training environments | Linux (aarch64 or x86_64) or Windows, with an NVIDIA GPU | Gym reset → step loop | PPO checkpoints under `logs/rsl_rl/strafer_navigation/` |
+| Synthetic-data pipeline | Linux aarch64, with an NVIDIA GPU | Infinigen + teleop frames | Perception frames, scene metadata, VLM / CLIP SFT datasets |
+| Isaac Sim ROS 2 bridge | Linux (aarch64 or x86_64), with an NVIDIA GPU | `/cmd_vel` from LAN (Nav2 / rqt) | Simulated D555 + `/strafer/odom` + TF on the wire |
+| Sim-in-the-loop harness | Linux aarch64, with an NVIDIA GPU | Jetson executor via `execute_mission` + mission metadata | LeRobot v3 datasets (one episode per mission, outcome-labelled) |
 
 Sibling packages it interacts with:
 
@@ -193,7 +193,7 @@ runnable scripts under `scripts/`, importable modules under
 
 ## Install
 
-### Linux (DGX Spark aarch64, or x86_64)
+### Linux (aarch64 or x86_64)
 
 `strafer_lab` runs in a conda env carrying Isaac Sim 6 and Isaac Lab
 `v3.0.0-beta2.patch1`, paired with a clone of Isaac Lab at that tag. `.env` names
@@ -202,12 +202,12 @@ the pair (`CONDA_ENV`, `ISAACLAB`); everything below refers to it by role.
 The order of the steps is part of the recipe, and each step's comment names the
 hazard it avoids. Run them in order.
 
-**Prereqs**, as audited on the two hosts that build this recipe:
+**Prereqs**, as audited on each architecture:
 
-| Host | OS | GPU / driver | CUDA |
+| Architecture | OS | NVIDIA driver | CUDA |
 |---|---|---|---|
-| DGX Spark (`gx10-c2c0`) | DGX OS 7.5.0 with the 7.6.0 update: Ubuntu 24.04.5 LTS, aarch64 | NVIDIA GB10 (Blackwell) / 580.196.07 | 13.0.3 at `/usr/local/cuda-13.0` |
-| Workstation (`MinisForum`) | Ubuntu 24.04.5 LTS, x86_64 | NVIDIA GeForce RTX 4090 (Ada) / 580.196.07 | no system toolkit; the env's pip packages carry the CUDA 13 runtime |
+| aarch64 | DGX OS 7.5.0 with the 7.6.0 update: Ubuntu 24.04.5 LTS | 580.196.07 | 13.0.3 at `/usr/local/cuda-13.0` |
+| x86_64 | Ubuntu 24.04.5 LTS | 580.196.07 | no system toolkit; the env's pip packages carry the CUDA 13 runtime |
 
 Both build the env on Python 3.12 (Isaac Sim 6 requires `==3.12.*`), with
 conda from Miniforge (conda-forge, so no Anaconda terms of service to accept) at
@@ -223,8 +223,8 @@ sudo apt-get install -y cmake swig build-essential python3.12-dev \
   libxkbcommon-dev libgl1-mesa-dev libopengl-dev libglx-dev ffmpeg
 ```
 
-**x86_64.** The workstation runs the recipe with three changes, none of which
-aarch64 needs:
+**x86_64.** The recipe needs three changes on x86_64, none of which aarch64
+needs:
 
 - Steps 3 and 11 add `--extra-index-url https://pypi.org/simple`. Under the
   constraint file (`PIP_CONSTRAINT`, below) the cu130 index alone cannot satisfy
@@ -400,15 +400,15 @@ export PIP_CONSTRAINT=$PWD/source/strafer_lab/constraints-isaac-lab.txt
    final versions come from the recipe's own ordering, which is why they need no
    constraint.
 
-This was run on the DGX Spark (aarch64): the recipe above, with these three
-rules, built from an empty conda env into **300 distributions with all 282
-pinned versions identical** to the environment the constraints came from — the
-only difference being the two editable lines, which carry the working-tree
-revision rather than an environment fact.
+This was run on aarch64: the recipe above, with these three rules, built from an
+empty conda env into **300 distributions with all 282 pinned versions
+identical** to the environment the constraints came from — the only difference
+being the two editable lines, which carry the working-tree revision rather than
+an environment fact.
 
-**DGX Spark limitations** (Isaac Sim aarch64 build): no SkillGen, no OpenXR, no
+**aarch64 limitations** (Isaac Sim's aarch64 build): no SkillGen, no OpenXR, no
 JAX-GPU, no Livestream — none affect `strafer_lab`. `nvidia-smi` reports VRAM as
-`[N/A]` because the GB10 shares unified memory with the CPU; watch `free -h` for
+`[N/A]` because the GPU shares unified memory with the CPU; watch `free -h` for
 memory pressure at high `--num_envs` instead.
 
 For the Infinigen-only conda env (`env_infinigen`, aarch64 source-built

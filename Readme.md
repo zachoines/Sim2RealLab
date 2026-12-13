@@ -63,15 +63,15 @@ Isaac Sim without changing any Jetson-side code.
 
 ## Role in the system
 
-The repository is five packages plus shared interfaces, spread across three hosts:
+The repository is five packages plus shared interfaces, spread across the robot and the off-robot hosts:
 
 | Package | Host | Responsibility | Deep dive |
 |---|---|---|---|
-| `strafer_lab` | DGX Spark (preferred), the x86_64 workstation, or Windows GPU | Isaac Lab environments, PPO training, Infinigen scene generation, synthetic-data pipeline, Isaac Sim ROS 2 bridge, sim-in-the-loop harness | [README](source/strafer_lab/README.md) · [Install](source/strafer_lab/README.md#install) · [Run](source/strafer_lab/README.md#run) |
+| `strafer_lab` | Linux (aarch64 or x86_64) or Windows, with an NVIDIA GPU | Isaac Lab environments, PPO training, Infinigen scene generation, synthetic-data pipeline, Isaac Sim ROS 2 bridge, sim-in-the-loop harness | [README](source/strafer_lab/README.md) · [Install](source/strafer_lab/README.md#install) · [Run](source/strafer_lab/README.md#run) |
 | `strafer_shared` | every host | Physical constants, mecanum kinematics, policy I/O contract (the sim-to-real boundary) | — (library; no install of its own) |
 | `strafer_ros` | Jetson Orin NX | ROS 2 driver, perception, SLAM, Nav2, URDF, bringup launches, shared ROS interface types | [README](source/strafer_ros/README.md) · [Install](source/strafer_ros/README.md#install) · [Run](source/strafer_ros/README.md#run) |
-| `strafer_autonomy` | Jetson (executor + CLI) + DGX (planner service) | Mission planning, mission execution, shared schemas, service clients, semantic spatial map | [README](source/strafer_autonomy/README.md) · [Install](source/strafer_autonomy/README.md#install) · [Run](source/strafer_autonomy/README.md#run) |
-| `strafer_vlm` | DGX Spark | Qwen2.5-VL grounding / description / multi-object detection service + LoRA fine-tuning tooling | [README](source/strafer_vlm/README.md) · [Install](source/strafer_vlm/README.md#install) · [Run](source/strafer_vlm/README.md#run) |
+| `strafer_autonomy` | Jetson (executor + CLI) + any LAN host (planner service) | Mission planning, mission execution, shared schemas, service clients, semantic spatial map | [README](source/strafer_autonomy/README.md) · [Install](source/strafer_autonomy/README.md#install) · [Run](source/strafer_autonomy/README.md#run) |
+| `strafer_vlm` | any LAN host (service); Linux aarch64 or Windows, with an NVIDIA GPU (fine-tuning) | Qwen2.5-VL grounding / description / multi-object detection service + LoRA fine-tuning tooling | [README](source/strafer_vlm/README.md) · [Install](source/strafer_vlm/README.md#install) · [Run](source/strafer_vlm/README.md#run) |
 
 Each package README is the source of truth for that package's features,
 contracts, setup, commands, design, and testing. This top-level document
@@ -119,17 +119,17 @@ limit for the bridged camera streams, not a free channel — see
 
 ## Hardware
 
-| Component | Model | Purpose |
+| Component | Model or platform | Purpose |
 |---|---|---|
-| DGX | ASUS Ascent GX10 (NVIDIA DGX Spark platform: Grace ARM64 + Blackwell GB10, 128 GB unified memory) | Isaac Lab / Sim, VLM + planner services, synthetic-data pipeline |
-| Workstation | Minisforum UM890 Pro (x86_64, AMD Ryzen 9 8945HS) with an NVIDIA GeForce RTX 4090 24 GB eGPU | Isaac Lab / Sim |
+| Simulation and training | Linux, aarch64 or x86_64, with an NVIDIA GPU | Isaac Lab / Sim; on aarch64, the synthetic-data pipeline |
+| Services | any LAN host | VLM + planner services |
 | Robot compute | Jetson Orin NX 16 GB (L4T R36.4.3) | ROS 2 runtime, executor, Nav2, SLAM |
 | Camera | Intel RealSense D555 | RGB 640×360 + aligned depth + BMI055 IMU |
 | Motors | 4× GoBilda 5203 Yellow Jacket (19.2:1, 537.7 PPR) | Mecanum drive |
 | Motor controllers | 2× RoboClaw ST 2x45A | USB serial, dual-controller addressing (0x80 / 0x81) |
 | Chassis | GoBilda Strafer v4 | 4-wheel mecanum platform |
 
-An x86_64 GPU workstation can stand in for the DGX for Isaac Lab, on Linux as above or on Windows; a Windows one can also run the VLM fine-tuning. Isaac Sim on aarch64 only officially supports DGX Spark.
+Isaac Lab also runs on Windows with an NVIDIA GPU, and so does the VLM fine-tuning. Isaac Sim on aarch64 only officially supports DGX Spark.
 
 ## Repository structure
 

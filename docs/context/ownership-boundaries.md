@@ -3,7 +3,7 @@
 The source tree is split into two code lanes, the DGX lane and the
 Jetson lane, each owning a subset of it. A lane is a set of files, not
 a machine: an agent works in one lane on whichever host its task runs,
-and the hosts are listed in [`repo-topology.md`](repo-topology.md#hosts).
+and the host roles are listed in [`repo-topology.md`](repo-topology.md#hosts).
 **You do not edit files outside your lane**, and **you do not talk to
 other agents directly** — the operator (the human user) relays
 observations between you.

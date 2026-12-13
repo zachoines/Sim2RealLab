@@ -449,9 +449,19 @@ class InferenceNode(Node):
         self._z16_cells_logged = (0, 0)
         self._stale_counts: dict[str, int] = {}
         # Sim-time bookkeeping for the achieved-rate figure and the
-        # missed-timer-deadline count.
-        self._cadence_t0_sim: Optional[float] = None
-        self._cadence_t_last_sim: Optional[float] = None
+        # missed-timer-deadline count. The rate describes one cadence line's
+        # window: the sim time between consecutive inferences of one mission,
+        # since the previous line. Between missions the node holds at the
+        # watchdog by design, so an interval that spans a mission end (a
+        # changed stop epoch) is left out. Tick-owned, so unlocked.
+        self._cadence_prev_inference: Optional[tuple[float, int]] = None
+        self._cadence_window_intervals = 0
+        self._cadence_window_active_s = 0.0
+        # Sim time and counters at the previous cadence line, so the
+        # shortfall's attribution reads the same window as its rate.
+        self._cadence_line_t_sim: Optional[float] = None
+        self._cadence_counts_at_line: dict[str, int] = dict(self._counts)
+        self._cadence_stale_depth_at_line = 0
         self._last_timer_fire_sim: Optional[float] = None
         self._last_depth_digest: Optional[bytes] = None
         # Appended only by the tick, which is serialized, so it needs no lock.
@@ -1190,7 +1200,7 @@ class InferenceNode(Node):
         with self._policy_lock:
             action = self._policy(obs)
         t_inference_ns = time.monotonic_ns() - t0
-        self._note_inference(t_inference_ns)
+        self._note_inference(t_inference_ns, stop_epoch)
 
         # The policy call advanced the recurrent hidden state — consume the
         # snapshotted depth frame so a later tick reading the same seq counts
@@ -1271,12 +1281,16 @@ class InferenceNode(Node):
         if periods > 1:
             self._counts["timer_deadline_missed"] += periods - 1
 
-    def _note_inference(self, t_inference_ns: int) -> None:
+    def _note_inference(self, t_inference_ns: int, stop_epoch: int) -> None:
+        """Count one inference, and its interval from the previous one of the
+        same mission (*stop_epoch* is the tick's snapshot) into the window."""
         self._counts["inferences"] += 1
         now_sim = self.get_clock().now().nanoseconds * 1e-9
-        if self._cadence_t0_sim is None:
-            self._cadence_t0_sim = now_sim
-        self._cadence_t_last_sim = now_sim
+        prev = self._cadence_prev_inference
+        if prev is not None and prev[1] == stop_epoch and now_sim >= prev[0]:
+            self._cadence_window_intervals += 1
+            self._cadence_window_active_s += now_sim - prev[0]
+        self._cadence_prev_inference = (now_sim, stop_epoch)
         self._t_inference_ns_last = t_inference_ns
 
     def _note_depth_content(self, depth_flat_meters: np.ndarray) -> None:
@@ -1335,25 +1349,39 @@ class InferenceNode(Node):
         frames = window // (DEPTH_HEIGHT * DEPTH_WIDTH)
         return (
             f"{100.0 * (invalid - prev_invalid) / window:.1f}% over "
-            f"{frames} frames"
+            f"{frames} frames since the last line"
         )
 
     def _maybe_log_cadence(self) -> None:
         if self._cadence_log_period_s <= 0.0:
             return
+        now_sim = self.get_clock().now().nanoseconds * 1e-9
+        if self._cadence_line_t_sim is None:
+            self._cadence_line_t_sim = now_sim  # the first window opens here
         now = time.monotonic()
         if now - self._last_cadence_log_t < self._cadence_log_period_s:
             return
         self._last_cadence_log_t = now
 
         c = self._counts
-        span_sim = 0.0
-        if (
-            self._cadence_t0_sim is not None
-            and self._cadence_t_last_sim is not None
-        ):
-            span_sim = self._cadence_t_last_sim - self._cadence_t0_sim
-        rate = c["inferences"] / span_sim if span_sim > 0.0 else float("nan")
+        # The rate is this line's window; the counters below it stay totals
+        # since start, which readers difference between consecutive lines.
+        active_s = self._cadence_window_active_s
+        rate = (
+            self._cadence_window_intervals / active_s
+            if active_s > 0.0
+            else float("nan")
+        )
+        window_sim = max(0.0, now_sim - self._cadence_line_t_sim)
+        at_line = self._cadence_counts_at_line
+        since = {k: c[k] - at_line.get(k, 0) for k in c}
+        depth_stale_ticks = self._stale_counts.get("depth", 0)
+        depth_stale_since = depth_stale_ticks - self._cadence_stale_depth_at_line
+        self._cadence_window_intervals = 0
+        self._cadence_window_active_s = 0.0
+        self._cadence_line_t_sim = now_sim
+        self._cadence_counts_at_line = dict(c)
+        self._cadence_stale_depth_at_line = depth_stale_ticks
         target = 1.0 / self._infer_period_s if self._infer_period_s > 0.0 else 0.0
         stale = " ".join(
             f"{k}={v}" for k, v in sorted(self._stale_counts.items())
@@ -1369,7 +1397,8 @@ class InferenceNode(Node):
         )
         self.get_logger().info(
             f"cadence: {rate:.2f} Hz sim (target {target:.2f}) over "
-            f"{span_sim:.1f} s sim | ticks timer={c['ticks_timer']} "
+            f"{active_s:.1f} s sim in missions since the last line | "
+            f"totals since start: ticks timer={c['ticks_timer']} "
             f"depth={c['ticks_depth']} | inferences={c['inferences']}{split} | "
             f"skips watchdog={c['skip_watchdog']} gate={c['skip_gate']} "
             f"obs_none={c['skip_obs_none']} no_policy={c['skip_no_policy']} "
@@ -1386,36 +1415,42 @@ class InferenceNode(Node):
             f"majority_invalid_cells={self._z16_window_share()}"
         )
 
-        if span_sim >= 2.0 and target > 0.0 and rate < 0.9 * target:
-            expected = span_sim * target
-            depth_stale_ticks = self._stale_counts.get("depth", 0)
+        # Judged, and attributed, on this line's window alone, so one idle gap
+        # cannot hold it on for the rest of the session.
+        if active_s >= 2.0 and target > 0.0 and rate < 0.9 * target:
+            # Depth publishes whether or not a mission runs, so arrivals are
+            # judged over the whole window, not only its time in missions.
+            expected = window_sim * target
             # Under reuse the inference rate follows the timer, so a low
             # arrival count is not itself a shortfall — depth owns one only
             # when it went missing long enough to hold ticks at the watchdog.
             depth_owns = (
-                depth_stale_ticks > 0
+                depth_stale_since > 0
                 if self._reuse_stale_depth
-                else c["depth_rx"] < 0.9 * expected
+                else since["depth_rx"] < 0.9 * expected
             )
             if self._has_depth and depth_owns:
                 owner = (
-                    f"the depth transport: {c['depth_rx']} of ~{expected:.0f} "
-                    "published frames reached this node "
+                    f"the depth transport: {since['depth_rx']} of "
+                    f"~{expected:.0f} published frames reached this node "
                     f"(depth_reliability="
                     f"{self.get_parameter('depth_reliability').value!r}, "
-                    f"history depth=1), stale_depth_ticks={depth_stale_ticks}"
+                    f"history depth=1), stale_depth_ticks={depth_stale_since}"
                 )
             else:
                 owner = (
                     "this node: ticks did not reach the policy at the target "
-                    f"rate (gate={c['skip_gate']} watchdog={c['skip_watchdog']} "
-                    f"obs_none={c['skip_obs_none']} "
-                    f"timer_deadline_missed={c['timer_deadline_missed']})"
+                    f"rate (gate={since['skip_gate']} "
+                    f"watchdog={since['skip_watchdog']} "
+                    f"obs_none={since['skip_obs_none']} "
+                    f"timer_deadline_missed={since['timer_deadline_missed']})"
                 )
             self.get_logger().warning(
                 f"CADENCE SHORTFALL: {rate:.2f} Hz sim against a "
                 f"{target:.2f} Hz training cadence "
-                f"({100.0 * rate / target:.0f}%). Attributable to {owner}.",
+                f"({100.0 * rate / target:.0f}%) over {active_s:.1f} s sim in "
+                "missions since the last line. Attributable to "
+                f"{owner}, counted since the last line.",
                 throttle_duration_sec=30.0,
             )
 

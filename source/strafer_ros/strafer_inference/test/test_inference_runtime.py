@@ -13,6 +13,7 @@ import array
 import json
 import math
 import os
+import re
 import threading
 import time
 import unittest
@@ -720,11 +721,10 @@ class TestTrainedPeriodPreference(unittest.TestCase):
             try:
                 node._cadence_log_period_s = 0.0001
                 node._last_cadence_log_t = 0.0
-                node._cadence_t0_sim = 0.0
-                node._cadence_t_last_sim = span_sim
-                # Exactly the artifact's rate over the span, so achieved ==
+                # Exactly the artifact's rate over the window, so achieved ==
                 # target and the sub-90% shortfall warning must stay quiet.
-                node._counts["inferences"] = round(span_sim / trained)
+                node._cadence_window_active_s = span_sim
+                node._cadence_window_intervals = round(span_sim / trained)
                 logger = MagicMock()
                 node.get_logger = lambda: logger  # type: ignore
 
@@ -3149,6 +3149,182 @@ class TestCadenceCounters(unittest.TestCase):
             node.destroy_node()
 
 
+class TestCadenceWindow(unittest.TestCase):
+    """The cadence line's rate describes that line's own window: the sim time
+    between consecutive inferences of one mission since the previous line.
+    Between missions the node holds at the watchdog by design, so a session
+    of several missions must not latch a CADENCE SHORTFALL. The counters on
+    the line stay totals since start."""
+
+    # The patterns an external reader of the line parses it with, copied
+    # verbatim: a timing analysis that differences consecutive lines' totals.
+    READER_CADENCE = re.compile(
+        r"\[(\d+\.\d+)\].*cadence: .*inferences=(\d+)"
+        r"(?: \(fresh=(\d+) reuse=(\d+)\))? \| skips watchdog=(\d+)"
+        r".*?timer_deadline_missed=(\d+).*?stale_sources\[([^\]]*)\]"
+        r".*?majority_invalid_cells=(\S+)"
+    )
+    READER_DEPTH_AGE = re.compile(r"depth_age ([^|]*)\|")
+    # A console prefix as rclpy prints it, which the reader's pattern expects.
+    PREFIX = "[INFO] [1765650000.123456789] [strafer_inference]: "
+    HEAD = re.compile(
+        r"^cadence: (\S+) Hz sim \(target (\S+)\) over (\S+) s sim in "
+        r"missions since the last line \| totals since start: "
+    )
+
+    def setUp(self) -> None:
+        self.t = 0.0
+        self.period = _default_infer_period()
+        self.node = _ready_depth_node(
+            policy_variant="NOCAM_SUBGOAL", cadence_log_period_s=3600.0
+        )
+        self.node.get_clock = MagicMock(  # type: ignore[method-assign]
+            return_value=SimpleNamespace(
+                now=lambda: SimpleNamespace(nanoseconds=int(round(self.t * 1e9)))
+            )
+        )
+        self.info, self.warning = MagicMock(), MagicMock()
+        logger = self.node.get_logger()
+        logger.info = self.info
+        logger.warning = self.warning
+
+    def tearDown(self) -> None:
+        self.node.destroy_node()
+
+    def _ticks(self, n: int, *, infer_every: int = 1) -> None:
+        """*n* timer ticks one period apart. With *infer_every* > 1 only every
+        such tick has an observation; the others skip as obs_none."""
+        node = self.node
+        assemble = node._assemble_observation_or_none
+        for k in range(n):
+            self.t += self.period
+            TestDepthTickSemantics._restamp_non_depth(node)
+            node._assemble_observation_or_none = (  # type: ignore[method-assign]
+                assemble if k % infer_every == 0 else (lambda: None)
+            )
+            node._on_tick(source="timer")
+        node._assemble_observation_or_none = assemble  # type: ignore[method-assign]
+
+    def _end_mission(self) -> None:
+        # As the execute callback's exit does it: the goal count drops and
+        # the stop epoch advances.
+        with self.node._goal_count_lock:
+            self.node._active_goal_count -= 1
+            self.node._stop_epoch += 1
+
+    def _start_mission(self) -> None:
+        with self.node._goal_count_lock:
+            self.node._active_goal_count += 1
+
+    def _line(self) -> tuple[str, list[str]]:
+        """Log one cadence line now; return it and the shortfall warnings."""
+        self.info.reset_mock()
+        self.warning.reset_mock()
+        self.node._last_cadence_log_t = float("-inf")
+        self.node._maybe_log_cadence()
+        lines = [
+            c.args[0] for c in self.info.call_args_list
+            if c.args[0].startswith("cadence:")
+        ]
+        self.assertEqual(len(lines), 1)
+        shortfalls = [
+            c.args[0] for c in self.warning.call_args_list
+            if "CADENCE SHORTFALL" in c.args[0]
+        ]
+        return lines[0], shortfalls
+
+    def _head(self, line: str) -> tuple[float, float, float]:
+        """(rate, target, s sim in missions) from the line's head."""
+        m = self.HEAD.match(line)
+        self.assertIsNotNone(m, line)
+        return float(m.group(1)), float(m.group(2)), float(m.group(3))
+
+    def test_two_missions_with_an_idle_gap_raise_no_shortfall(self) -> None:
+        self._ticks(150)        # mission 1, at target
+        self._end_mission()
+        self._ticks(300)        # idle, held at the watchdog
+        self._start_mission()
+        self._ticks(150)        # mission 2, at target
+        line, shortfalls = self._line()
+
+        self.assertEqual(shortfalls, [])
+        rate, target, active_s = self._head(line)
+        self.assertAlmostEqual(rate, target, delta=0.01)
+        # 149 intervals in each mission; the one across the gap is left out.
+        self.assertAlmostEqual(active_s, 298 * self.period, delta=0.05)
+        self.assertIn("inferences=300 |", line)
+
+    def test_a_line_in_the_idle_gap_does_not_latch_the_next(self) -> None:
+        self._ticks(150)
+        line, shortfalls = self._line()
+        self.assertEqual(shortfalls, [])
+        rate, target, _ = self._head(line)
+        self.assertAlmostEqual(rate, target, delta=0.01)
+
+        self._end_mission()
+        self._ticks(300)
+        line, shortfalls = self._line()
+        self.assertEqual(shortfalls, [])
+        rate, _, active_s = self._head(line)
+        self.assertTrue(math.isnan(rate), line)
+        self.assertEqual(active_s, 0.0)
+
+        self._start_mission()
+        self._ticks(300)
+        line, shortfalls = self._line()
+        self.assertEqual(shortfalls, [])
+        rate, target, _ = self._head(line)
+        self.assertAlmostEqual(rate, target, delta=0.01)
+        self.assertIn("inferences=450 |", line)  # still a total since start
+
+    def test_a_shortfall_inside_a_mission_fires_on_its_own_window(self) -> None:
+        self._ticks(150)
+        self._line()
+        for _ in range(2):  # two windows with every other observation missing
+            self._ticks(150, infer_every=2)
+            line, shortfalls = self._line()
+            self.assertEqual(len(shortfalls), 1, line)
+            rate, target, _ = self._head(line)
+            self.assertLess(rate, 0.6 * target)
+            # The window's skips, not the session's.
+            self.assertIn("obs_none=75 ", shortfalls[0])
+            self.assertIn("since the last line", shortfalls[0])
+        self._ticks(150)
+        line, shortfalls = self._line()
+        self.assertEqual(shortfalls, [])
+        rate, _, active_s = self._head(line)
+        # Its first interval spans the tick the last window skipped at its end.
+        self.assertAlmostEqual(active_s, 151 * self.period, delta=0.05)
+        self.assertAlmostEqual(rate, 150 / (151 * self.period), delta=0.01)
+
+    def test_the_line_still_parses_as_totals_since_start(self) -> None:
+        node = _ready_depth_node(cadence_log_period_s=3600.0)
+        try:
+            info = MagicMock()
+            node.get_logger().info = info
+            node._on_depth(_depth_msg(fill=1.0))
+            parsed = []
+            for n in (3, 2):
+                for _ in range(n):
+                    TestDepthTickSemantics._restamp_non_depth(node)
+                    node._on_tick(source="timer")
+                info.reset_mock()
+                node._last_cadence_log_t = float("-inf")
+                node._maybe_log_cadence()
+                line = info.call_args[0][0]
+                m = self.READER_CADENCE.search(self.PREFIX + line)
+                self.assertIsNotNone(m, line)
+                self.assertIsNotNone(self.READER_DEPTH_AGE.search(line), line)
+                parsed.append(m.groups())
+            # inferences, fresh, reuse, skips watchdog: totals, not windows.
+            self.assertEqual(parsed[0][1:5], ("3", "1", "2", "0"))
+            self.assertEqual(parsed[1][1:5], ("5", "1", "4", "0"))
+            self.assertEqual(parsed[1][5], "0")      # timer_deadline_missed
+            self.assertEqual(parsed[1][6], "none")   # stale_sources
+        finally:
+            node.destroy_node()
+
+
 class TestDepthReliabilityLever(unittest.TestCase):
     """The depth subscription's reliability is a named lever, settable by
     parameter or by the per-lane STRAFER_DEPTH_RELIABILITY env override."""
@@ -3536,7 +3712,8 @@ class TestZ16Decode(unittest.TestCase):
             self.assertIn("stale_sources[", line)
             self.assertTrue(
                 line.endswith(
-                    "| z16 frames=1 majority_invalid_cells=0.1% over 1 frames"
+                    "| z16 frames=1 majority_invalid_cells=0.1% over 1 frames "
+                    "since the last line"
                 ),
                 line,
             )

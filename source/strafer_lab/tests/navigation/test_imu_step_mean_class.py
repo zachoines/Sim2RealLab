@@ -57,18 +57,20 @@ def classes():
 
 
 class _View:
-    """A rigid-body view of a non-rotating body: per env, the center of mass's world velocity."""
+    """A rigid-body view of a body at a fixed orientation: per env, the center of mass's world velocity and the body's
+    world angular velocity."""
 
     def __init__(self, n):
         self.count = n
         self.v = np.zeros((n, 3))
+        self.w = np.zeros((n, 3))
 
     def get_transforms(self):
         tf = np.tile([0, 0, 0, 0, 0, 0, 1.0], (self.count, 1)).astype(np.float32)
         return wp.array(tf, dtype=wp.transformf, device=DEV)
 
     def get_velocities(self):
-        vel = np.concatenate([self.v, np.zeros((self.count, 3))], axis=1).astype(np.float32)
+        vel = np.concatenate([self.v, self.w], axis=1).astype(np.float32)
         return wp.array(vel, dtype=wp.spatial_vectorf, device=DEV)
 
     def get_coms(self):
@@ -131,9 +133,11 @@ def test_the_shipped_sensor_reads_1x_where_isaac_labs_reads_the_decimation_lazil
 @pytest.mark.parametrize("ids", ["tensor", "list", "mask"])
 @pytest.mark.parametrize("read_before_reset", [False, True])
 def test_a_reset_after_the_physics_loop_starts_a_new_span(classes, ids, read_before_reset):
-    """The env's order: the physics loop, the reset of env 1 (its body put at rest), the observation read. Env 1 reads
-    the reset's zeros at that read, then the body's acceleration from rest; env 0 reads on, unaffected. Without the
-    reset's clear, env 1's next span would count the reset step's sub-steps too and read 0.5x."""
+    """The env's order: the physics loop, the reset of env 1 (its body put at rest), the observation read. At that read
+    env 1 reads the reading at rest, zero angular velocity and the gravity bias, while the view still reports its
+    pre-reset velocities, and it has no stored orientation. Then it reads the body's acceleration from rest; env 0
+    reads on, unaffected. Without the reset's clear, env 1's next span would count the reset step's sub-steps too and
+    read 0.5x."""
     _, data_cls, step_mean_cls = classes
     s = _sensor(step_mean_cls, data_cls, 2)
     s.reset()
@@ -148,13 +152,17 @@ def test_a_reset_after_the_physics_loop_starts_a_new_span(classes, ids, read_bef
                 s.reset([1])
             else:
                 s.reset(env_mask=wp.array([False, True], dtype=wp.bool, device=DEV))
-            s._view.v[1] = 0.0
+            s._view.w[1] = (0.0, 0.0, 0.3)  # the view's pre-reset velocities, which the reading at rest does not read
         acc = _read(s)
+        if step == 2:
+            s._view.v[1], s._view.w[1] = 0.0, 0.0  # the reset's zero velocity, from the next physics step
         if step == 0:
             continue
         np.testing.assert_allclose(acc[0], ACC, rtol=0, atol=2e-4, err_msg=f"env 0, step {step}")
         if step == 2:
-            np.testing.assert_array_equal(s._data._lin_acc_b.numpy()[1], np.zeros(3, dtype=np.float32))
+            np.testing.assert_array_equal(s._data._lin_acc_b.numpy()[1], G.astype(np.float32))
+            np.testing.assert_array_equal(s._data._ang_vel_b.numpy()[1], np.zeros(3, dtype=np.float32))
+            np.testing.assert_array_equal(s._prev_quat_s.numpy()[1], np.zeros(4, dtype=np.float32))
         else:
             np.testing.assert_allclose(acc[1], ACC, rtol=0, atol=2e-4, err_msg=f"env 1, step {step}")
 

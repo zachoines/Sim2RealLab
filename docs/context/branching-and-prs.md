@@ -28,7 +28,7 @@ defeats the point of small, independently-mergable PRs.
 
 ## Workflow per task
 
-1. Pick a brief whose `**Owner:**` matches your host.
+1. Pick a brief whose `**Owner:**` matches your lane.
 2. `git checkout main && git pull`.
 3. `git checkout -b task/<brief-slug>` matching the brief's `**Branch:**`.
 4. Work the brief. Commit per the rules in
@@ -36,7 +36,7 @@ defeats the point of small, independently-mergable PRs.
    no agent-attribution trailers).
 5. Push: `git push -u origin task/<brief-slug>`.
 6. Open the PR with `gh pr create --base main --head task/<brief-slug> ...`.
-   `gh` is installed on both DGX and Jetson; `gh auth login` once per host.
+   `gh` is installed on each host; `gh auth login` once per host.
 7. After review, **merge with a merge commit** (not squash, not rebase).
    The granular history per change is what makes blame, bisect, and
    revert work the way you'd expect.

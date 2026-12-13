@@ -25,12 +25,13 @@ class StepMeanImu(Imu):
 
     def update(self, dt: float, force_recompute: bool = False):
         if self._is_initialized:
-            add_elapsed(self._elapsed, dt, self._device)
+            add_elapsed(self._elapsed, dt, self._num_envs, self._device)
         super().update(dt, force_recompute)
 
     def reset(self, env_ids: Sequence[int] | None = None, env_mask: wp.array | None = None):
-        super().reset(env_ids, env_mask)
-        clear_elapsed(self._resolve_indices_and_mask(env_ids, env_mask), self._elapsed, self._device)
+        env_mask = self._resolve_indices_and_mask(env_ids, env_mask)
+        super().reset(None, env_mask)
+        clear_elapsed(env_mask, self._elapsed, self._num_envs, self._device)
 
     def _initialize_buffers_impl(self):
         super()._initialize_buffers_impl()
@@ -52,5 +53,6 @@ class StepMeanImu(Imu):
             self._timestamp,
             self._data._ang_vel_b,
             self._data._lin_acc_b,
+            self._num_envs,
             self._device,
         )

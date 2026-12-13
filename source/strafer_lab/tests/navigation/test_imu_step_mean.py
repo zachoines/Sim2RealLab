@@ -89,7 +89,7 @@ class _Imu:
 
     def update(self, dt, force_recompute):
         if not self.stock:
-            step_mean.add_elapsed(self.elapsed, dt, DEV)
+            step_mean.add_elapsed(self.elapsed, dt, self.n, DEV)
         self._dt = dt
         wp.launch(
             sensor_kernels.update_timestamp_kernel,
@@ -115,7 +115,7 @@ class _Imu:
             device=DEV,
         )
         if not self.stock:
-            step_mean.clear_elapsed(env_mask, self.elapsed, DEV)
+            step_mean.clear_elapsed(env_mask, self.elapsed, self.n, DEV)
 
     def _fill_outdated(self):
         transforms = wp.array(np.tile([0, 0, 0, 0, 0, 0, 1], (self.n, 1)).astype(np.float32), dtype=wp.transformf,
@@ -130,7 +130,7 @@ class _Imu:
                               self.lin_acc_b], device=DEV)
         else:
             step_mean.fill_step_mean(self.is_outdated, *common, self.elapsed, self.timestamp, self.ang_vel_b,
-                                     self.lin_acc_b, DEV)
+                                     self.lin_acc_b, self.n, DEV)
         wp.launch(
             sensor_kernels.update_outdated_envs_kernel,
             dim=self.n,
@@ -273,7 +273,7 @@ def test_the_fill_is_isaac_labs_but_its_divisor():
     outs_b = [wp.zeros(n, dtype=wp.vec3f, device=DEV) for _ in range(2)]
     wp.launch(STOCK.imu_update_kernel, dim=n, inputs=[*a.values(), 1.0 / dt, timestamp, *outs_a], device=DEV)
     elapsed = wp.array(np.full(n, dt, dtype=np.float32), dtype=wp.float32, device=DEV)
-    step_mean.fill_step_mean(*b.values(), elapsed, timestamp, *outs_b, DEV)
+    step_mean.fill_step_mean(*b.values(), elapsed, timestamp, *outs_b, n, DEV)
     np.testing.assert_array_equal(outs_b[0].numpy(), outs_a[0].numpy())
     np.testing.assert_array_equal(b["prev_lin_vel_w"].numpy(), a["prev_lin_vel_w"].numpy())
     np.testing.assert_allclose(outs_b[1].numpy(), outs_a[1].numpy(), rtol=1e-5, atol=1e-4)
@@ -281,29 +281,29 @@ def test_the_fill_is_isaac_labs_but_its_divisor():
 
 
 def test_a_reset_env_starts_a_new_span():
-    """An env reset between control steps: the next read skips it (Isaac Lab's not-stepped-since-reset guard), and the
-    read after spans one control step from the reset's zero velocity, so it carries omega x r once, as the first read
-    after construction does; the other env reads on, unaffected."""
+    """In the env's order (the physics loop, then the reset, then the observation read), a reset env reads the reset's
+    zeros at that read (Isaac Lab's not-stepped-since-reset guard), and the read after spans one control step from
+    the reset's zero velocity, so it carries omega x r once, as the first read after construction does; the other env
+    reads on, unaffected. Without the reset's clear its span would also count the reset step's sub-steps."""
     imu = _Imu(2)
     for step in range(5):
-        if step == 2:
-            imu.reset([False, True])
-            imu.vel[1] = 0.0
-            acc, _ = imu.data()  # the observation read in the reset's own step
-            np.testing.assert_array_equal(acc[1], -GRAVITY_BIAS)  # the reset's zeros, not filled
         for _ in range(POLICY_DECIMATION):
             imu.vel = imu.vel + ACC_W * np.float32(POLICY_SIM_DT)
             imu.update(POLICY_SIM_DT, force_recompute=False)
-        acc, _ = imu.data()
-        first_after_reset = step in (0, 2)
-        for env in (0, 1):
-            if step == 0 or (env == 1 and first_after_reset):
-                continue
-            np.testing.assert_allclose(acc[env], ACC_W, rtol=0, atol=2e-4, err_msg=f"step {step}, env {env}")
         if step == 2:
-            np.testing.assert_allclose(acc[1], acc_first[1], rtol=0, atol=2e-4)  # the same span as the first read
+            imu.reset([False, True])
+            imu.vel[1] = 0.0
+        acc, _ = imu.data()
         if step == 0:
             acc_first = acc.copy()
+            continue
+        np.testing.assert_allclose(acc[0], ACC_W, rtol=0, atol=2e-4, err_msg=f"step {step}, env 0")
+        if step == 2:
+            np.testing.assert_array_equal(acc[1], -GRAVITY_BIAS)  # the reset's zeros, not filled
+        elif step == 3:
+            np.testing.assert_allclose(acc[1], acc_first[1], rtol=0, atol=2e-4)  # the same span as the first read
+        else:
+            np.testing.assert_allclose(acc[1], ACC_W, rtol=0, atol=2e-4, err_msg=f"step {step}, env 1")
 
 
 def test_a_masked_env_keeps_its_span():

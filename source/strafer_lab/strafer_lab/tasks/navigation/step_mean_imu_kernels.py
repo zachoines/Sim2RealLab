@@ -11,7 +11,10 @@ unchanged.
 
 ``step_mean_imu_update_kernel`` is Isaac Lab's ``imu_update_kernel`` (v3.0.0-beta2.patch1; BSD-3-Clause, Copyright
 (c) 2022-2026, The Isaac Lab Project Developers) with its scalar ``inv_dt`` replaced by the per-env elapsed time,
-which it clears after a fill. The launch helpers take warp arrays only, so the arithmetic runs without Kit.
+which it clears after a fill. An env with no elapsed time keeps its outputs and its stored velocity, so a velocity
+written between two fills lands in the next span; Isaac Lab's sensor reaches that case only with no ``update()``
+between fills, which ``SensorBase`` never does. The launch helpers take warp arrays only, so the arithmetic runs
+without Kit; like Isaac Lab's launches, they run over the sensor's ``num_envs``.
 """
 
 from __future__ import annotations
@@ -79,14 +82,14 @@ def clear_elapsed_kernel(env_mask: wp.array(dtype=wp.bool), elapsed: wp.array(dt
         elapsed[idx] = 0.0
 
 
-def add_elapsed(elapsed: wp.array, dt: float, device: str) -> None:
+def add_elapsed(elapsed: wp.array, dt: float, num_envs: int, device: str) -> None:
     """Every env's time since its previous fill grows by one update's dt."""
-    wp.launch(add_elapsed_kernel, dim=elapsed.shape[0], inputs=[elapsed, float(dt)], device=device)
+    wp.launch(add_elapsed_kernel, dim=num_envs, inputs=[elapsed, float(dt)], device=device)
 
 
-def clear_elapsed(env_mask: wp.array, elapsed: wp.array, device: str) -> None:
+def clear_elapsed(env_mask: wp.array, elapsed: wp.array, num_envs: int, device: str) -> None:
     """The masked envs start a new span (at their reset)."""
-    wp.launch(clear_elapsed_kernel, dim=elapsed.shape[0], inputs=[env_mask, elapsed], device=device)
+    wp.launch(clear_elapsed_kernel, dim=num_envs, inputs=[env_mask, elapsed], device=device)
 
 
 def fill_step_mean(
@@ -102,12 +105,13 @@ def fill_step_mean(
     timestamp: wp.array,
     out_ang_vel_b: wp.array,
     out_lin_acc_b: wp.array,
+    num_envs: int,
     device: str,
 ) -> None:
     """Fill the masked envs' angular velocity and linear acceleration, in the sensor frame."""
     wp.launch(
         step_mean_imu_update_kernel,
-        dim=elapsed.shape[0],
+        dim=num_envs,
         inputs=[
             env_mask,
             transforms,

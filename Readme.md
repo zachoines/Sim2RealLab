@@ -63,12 +63,12 @@ Isaac Sim without changing any Jetson-side code.
 
 ## Role in the system
 
-The repository is five packages plus shared interfaces, spread across two hosts:
+The repository is five packages plus shared interfaces, spread across three hosts:
 
 | Package | Host | Responsibility | Deep dive |
 |---|---|---|---|
-| `strafer_lab` | DGX Spark (preferred) or Windows GPU | Isaac Lab environments, PPO training, Infinigen scene generation, synthetic-data pipeline, Isaac Sim ROS 2 bridge, sim-in-the-loop harness | [README](source/strafer_lab/README.md) · [Install](source/strafer_lab/README.md#install) · [Run](source/strafer_lab/README.md#run) |
-| `strafer_shared` | both | Physical constants, mecanum kinematics, policy I/O contract (the sim-to-real boundary) | — (library; no install of its own) |
+| `strafer_lab` | DGX Spark (preferred), the x86_64 workstation, or Windows GPU | Isaac Lab environments, PPO training, Infinigen scene generation, synthetic-data pipeline, Isaac Sim ROS 2 bridge, sim-in-the-loop harness | [README](source/strafer_lab/README.md) · [Install](source/strafer_lab/README.md#install) · [Run](source/strafer_lab/README.md#run) |
+| `strafer_shared` | every host | Physical constants, mecanum kinematics, policy I/O contract (the sim-to-real boundary) | — (library; no install of its own) |
 | `strafer_ros` | Jetson Orin NX | ROS 2 driver, perception, SLAM, Nav2, URDF, bringup launches, shared ROS interface types | [README](source/strafer_ros/README.md) · [Install](source/strafer_ros/README.md#install) · [Run](source/strafer_ros/README.md#run) |
 | `strafer_autonomy` | Jetson (executor + CLI) + DGX (planner service) | Mission planning, mission execution, shared schemas, service clients, semantic spatial map | [README](source/strafer_autonomy/README.md) · [Install](source/strafer_autonomy/README.md#install) · [Run](source/strafer_autonomy/README.md#run) |
 | `strafer_vlm` | DGX Spark | Qwen2.5-VL grounding / description / multi-object detection service + LoRA fine-tuning tooling | [README](source/strafer_vlm/README.md) · [Install](source/strafer_vlm/README.md#install) · [Run](source/strafer_vlm/README.md#run) |
@@ -121,7 +121,8 @@ limit for the bridged camera streams, not a free channel — see
 
 | Component | Model | Purpose |
 |---|---|---|
-| Workstation | NVIDIA DGX Spark (Grace ARM64 + Blackwell GB10, 128 GB unified memory) | Isaac Lab / Sim, VLM + planner services, synthetic-data pipeline |
+| DGX | ASUS Ascent GX10 (NVIDIA DGX Spark platform: Grace ARM64 + Blackwell GB10, 128 GB unified memory) | Isaac Lab / Sim, VLM + planner services, synthetic-data pipeline |
+| Workstation | Minisforum UM890 Pro (x86_64, AMD Ryzen 9 8945HS) with an NVIDIA GeForce RTX 4090 24 GB eGPU | Isaac Lab / Sim |
 | Robot compute | Jetson Orin NX 16 GB (L4T R36.4.3) | ROS 2 runtime, executor, Nav2, SLAM |
 | Camera | Intel RealSense D555 | RGB 640×360 + aligned depth + BMI055 IMU |
 | Motors | 4× GoBilda 5203 Yellow Jacket (19.2:1, 537.7 PPR) | Mecanum drive |

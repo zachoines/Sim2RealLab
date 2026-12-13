@@ -2,8 +2,9 @@
 
 The adapter takes ``step_dt`` explicitly, so its stepping logic is testable
 against a fake env without a running simulator. These cover the scripted
-driver's raw-action seam (``action_source``) and the exactly-one-source
-contract.
+driver's raw-action seam (``action_source``), the exactly-one-source
+contract, and the policy colour token (the ``rgb_policy`` refusal and the
+normaliser fold).
 """
 
 from __future__ import annotations

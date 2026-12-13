@@ -154,7 +154,7 @@ class IsaacLabEnvAdapter(EnvAdapter):
         self._on_stepped = on_stepped
 
         if torch_module is None:
-            import torch as _torch  # noqa: PLC0415 — deferred so plain-Python tests work
+            import torch as _torch  # noqa: PLC0415 — the default when no torch_module is injected
             torch_module = _torch
         self._torch = torch_module
 

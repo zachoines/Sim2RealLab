@@ -62,6 +62,7 @@ from .noise_models import (
     EncoderNoiseModelCfg,
     BodyVelocityNoiseModel,
     BodyVelocityNoiseModelCfg,
+    pair_wheel_reading,
     HeldLastActionNoiseModel,
     HeldLastActionNoiseModelCfg,
     ReportedSpeedLag,

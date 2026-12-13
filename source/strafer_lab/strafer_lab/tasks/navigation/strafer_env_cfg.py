@@ -678,6 +678,10 @@ class ObsCfg_Full_Realistic:
     policy: PolicyCfg = PolicyCfg()
     critic: CriticCfg = CriticCfg()
 
+    def __post_init__(self):
+        # the policy group is one field here, which configclass then copies whole, the link inside it
+        mdp.pair_wheel_reading(self.policy)
+
 
 @configclass
 class ObsCfg_Depth_Realistic:
@@ -715,6 +719,10 @@ class ObsCfg_Depth_Realistic:
     policy: PolicyCfg = PolicyCfg()
     critic: CriticCfg = CriticCfg()
 
+    def __post_init__(self):
+        # the policy group is one field here, which configclass then copies whole, the link inside it
+        mdp.pair_wheel_reading(self.policy)
+
 
 @configclass
 class ObsCfg_NoCam_Realistic:
@@ -749,6 +757,10 @@ class ObsCfg_NoCam_Realistic:
 
     policy: PolicyCfg = PolicyCfg()
     critic: CriticCfg = CriticCfg()
+
+    def __post_init__(self):
+        # the policy group is one field here, which configclass then copies whole, the link inside it
+        mdp.pair_wheel_reading(self.policy)
 
 
 # -----------------------------------------------------------------------------
@@ -803,6 +815,10 @@ class ObsCfg_Full_Robust:
     policy: PolicyCfg = PolicyCfg()
     critic: CriticCfg = CriticCfg()
 
+    def __post_init__(self):
+        # the policy group is one field here, which configclass then copies whole, the link inside it
+        mdp.pair_wheel_reading(self.policy)
+
 
 @configclass
 class ObsCfg_Depth_Robust:
@@ -840,6 +856,10 @@ class ObsCfg_Depth_Robust:
     policy: PolicyCfg = PolicyCfg()
     critic: CriticCfg = CriticCfg()
 
+    def __post_init__(self):
+        # the policy group is one field here, which configclass then copies whole, the link inside it
+        mdp.pair_wheel_reading(self.policy)
+
 
 @configclass
 class ObsCfg_NoCam_Robust:
@@ -874,6 +894,10 @@ class ObsCfg_NoCam_Robust:
 
     policy: PolicyCfg = PolicyCfg()
     critic: CriticCfg = CriticCfg()
+
+    def __post_init__(self):
+        # the policy group is one field here, which configclass then copies whole, the link inside it
+        mdp.pair_wheel_reading(self.policy)
 
 
 # =============================================================================

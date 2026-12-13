@@ -105,8 +105,7 @@ strafer_autonomy.executor                  strafer_lab
 ```
 
 Cross-host transport uses `rmw_cyclonedds_cpp` with `ROS_DOMAIN_ID=42`
-over LAN. HTTP goes over the same LAN (DGX `192.168.50.196`, Jetson
-`192.168.50.161` in the reference setup). The LAN hop is a real capacity
+over LAN. HTTP goes over the same LAN. The LAN hop is a real capacity
 limit for the bridged camera streams, not a free channel — see
 [`repo-topology.md`](docs/context/repo-topology.md#hosts).
 
@@ -304,7 +303,7 @@ source ~/strafer_ws/install/setup.bash
 make launch
 
 # Full autonomy (navigation + goal projection + executor → DGX services)
-VLM_URL=http://192.168.50.196:8100 PLANNER_URL=http://192.168.50.196:8200 \
+VLM_URL=http://<services-ip>:8100 PLANNER_URL=http://<services-ip>:8200 \
     make launch-autonomy
 ```
 
@@ -358,7 +357,7 @@ make launch-sim
 
 # Operator workstation — Foxglove Studio over SSH for live
 # camera / depth / TF / map debug visualization:
-ssh -L 8765:localhost:8765 jetson-desktop
+ssh -L 8765:localhost:8765 <user>@<robot-ip>
 # then connect Foxglove Studio (https://app.foxglove.dev/ or the desktop
 # app) to ws://localhost:8765 and import strafer_layout.json.
 

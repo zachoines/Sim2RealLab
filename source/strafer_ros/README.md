@@ -217,10 +217,10 @@ ros2 launch strafer_bringup navigation.launch.py
 make launch
 
 # Full autonomy (navigation + goal projection + executor → DGX services):
-VLM_URL=http://192.168.50.196:8100 PLANNER_URL=http://192.168.50.196:8200 \
+VLM_URL=http://<services-ip>:8100 PLANNER_URL=http://<services-ip>:8200 \
     ros2 launch strafer_bringup autonomy.launch.py
 # or:
-VLM_URL=http://192.168.50.196:8100 PLANNER_URL=http://192.168.50.196:8200 \
+VLM_URL=http://<services-ip>:8100 PLANNER_URL=http://<services-ip>:8200 \
     make launch-autonomy
 
 # Sim-in-the-loop (Jetson side; DGX must be running `make sim-bridge`):

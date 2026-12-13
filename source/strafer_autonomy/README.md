@@ -252,8 +252,8 @@ Model downloads on first run (~8 GB for Qwen3-4B, cached to `~/.cache/huggingfac
 
 ```bash
 source ~/strafer_ws/install/setup.bash
-VLM_URL=http://192.168.50.196:8100 \
-PLANNER_URL=http://192.168.50.196:8200 \
+VLM_URL=http://<services-ip>:8100 \
+PLANNER_URL=http://<services-ip>:8200 \
     strafer-executor
 ```
 
@@ -262,7 +262,7 @@ Both URLs are required — `executor/main.py` exits with an error message if eit
 Alternatively, from the repo root Makefile:
 
 ```bash
-VLM_URL=http://192.168.50.196:8100 PLANNER_URL=http://192.168.50.196:8200 \
+VLM_URL=http://<services-ip>:8100 PLANNER_URL=http://<services-ip>:8200 \
     make launch-autonomy
 ```
 

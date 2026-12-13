@@ -49,7 +49,7 @@ source env_setup.sh
 # 1) Geometry + embedded metadata + detection labels, in one command.
 #    Two dimensions: --rooms <types> pins an EXACT tiled layout (duplicates OK);
 #    omit for an organic house. --quality {high,low} sets texture + object
-#    density (GB10 memory). `prep_room_usds.py info` lists the room types/knobs.
+#    density (host memory). `prep_room_usds.py info` lists the room types/knobs.
 #    Needs $ISAACLAB set (the metadata pass applies the Kit-only UsdSemantics
 #    schema); --no-scene-metadata skips it for a geometry-only build.
 python source/strafer_lab/scripts/prep_room_usds.py generate \
@@ -321,7 +321,7 @@ make launch-sim
 #   source ~/strafer_ws/install/setup.bash
 #   source source/strafer_ros/strafer_bringup/config/env_sim_in_the_loop.env
 #   ros2 launch strafer_bringup bringup_sim_in_the_loop.launch.py \
-#       vlm_url:=http://192.168.50.196:8100 planner_url:=http://192.168.50.196:8200
+#       vlm_url:=http://<services-ip>:8100 planner_url:=http://<services-ip>:8200
 #
 # Config is single-source (container-primary): the env_file
 # source/strafer_ros/deploy/compose/sim.env is GENERATED — do NOT edit it.
@@ -380,7 +380,7 @@ python3 source/strafer_ros/strafer_inference/scripts/subgoal_parity.py --bag /tm
 ## Operator workstation — Foxglove Studio over SSH (live debug visualizer)
 ```bash
 # operator workstation, terminal 1: keep this open while debugging
-ssh -L 8765:localhost:8765 jetson-desktop
+ssh -L 8765:localhost:8765 <user>@<robot-ip>
 ```
 Then open Foxglove Studio (desktop app or
 <https://app.foxglove.dev/>) → **Open connection** → **Foxglove

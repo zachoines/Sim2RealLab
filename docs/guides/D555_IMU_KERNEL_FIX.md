@@ -16,7 +16,7 @@ compose file already grants.
 
 ## Platforms
 
-| | first applied (IMU only) | strafer-nx (IMU + metadata) |
+| | first applied (IMU only) | the robot (IMU + metadata) |
 |---|---|---|
 | Board | Jetson Orin NX | Jetson Orin NX 16 GB (Seeed image) |
 | L4T | R36.5.0 | R36.4.3 |
@@ -87,8 +87,8 @@ The kernel headers come with JetPack (`nvidia-l4t-kernel-headers`), at
 `/lib/modules/$K/build`. Two checks before building:
 - The headers' `include/linux/hid-sensor-hub.h` and `hid-sensor-ids.h` must exist. On
   R36.4.3 they ship; on R36.5.0 they had to be copied in from the Ubuntu source.
-- If the running kernel is not NVIDIA's own build (strafer-nx runs a Seeed build),
-  confirm the headers match it. On strafer-nx, every symbol CRC the new modules import
+- If the running kernel is not NVIDIA's own build (the robot runs a Seeed build),
+  confirm the headers match it. On the robot, every symbol CRC the new modules import
   matches the running kernel's `__kcrctab`, and the stock `uvcvideo` imports the same
   155 symbols as the rebuilt one.
 
@@ -260,7 +260,7 @@ accel at 100 Hz, published together on `/d555/imu` at 200 Hz.
 ### Remaining duplicate depth frames, and the depth stamp's clock
 
 realsense-ros publishes raw depth twice for any frameset without a colour frame. With
-the metadata path this happens only at a beat between the two streams: on strafer-nx,
+the metadata path this happens only at a beat between the two streams: on the robot,
 under realsense-ros with colour auto-exposure on, depth ran at 30.0000 fps and colour at
 29.9655 fps (camera clock), so depth gains a frame every 29.0 s. The period depends on
 colour's delivered rate, so it is not a constant. At each crossing librealsense's syncer, which pairs frames within
@@ -275,7 +275,7 @@ colour frame's. A paired depth image therefore carries the colour frame's time, 
 
 ### The camera attached at power-on comes up without a driver
 
-On strafer-nx the D555 came up driverless (PID `0bdc`, no `/dev/video*`) in 5 of 5
+On the robot the D555 came up driverless (PID `0bdc`, no `/dev/video*`) in 5 of 5
 boots with it attached at power-on. Plug it in after the host boots, and unplug it
 before a reboot.
 

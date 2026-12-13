@@ -122,7 +122,7 @@ pip install -e "source/strafer_vlm[qwen,service,dev]"
 
 ### Critical on DGX Spark: NVRTC fix for Blackwell `sm_121`
 
-PyTorch cu128 bundles NVRTC from CUDA 12.8, which does not support the Blackwell GB10's `sm_121` compute capability. JIT-compiled CUDA kernels fail silently. Replace the bundled NVRTC with the system's CUDA 13.0 version after venv creation:
+PyTorch cu128 bundles NVRTC from CUDA 12.8, which does not support the Blackwell `sm_121` compute capability. JIT-compiled CUDA kernels fail silently. Replace the bundled NVRTC with the system's CUDA 13.0 version after venv creation:
 
 ```bash
 NVRTC_DIR=".venv_vlm/lib/python3.12/site-packages/nvidia/cuda_nvrtc/lib"

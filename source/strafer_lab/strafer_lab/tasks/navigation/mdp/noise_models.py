@@ -366,9 +366,9 @@ class EncoderNoiseModel(NoiseModel):
     - Quantization to discrete ticks
     - A stuck encoder, which repeats its previous reading
 
-    Its output is the one wheel-speed reading of the control step: it keeps it as ``last_output`` and offers itself to
-    the ``BodyVelocityNoiseModel`` built next in the same observation group, whose body velocity is the kinematics of
-    this reading, as the robot's odom is of the speeds its ``joint_states`` carry.
+    Its output is the one wheel-speed reading of the control step: it keeps it as ``last_output`` for the
+    ``BodyVelocityNoiseModel`` of the same observation group (``pair_wheel_reading``), whose body velocity is the
+    kinematics of this reading, as the robot's odom is of the speeds its ``joint_states`` carry.
     """
 
     def __init__(self, noise_model_cfg, num_envs: int, device: str):
@@ -377,7 +377,6 @@ class EncoderNoiseModel(NoiseModel):
         self._lag = ReportedSpeedLag(noise_model_cfg.reported_speed_form, noise_model_cfg.reported_speed_lag_s, num_envs,
                                      noise_model_cfg.output_size, 1.0 / noise_model_cfg.control_frequency_hz, device)
         self.last_output: torch.Tensor | None = None
-        _offer_wheel_reading(self)
 
         # The previous reading a stuck encoder repeats, and whether each env has one since its last reset
         self._prev_output = None
@@ -1052,6 +1051,12 @@ class ReportedSpeedLag:
     first-order filter with alpha = 1 - exp(-dt / lag), a delay of round(lag / dt) steps, or a moving average over
     max(1, round(lag / dt)) steps. A lag of 0 is the identity. An env's first reading after a reset seeds the state,
     so the lag starts from the wheel's speed, not from zero.
+
+    The first-order form is the discrete update y += alpha * (x - y), once per control step dt. Its mean delay is
+    dt / (exp(dt / lag) - 1), about lag - dt / 2: it leads a continuous first-order lag of the same time constant by
+    about half a control step (84.3 ms against 100 ms at a lag of 0.1 s and 30 Hz). On a single step input the lead
+    runs from 0 to one control step, with where the step falls in the period. So a time constant fitted to the
+    robot's reported speed is fitted in this discrete form, at the control step it will run at.
     """
 
     def __init__(self, form: str, lag_s: float, num_envs: int, width: int, step_dt: float, device):
@@ -1091,26 +1096,46 @@ class ReportedSpeedLag:
         return out.clone()
 
 
-_OFFERED_WHEEL_READING: list = []
+# The attribute of a body-velocity noise cfg that holds its group's encoder noise cfg. It is not a dataclass field,
+# and its name starts with "__", so neither class_to_dict (the cfg's to_dict) nor a contract snapshot serializes it.
+WHEEL_READING_SOURCE = "__wheel_reading_source"
 
 
-def _offer_wheel_reading(model: "EncoderNoiseModel") -> None:
-    """Offer the encoder model just built to the body-velocity model built next in the same observation group."""
-    _OFFERED_WHEEL_READING[:] = [model]
+def pair_wheel_reading(group) -> None:
+    """Point the group's body-velocity noise cfg at the same group's encoder noise cfg.
+
+    Called from the ``__post_init__`` of the observation cfg that holds the group as a field, not from the group's
+    own: after a class's ``__post_init__``, ``configclass`` deep-copies each of its fields on its own, which would
+    leave the group's two terms pointing at different copies. One level up the group is a single field, copied whole,
+    and every later copy (a parent's field copy, the observation manager's deepcopy of the observation cfg) copies the
+    link with it. The observation manager builds a group's noise models in term order and sets each built model on
+    its cfg's ``func``, so the body-velocity model, built after the encoder term's, takes the encoder model from the
+    linked cfg.
+    """
+    body = getattr(group, "body_velocity_xy", None)
+    if body is None or not isinstance(getattr(body, "noise", None), BodyVelocityNoiseModelCfg):
+        return
+    encoder = getattr(group, "wheel_encoder_velocities", None)
+    setattr(body.noise, WHEEL_READING_SOURCE, getattr(encoder, "noise", None))
 
 
 class BodyVelocityNoiseModel(NoiseModel):
     """The body velocity of the control step's one wheel-speed reading: the mecanum kinematics of the output of the
-    ``EncoderNoiseModel`` built just before it in the same observation group, so the encoder and body-velocity terms
-    carry one noise chain, as on the robot. It takes the encoder model on construction and releases the offer, so a
-    group without an encoder model before it fails to build."""
+    ``EncoderNoiseModel`` of its own observation group, so the encoder and body-velocity terms carry one noise chain, as
+    on the robot. It takes the encoder model from the encoder noise cfg its own cfg is paired with
+    (``pair_wheel_reading``), which the observation manager has built by then; a cfg with no pairing, or paired with a
+    cfg whose model is not built or is not an ``EncoderNoiseModel``, fails to build."""
 
     def __init__(self, noise_model_cfg, num_envs: int, device: str):
         super().__init__(noise_model_cfg, num_envs, device)
-        if not _OFFERED_WHEEL_READING:
-            raise RuntimeError("BodyVelocityNoiseModel needs the group's wheel_encoder_velocities term, with an "
-                               "EncoderNoiseModel, before it")
-        source = _OFFERED_WHEEL_READING.pop()
+        source_cfg = getattr(noise_model_cfg, WHEEL_READING_SOURCE, None)
+        source = getattr(source_cfg, "func", None)
+        if not isinstance(source, EncoderNoiseModel):
+            raise RuntimeError("BodyVelocityNoiseModel needs its group's wheel_encoder_velocities term, with an "
+                               "EncoderNoiseModel built before it, paired by pair_wheel_reading(group), which the "
+                               "observation cfg that holds the group calls in its __post_init__. A group, term or noise "
+                               "cfg copied or replaced after that loses the pairing: edit it in place, or call "
+                               "pair_wheel_reading(group) again")
         if source._num_envs != num_envs or str(source._device) != str(device):
             raise RuntimeError("BodyVelocityNoiseModel's encoder model belongs to another env")
         self._source = source

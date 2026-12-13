@@ -319,7 +319,7 @@ strafer-autonomy-cli cancel
 ### DGX: Isaac Lab training
 
 ```bash
-cd /home/zachoines/Workspace/Sim2RealLab
+cd ~/Workspace/Sim2RealLab
 ../IsaacLab/isaaclab.sh -p source/strafer_lab/scripts/train_strafer_navigation.py \
     --env Isaac-Strafer-Nav-RLNoCam-v0 --num_envs 512 --headless
 

@@ -447,7 +447,7 @@ python -c "import strafer_lab; import gymnasium as gym; \
 ### Train a PPO policy (DGX / Linux)
 
 ```bash
-cd /home/zachoines/Workspace/Sim2RealLab
+cd ~/Workspace/Sim2RealLab
 
 # NoCam Realistic (19 obs dims, fastest; recommended first run)
 ../IsaacLab/isaaclab.sh -p source/strafer_lab/scripts/train_strafer_navigation.py \

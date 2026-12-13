@@ -34,7 +34,7 @@ in this repository.
 
 ```bash
 cd ~/Sim2RealLab/source/strafer_ros/deploy
-export STRAFER_MODELS_DIR=/home/zachoines/strafer_models       # policy.onnx + .json live here
+export STRAFER_MODELS_DIR=~/strafer_models   # policy.onnx + .json live here
 
 # 1) Tear down. `docker compose down` IGNORES profiled services unless their profile is active,
 #    so mirror the up's -f + --profile flags, or inference/sim-perception/viewer keep running

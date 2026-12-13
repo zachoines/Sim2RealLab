@@ -264,16 +264,8 @@ class StraferSceneCfg_NoCam(InteractiveSceneCfg):
         spawn=sim_utils.DomeLightCfg(intensity=2000.0, color=(0.8, 0.8, 0.8)),
     )
 
-    # IMU only (no camera overhead)
-    # Same placement as camera scene for consistency (ROS frame)
-    d555_imu: ImuCfg = ImuCfg(
-        prim_path="{ENV_REGEX_NS}/Robot/strafer/body_link",
-        update_period=1.0 / 200.0,
-        offset=ImuCfg.OffsetCfg(
-            pos=(0.20, 0.0, 0.25),
-            rot=(0.0, 0.0, 0.0, 1.0),  # identity quaternion (XYZW)
-        ),
-    )
+    # IMU only (no camera overhead), placed as in the camera scene
+    d555_imu: ImuCfg = make_d555_imu_cfg()
 
     # Contact sensor on body_link for collision detection.
     # Uses net_forces_w — body_link is wheel-suspended (~10cm above ground),
@@ -1700,14 +1692,7 @@ class StraferSceneCfg_ProcRoom_NoCam(InteractiveSceneCfg):
     )
 
     # IMU only (no camera overhead)
-    d555_imu: ImuCfg = ImuCfg(
-        prim_path="{ENV_REGEX_NS}/Robot/strafer/body_link",
-        update_period=1.0 / 200.0,
-        offset=ImuCfg.OffsetCfg(
-            pos=(0.20, 0.0, 0.25),
-            rot=(0.0, 0.0, 0.0, 1.0),  # identity quaternion (XYZW)
-        ),
-    )
+    d555_imu: ImuCfg = make_d555_imu_cfg()
 
     # 44-object primitive palette (walls, furniture, clutter)
     room_primitives: RigidObjectCollectionCfg = RigidObjectCollectionCfg(

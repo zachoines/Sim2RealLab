@@ -429,6 +429,36 @@ def _():
     return {**_tiers(cell), "models": [], "basis": []}
 
 
+@row("IMU linear acceleration", {"design"})
+def _():
+    import warp as wp
+
+    from strafer_lab.tasks.navigation import step_mean_imu_kernels as kernels
+    from strafer_lab.tasks.navigation.d555_cfg import D555_IMU_CLASS
+
+    def scale(t):
+        """The fill after one control step of a body accelerating at 1 m/s^2 from rest: the reading's scale."""
+        decimation, dt = _c(t).decimation, _c(t).sim.dt
+        identity = wp.array([[0, 0, 0, 0, 0, 0, 1.0]], dtype=wp.transformf, device="cpu")
+        zero = [wp.zeros(1, dtype=wp.vec3f, device="cpu") for _ in range(5)]
+        elapsed = wp.zeros(1, dtype=wp.float32, device="cpu")
+        for _ in range(decimation):
+            kernels.add_elapsed(elapsed, dt, 1, "cpu")
+        kernels.fill_step_mean(
+            wp.array([True], dtype=wp.bool, device="cpu"), identity,
+            wp.array([[decimation * dt, 0, 0, 0, 0, 0]], dtype=wp.spatial_vectorf, device="cpu"), identity, zero[0],
+            wp.array([[0, 0, 0, 1.0]], dtype=wp.quatf, device="cpu"), zero[1], zero[2], elapsed,
+            wp.array([1.0], dtype=wp.float32, device="cpu"), zero[3], zero[4], 1, "cpu")
+        return float(zero[4].numpy()[0][0])
+
+    def cell(t):
+        for name in (CAMERA[t], CAMERA_FREE[t]):
+            scene = _cfg(name).scene
+            assert str(scene.d555_imu.class_type) == D555_IMU_CLASS and scene.lazy_sensor_update, (t, name)
+        return [scale(t)]
+    return {**_tiers(cell), "models": [], "basis": [_c("real").decimation]}
+
+
 @row("IMU and encoder latency", {"design"})
 def _():
     def cell(t):
@@ -1042,9 +1072,10 @@ ANCHORS = {
     "events.py#L431": "def randomize_subgoal_drift", "events.py#L184": "class randomize_wheel_grip(",
     "events.py#L369": "def randomize_mass", "events.py#L776": "def reset_robot_proc_room",
     "noise_models.py#L188": "class IMUNoiseModel(", "noise_models.py#L360": "class EncoderNoiseModel(",
+    "step_mean_imu_kernels.py#L26": "def step_mean_imu_update_kernel(",
     "noise_models.py#L492": "class DepthNoiseModel(", "d555_noise.py#L91": "class D555NoiseCfg",
     "d555_sensor.py#L111": "def stereo_validity",
-    "observations.py#L47": "def reduce_depth_to_policy_grid", "d555_cfg.py#L145": "focal_length=",
+    "observations.py#L47": "def reduce_depth_to_policy_grid", "d555_cfg.py#L150": "focal_length=",
     "composed_env_cfg.py#L579": "num_rerenders_on_reset = 1", "planner.py#L251": "def perturb_waypoints(",
     "proc_room.py#L990": "def generate_proc_room", "sim_real_cfg.py#L883": "IDEAL_SIM_CONTRACT",
 }

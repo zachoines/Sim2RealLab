@@ -8,9 +8,10 @@ observation correctly reflects wheel-slip behaviour on collision.
 Below the deploy node's 0.4 m near-fill threshold the depth cell reads
 the near fill, so once an obstacle is that close, the policy must rely on
 proprioceptive signals to detect and react to contact.  IMU acceleration is the load-bearing
-signal: motor forces + vibrations produce a high mean IMU magnitude
-under free driving (~40+ m/s²), which drops closer to gravity when the
-body is stuck against an obstacle (~25 m/s²).
+signal: gravity (9.81 m/s²) plus the motor forces and vibrations. Its mean
+magnitude reads about 10.1 m/s² under free driving and about 10.3 m/s²
+with the body stuck against an obstacle, a small shift the test's Welch
+test does not detect on every run.
 
 ``body_velocity_xy`` is NOT a collision signal.  It reads encoder-
 derived forward kinematics (the same chain ``/strafer/odom`` produces
@@ -264,10 +265,10 @@ class TestCollisionProprioception:
         """IMU acceleration distribution during collision must be statistically
         different from free driving (Welch's t-test, two-sided).
 
-        During free driving, motor forces + vibrations produce high mean IMU
-        (~40+ m/s²).  During collision, the body is stuck against the obstacle
-        and IMU drops closer to gravity (~25 m/s²), though still noisy from
-        the wheels grinding against the surface.
+        During free driving, gravity plus the motor forces and vibrations give a
+        mean IMU magnitude of about 10.1 m/s².  During collision, the body is
+        stuck against the obstacle and the wheels grind against the surface: about
+        10.3 m/s², a shift small against the spread (about 2 m/s² in both).
 
         This test verifies the IMU distribution shift is detectable, confirming
         the policy has a proprioceptive signal that changes during collision.

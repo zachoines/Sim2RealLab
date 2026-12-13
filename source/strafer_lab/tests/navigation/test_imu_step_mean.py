@@ -286,9 +286,25 @@ def _sensor_quats(state):
     return np.array([_qmul(t[3:], o) for t, o in zip(state["transforms"], state["offset_quat_b"])])
 
 
+def _conj(q):
+    return np.array([-q[0], -q[1], -q[2], q[3]])
+
+
+def _geodesic_midpoint(q0, q1):
+    """The rotation halfway from q0 to q1 along their shortest arc, by axis and angle: q0 (q0^-1 q1)^(1/2)."""
+    q0, q1 = q0 / np.linalg.norm(q0), q1 / np.linalg.norm(q1)
+    rel = _qmul(_conj(q0), q1)
+    if rel[3] < 0:  # -q is the same rotation: take the shorter arc
+        rel = -rel
+    angle = 2.0 * math.acos(min(1.0, rel[3]))
+    sin_half = np.linalg.norm(rel[:3])
+    axis = rel[:3] / sin_half if sin_half > 0 else np.zeros(3)
+    return _qmul(q0, np.array([*(math.sin(angle / 4) * axis), math.cos(angle / 4)]))
+
+
 def _mid_point_reference(state):
-    """The fill's linear acceleration in float64, from the same float32 inputs: the mean in the slerp midpoint of the
-    stored and current orientations (the current alone when none is stored), gravity in the current."""
+    """The fill's linear acceleration in float64, from the same float32 inputs: the mean in the geodesic midpoint of
+    the stored and current orientations (the current alone when none is stored), gravity in the current."""
     s = {k: v.astype(float) for k, v in state.items()}
     out = []
     for i, sensor in enumerate(_sensor_quats(state)):
@@ -297,7 +313,7 @@ def _mid_point_reference(state):
         v_p = s["velocities"][i, :3] + np.cross(s["velocities"][i, 3:], lever)
         stored, mid = s["prev_quat_s"][i], sensor
         if stored @ stored > 0:
-            mid = stored + (1.0 if stored @ sensor >= 0 else -1.0) * sensor
+            mid = _geodesic_midpoint(stored, sensor)
         mean = (v_p - s["prev_lin_vel_w"][i]) / s["span"][i]
         out.append(_rot(mid).T @ mean + _rot(sensor).T @ s["gravity_bias_w"][i])
     return np.array(out)
@@ -398,10 +414,13 @@ def test_the_angular_velocity_and_the_stored_velocity_are_isaac_labs_bit_for_bit
 def test_without_rotation_between_fills_the_acceleration_is_isaac_labs_but_its_divisor(stored):
     """With no stored orientation, or the current one, the mid-point axes are the read's, to float32 rounding
     (normalize(q + q) is not always bit-equal to q), and the elapsed time equal to the stock divisor's dt gives Isaac
-    Lab's acceleration."""
+    Lab's acceleration. Rounding scales with each reading's norm, which reaches hundreds of m/s^2 on these states, so
+    each env is bounded by its own norm."""
     state = _random_states(64, seed=7, stored=stored, span=POLICY_SIM_DT)
     ours, stock = _fill(state), _fill(state, stock=True)
-    np.testing.assert_allclose(ours["acc"], stock["acc"], rtol=1e-5, atol=1e-4)
+    err = np.linalg.norm(ours["acc"] - stock["acc"], axis=1)
+    bound = 4e-6 * np.linalg.norm(stock["acc"], axis=1) + 1e-5
+    assert (err <= bound).all(), (err / bound).max()
 
 
 def test_with_rotation_between_fills_the_acceleration_is_the_mid_point_formula():
@@ -412,6 +431,16 @@ def test_with_rotation_between_fills_the_acceleration_is_the_mid_point_formula()
     np.testing.assert_allclose(ours["acc"], _mid_point_reference(state), rtol=1e-5, atol=1e-4)
     np.testing.assert_allclose(ours["prev_quat_s"], _sensor_quats(state), rtol=0, atol=1e-6)
     np.testing.assert_array_equal(ours["elapsed"], np.zeros(64, dtype=np.float32))
+
+
+def test_an_env_with_no_elapsed_time_keeps_its_outputs_and_stored_state():
+    """A fill with no time since the previous one changes nothing: its outputs, its stored velocity and orientation."""
+    state = _random_states(8, seed=17, stored="random", span=0.0)
+    ours = _fill(state)
+    for key in ("ang", "acc"):
+        np.testing.assert_array_equal(ours[key], np.zeros((8, 3), dtype=np.float32))
+    for key in ("prev_lin_vel_w", "prev_quat_s"):
+        np.testing.assert_array_equal(ours[key], state[key])
 
 
 def test_an_env_not_stepped_since_its_reset_reads_the_reading_at_rest():

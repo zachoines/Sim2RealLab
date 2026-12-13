@@ -1,4 +1,4 @@
-"""The step-mean IMU's arithmetic: Isaac Lab's PhysX IMU fill, divided by the time since the sensor's previous fill.
+"""The step-mean IMU's arithmetic: the mean acceleration since the sensor's previous fill, in the span's mid-point axes.
 
 Isaac Lab's PhysX IMU (``isaaclab_physx/sensors/imu``) differences the sensor point's world velocity against the one
 stored at its previous fill and divides by the dt of the last ``update()``. Under the scene's lazy sensor update the
@@ -10,10 +10,10 @@ control step lazily, one physics step eagerly.
 
 The mean is expressed in the span's mid-point axes: the slerp midpoint of the sensor's orientation at the previous
 fill and at this one (normalize(q_prev + s q_now), s the sign of their dot product). Gravity is expressed in the axes
-at the read. To first order in the span's turn this is the mean of the body-frame acceleration: a steady turn reads
-sinc(wT/2) (w x v_p), with v_p the sensor point's velocity in body axes and sinc(x) = sin(x)/x, where the axes at the
-read would turn it by half the span's rotation. The angular velocity is the instantaneous rate at the read, as the
-robot's node reads its newest sample.
+at the read. When the body-frame acceleration is steady over the span, this is its mean to first order in the span's
+turn: a steady turn reads sinc(wT/2) (w x v_p), with v_p the sensor point's velocity in body axes and
+sinc(x) = sin(x)/x, where the axes at the read would turn it by half the span's rotation. The angular velocity is the
+instantaneous rate at the read, as the robot's node reads its newest sample.
 
 An env not stepped since its reset reads the reading at rest: zero angular velocity, and the gravity bias in the
 read's axes. Isaac Lab's kernel skips that env, since PhysX's velocities may still hold the pre-reset values there;
@@ -23,10 +23,10 @@ reset's zero and its stored orientation stays cleared, so the first fill after a
 ``step_mean_imu_update_kernel`` follows Isaac Lab's ``imu_update_kernel`` (v3.0.0-beta2.patch1; BSD-3-Clause,
 Copyright (c) 2022-2026, The Isaac Lab Project Developers). It replaces the scalar ``inv_dt`` with the per-env elapsed
 time, which it clears after a fill, rotates the mean by the mid-point axes, and writes the reading at rest where
-Isaac Lab's returns. An env with no elapsed time keeps its outputs and its stored velocity, so a velocity written
-between two fills lands in the next span; Isaac Lab's sensor reaches that case only with no ``update()`` between
-fills, which ``SensorBase`` never does. The launch helpers take warp arrays only, so the arithmetic runs without Kit;
-like Isaac Lab's launches, they run over the sensor's ``num_envs``.
+Isaac Lab's returns. An env with no elapsed time keeps its outputs, its stored velocity and its stored orientation,
+so a velocity written between two fills lands in the next span; Isaac Lab's sensor reaches that case only with no
+``update()`` between fills, which ``SensorBase`` never does. The launch helpers take warp arrays only, so the
+arithmetic runs without Kit; like Isaac Lab's launches, they run over the sensor's ``num_envs``.
 """
 
 from __future__ import annotations

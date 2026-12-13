@@ -10,7 +10,7 @@ topics.
 | Role | Platform | What runs here |
 |------|----------|----------------|
 | **Simulation and training** | Linux, aarch64 or x86_64, with an NVIDIA GPU | Isaac Sim, ROS 2 sim bridge, RL training |
-| **Services** | any LAN host | VLM service, LLM planner |
+| **Services** | Linux aarch64 with an NVIDIA GPU and a system CUDA 13 (the `.venv_vlm` recipe), reachable from the robot over the LAN | VLM service, LLM planner |
 | **Robot** | Jetson Orin NX 16 GB | RTAB-Map, Nav2, executor (`strafer-executor`), goal-projection service, on-robot ROS bringup |
 
 One host may hold more than one role. Addresses are set per installation, not

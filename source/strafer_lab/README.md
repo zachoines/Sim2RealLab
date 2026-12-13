@@ -227,14 +227,15 @@ sudo apt-get install -y cmake swig build-essential python3.12-dev \
 aarch64 needs:
 
 - Steps 3 and 11 add `--extra-index-url https://pypi.org/simple`. Under the
-  constraint file (rule 1 below) the cu130 index alone cannot satisfy every pin
-  on x86_64: step 3 needs `Jinja2` 3.1.5, and that index carries only 3.1.6
-  there. The `+cu130` wheels still come from the cu130 index, the only one that
-  has them.
-- A copy of the constraint file without its `nlopt==2.6.2` line is used. That
-  pin is Isaac Lab's aarch64 workaround; PyPI has 2.6.2 only as source, whose
-  build fails on x86_64, so the 2.11.0 wheel that step 6 installs stays. Nothing
-  in this repository imports nlopt.
+  constraint file (`PIP_CONSTRAINT`, below) the cu130 index alone cannot satisfy
+  every pin on x86_64: step 3 needs `Jinja2` 3.1.5, and that index carries only
+  3.1.6 there. The `+cu130` wheels still come from the cu130 index, the only one
+  that has them.
+- `PIP_CONSTRAINT` names a copy of the constraint file without its
+  `nlopt==2.6.2` line, so rule 2's convergence reads the copy too. That pin is
+  Isaac Lab's aarch64 workaround; PyPI has 2.6.2 only as source, whose build
+  fails on x86_64, so the 2.11.0 wheel that step 6 installs stays. Nothing in
+  this repository imports nlopt.
 - After step 12, the CUDA 12 libraries that step 6 leaves behind are removed.
   Its transient torch 2.10.0 brings 15 `nvidia-*-cu12` packages; four share
   library files with their CUDA 13 counterparts, and NCCL's copy of
@@ -377,7 +378,7 @@ export PIP_CONSTRAINT=$PWD/source/strafer_lab/constraints-isaac-lab.txt
    env -u PIP_CONSTRAINT ./isaaclab.sh --install mimic,newton,visualizer
    pip install --no-deps --index-url https://pypi.org/simple \
        --extra-index-url https://download.pytorch.org/whl/cu130 \
-       -r <(grep -E '^[A-Za-z0-9._-]+==' source/strafer_lab/constraints-isaac-lab.txt)
+       -r <(grep -E '^[A-Za-z0-9._-]+==' "$PIP_CONSTRAINT")
    ```
 
    `--no-deps` is what makes this work: it sets each package to its pinned

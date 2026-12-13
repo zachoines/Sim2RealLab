@@ -10,16 +10,16 @@ scene's labeled metadata into the USD's `customData` and applies the
 description pipeline over teleop frames for VLM / CLIP fine-tune data
 prep, and (in sim-in-the-loop mode) bridges simulated sensor streams
 onto real robot ROS topics so the Jetson autonomy stack can drive the
-sim unchanged. It runs on the DGX Spark (aarch64, preferred) or a
-Windows workstation.
+sim unchanged. It runs on the DGX Spark (aarch64, preferred), an x86_64
+Linux workstation, or a Windows workstation.
 
 ## Role in the system
 
 | Surface | Host | Consumes | Produces |
 |---|---|---|---|
-| RL training environments | DGX Spark / Windows GPU | Gym reset → step loop | PPO checkpoints under `logs/rsl_rl/strafer_navigation/` |
+| RL training environments | DGX Spark / x86_64 workstation / Windows GPU | Gym reset → step loop | PPO checkpoints under `logs/rsl_rl/strafer_navigation/` |
 | Synthetic-data pipeline | DGX Spark | Infinigen + teleop frames | Perception frames, scene metadata, VLM / CLIP SFT datasets |
-| Isaac Sim ROS 2 bridge | DGX Spark | `/cmd_vel` from LAN (Nav2 / rqt) | Simulated D555 + `/strafer/odom` + TF on the wire |
+| Isaac Sim ROS 2 bridge | DGX Spark / x86_64 workstation | `/cmd_vel` from LAN (Nav2 / rqt) | Simulated D555 + `/strafer/odom` + TF on the wire |
 | Sim-in-the-loop harness | DGX Spark | Jetson executor via `execute_mission` + mission metadata | LeRobot v3 datasets (one episode per mission, outcome-labelled) |
 
 Sibling packages it interacts with:
@@ -193,7 +193,7 @@ runnable scripts under `scripts/`, importable modules under
 
 ## Install
 
-### Linux (DGX Spark, aarch64 — preferred)
+### Linux (DGX Spark aarch64, or x86_64)
 
 `strafer_lab` runs in a conda env carrying Isaac Sim 6 and Isaac Lab
 `v3.0.0-beta2.patch1`, paired with a clone of Isaac Lab at that tag. `.env` names
@@ -202,23 +202,47 @@ the pair (`CONDA_ENV`, `ISAACLAB`); everything below refers to it by role.
 The order of the steps is part of the recipe, and each step's comment names the
 hazard it avoids. Run them in order.
 
-**Prereqs** (audited on `gx10-d1d8`):
+**Prereqs**, as audited on the two hosts that build this recipe:
 
-| Item | Value |
-|---|---|
-| OS | Ubuntu 24.04 LTS (aarch64) |
-| GPU / driver | NVIDIA GB10 (Blackwell) / 580.82.09 |
-| CUDA | 13.0 (`/usr/local/cuda-13.0`) |
-| Python | 3.12 (Isaac Sim 6 requires `==3.12.*`) |
+| Host | OS | GPU / driver | CUDA |
+|---|---|---|---|
+| DGX Spark (`gx10-c2c0`) | DGX OS 7.5.0 with the 7.6.0 update: Ubuntu 24.04.5 LTS, aarch64 | NVIDIA GB10 (Blackwell) / 580.196.07 | 13.0.3 at `/usr/local/cuda-13.0` |
+| Workstation (`MinisForum`) | Ubuntu 24.04.5 LTS, x86_64 | NVIDIA GeForce RTX 4090 (Ada) / 580.196.07 | no system toolkit; the env's pip packages carry the CUDA 13 runtime |
+
+Both build the env on Python 3.12 (Isaac Sim 6 requires `==3.12.*`), with
+conda from Miniforge (conda-forge, so no Anaconda terms of service to accept) at
+`~/miniconda3`, the Makefile's default `CONDA_ROOT`.
 
 ```bash
 # nlopt, quadprog and imgui-bundle build from source on aarch64. isaaclab.sh
 # installs most of this itself via apt; doing it first keeps the build
-# non-interactive.
+# non-interactive. ffmpeg: torchcodec, LeRobotDataset's video decoder, loads a
+# system FFmpeg (4 to 9).
 sudo apt-get install -y cmake swig build-essential python3.12-dev \
   libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev \
-  libxkbcommon-dev libgl1-mesa-dev libopengl-dev libglx-dev
+  libxkbcommon-dev libgl1-mesa-dev libopengl-dev libglx-dev ffmpeg
 ```
+
+**x86_64.** The workstation runs the recipe with three changes, none of which
+aarch64 needs:
+
+- Steps 3 and 11 add `--extra-index-url https://pypi.org/simple`. Under the
+  constraint file (rule 1 below) the cu130 index alone cannot satisfy every pin
+  on x86_64: step 3 needs `Jinja2` 3.1.5, and that index carries only 3.1.6
+  there. The `+cu130` wheels still come from the cu130 index, the only one that
+  has them.
+- A copy of the constraint file without its `nlopt==2.6.2` line is used. That
+  pin is Isaac Lab's aarch64 workaround; PyPI has 2.6.2 only as source, whose
+  build fails on x86_64, so the 2.11.0 wheel that step 6 installs stays. Nothing
+  in this repository imports nlopt.
+- After step 12, the CUDA 12 libraries that step 6 leaves behind are removed.
+  Its transient torch 2.10.0 brings 15 `nvidia-*-cu12` packages; four share
+  library files with their CUDA 13 counterparts, and NCCL's copy of
+  `nvidia/nccl/lib/libnccl.so.2` stops torch importing
+  (`undefined symbol: ncclDevCommDestroy`). Uninstall the 15, then
+  force-reinstall `nvidia-cudnn-cu13`, `nvidia-cusparselt-cu13`,
+  `nvidia-nccl-cu13` and `nvidia-nvshmem-cu13` with `--no-deps` at their pinned
+  versions. `pip list | grep -- -cu12` then prints nothing, as on aarch64.
 
 **Build.** `$ENV` is the name you gave `CONDA_ENV`; `$CLONE` the path in
 `ISAACLAB`.

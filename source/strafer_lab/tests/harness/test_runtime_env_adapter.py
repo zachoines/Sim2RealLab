@@ -1,10 +1,10 @@
 """Unit tests for IsaacLabEnvAdapter's action sourcing.
 
-The adapter defers torch/warp imports and takes ``step_dt`` explicitly, so its
-stepping logic is testable against a fake env without Isaac Sim. These cover
-the scripted driver's raw-action seam (``action_source``) and the
-exactly-one-source contract; the camera ``capture()`` path needs a live scene
-and is exercised by the Kit smoke.
+The adapter takes ``step_dt`` explicitly, so its stepping logic is testable
+against a fake env without a running simulator. These cover the scripted
+driver's raw-action seam (``action_source``), the exactly-one-source
+contract, and the policy colour token (the ``rgb_policy`` refusal and the
+normaliser fold).
 """
 
 from __future__ import annotations

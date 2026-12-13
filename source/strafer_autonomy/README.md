@@ -363,7 +363,7 @@ python -m pytest source/strafer_autonomy/tests/ -m "not requires_ros" -q -rs
 ```
 
 Add the same guard when a new test reaches one of those packages — a bare import
-turns a skip into a collection error and takes the whole module down with it.
+turns a skip into a collection error, and pytest then runs none of the suite.
 
 ## Deferred / known limitations
 

@@ -52,6 +52,10 @@ def pytest_unconfigure(config):
     if close does not return in 30 s. The status is the session's final one, read here, after pytest's terminal
     summary may have changed it. A session that never finished (a usage error, a failed session start) leaves no
     session here, and Isaac Sim's own exit handler shuts Kit down, with status 0.
+
+    A failing session ends before Kit releases its carb shared-memory segment and named semaphore. The Kit boot
+    watchdog that run_tests.py puts in front of every suite clears dead owners' pairs after a non-zero exit; a raw
+    pytest run outside it leaves one pair in /dev/shm per failing process.
     """
     if _SESSION not in config.stash:
         return

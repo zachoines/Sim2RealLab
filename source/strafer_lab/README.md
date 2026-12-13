@@ -588,7 +588,7 @@ Jetson side (either mode) launches `bringup_sim_in_the_loop.launch.py` from [`st
 
 Both test trees run in the Isaac Lab conda env; the split is whether they boot Kit:
 
-- **`test_sim/`** — env / sensor / reward / observation suites that need Isaac Sim. The root `test_sim/conftest.py` boots Kit headlessly once per session; use `run_tests.py` for clean output (direct pytest is drowned by Kit startup noise). The root conftest shuts Kit down after pytest has printed its summary, and a session that runs exits with pytest's status; one that never starts (a usage error, a failed session start) still exits 0, through Isaac Sim's own exit handler.
+- **`test_sim/`** — env / sensor / reward / observation suites that need Isaac Sim. The root `test_sim/conftest.py` boots Kit headlessly once per session; use `run_tests.py` for clean output (direct pytest is drowned by Kit startup noise). The root conftest shuts Kit down after pytest has printed its summary, and a session that runs exits with pytest's status; one that never starts (a usage error, a failed session start) still exits 0, through Isaac Sim's own exit handler. A failing session ends before Kit releases its carb shared memory: `tools/kit_boot_watchdog.sh`, in front of every `run_tests.py` suite, clears dead owners' segments after a non-zero exit, and a raw pytest run outside it leaves one segment pair in `/dev/shm` per failing process.
 - **`tests/`** — suites that run without booting Kit, foldered by intent:
   - **`tests/harness/`** — capture / writer / mission-picker / profiler tooling (lerobot + USD/`pxr`).
   - **`tests/policy_tooling/`** — `test_export_policy.py`, `test_load_policy.py`: the `.pt`/`.onnx` export and `strafer_shared.policy_interface` loader round-trips.

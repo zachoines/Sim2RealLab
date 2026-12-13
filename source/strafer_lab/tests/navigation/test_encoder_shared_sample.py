@@ -362,7 +362,11 @@ def _registered_ids():
 def test_every_registered_compositions_body_velocity_stays_paired_with_its_own_groups_encoder():
     """The paths an env cfg takes before its observation manager builds the noise models: parse_env_cfg (the train
     script's and the bridge's), the bridge's recomposition (__post_init__ again), the configclass copy and replace,
-    a to_dict / from_dict round trip (Hydra's override path), and the manager's deepcopy of the observation cfg."""
+    a to_dict / from_dict round trip (Hydra's override path), a pickle round trip, and the manager's deepcopy of the
+    observation cfg. __post_init__, copy and replace rebuild the observation cfg, which pairs anew; the round trips
+    and the deepcopy carry the link itself."""
+    import pickle
+
     from isaaclab_tasks.utils import parse_env_cfg
 
     tasks, paired = _registered_ids(), 0
@@ -377,6 +381,7 @@ def test_every_registered_compositions_body_velocity_stays_paired_with_its_own_g
         assert _assert_paired(dataclasses.replace(cfg).observations, f"{task}: replace()") == n
         cfg.from_dict(cfg.to_dict())
         assert _assert_paired(cfg.observations, f"{task}: to_dict / from_dict") == n
+        assert _assert_paired(pickle.loads(pickle.dumps(cfg.observations)), f"{task}: pickle") == n
         assert _assert_paired(copy.deepcopy(cfg.observations), f"{task}: the manager's deepcopy") == n
     assert paired >= 12, paired  # each realistic and robust composition's policy group
 
@@ -403,8 +408,6 @@ def test_two_managers_in_one_process_each_read_their_own_encoder():
 def test_a_group_without_its_encoder_term_fails_to_build_even_after_another_env_built_one():
     """An env whose group builds an encoder model its body term never reads, then an env whose group drops its encoder
     term: the second group's body-velocity model fails to build, and binds no encoder model of the first env."""
-    from isaaclab.managers import ObservationManager
-
     first = _composed()["StraferNavCfg_RLNoCamSubgoal_Real"].copy()
     setattr(first.observations.policy, BODY, None)
     _manager_over_cfg(first)  # builds: an encoder model with no body model to read it
@@ -412,7 +415,41 @@ def test_a_group_without_its_encoder_term_fails_to_build_even_after_another_env_
     setattr(second.observations.policy, ENC, None)
     with pytest.raises(RuntimeError, match="pair_wheel_reading"):
         _manager_over_cfg(second)
-    assert ObservationManager  # the manager class the helper builds
+
+
+_OBS_CFGS = [f"ObsCfg_{profile}_{tier}" for profile in ("Full", "Depth", "NoCam") for tier in ("Realistic", "Robust")]
+
+
+@pytest.mark.parametrize("name", _OBS_CFGS)
+def test_each_observation_cfg_pairs_its_policy_groups_body_velocity_with_its_encoder(name):
+    """Built directly, as the Kit suites' conftests build them: the observation cfg pairs its policy group, and the
+    two models built from the manager's deep copy, in term order, are the pair."""
+    from strafer_lab.tasks.navigation import strafer_env_cfg as envs
+
+    obs = getattr(envs, name)()
+    assert _assert_paired(obs, name) == 1
+    policy = copy.deepcopy(obs).policy
+    enc_cfg, body_cfg = getattr(policy, ENC).noise, getattr(policy, BODY).noise
+    enc_cfg.func = enc_cfg.class_type(enc_cfg, N, "cpu")
+    body_cfg.func = body_cfg.class_type(body_cfg, N, "cpu")
+    assert body_cfg.func._source is enc_cfg.func
+
+
+def test_the_pairings_guards():
+    """A body-velocity cfg paired with a cfg whose func is not an encoder model, or with another env's encoder model,
+    fails to build; the link stays out of the cfg's to_dict (its name starts with "__", which class_to_dict skips)."""
+    from strafer_lab.tasks.navigation.mdp import noise_models as nm
+
+    policy = copy.deepcopy(_cfg("Real").observations.policy)
+    enc_cfg, body_cfg = getattr(policy, ENC).noise, getattr(policy, BODY).noise
+    enc_cfg.func = lambda data: data  # a plain function, as a NoiseCfg's
+    with pytest.raises(RuntimeError, match="pair_wheel_reading"):
+        body_cfg.class_type(body_cfg, N, "cpu")
+    enc_cfg.func = enc_cfg.class_type(enc_cfg, N, "cpu")
+    with pytest.raises(RuntimeError, match="another env"):
+        body_cfg.class_type(body_cfg, N + 1, "cpu")
+    assert nm.WHEEL_READING_SOURCE.startswith("__")
+    assert "wheel_reading_source" not in repr(_cfg("Real").observations.policy.to_dict())
 
 
 def _manager_over_cfg(cfg):

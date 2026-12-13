@@ -1052,9 +1052,11 @@ class ReportedSpeedLag:
     max(1, round(lag / dt)) steps. A lag of 0 is the identity. An env's first reading after a reset seeds the state,
     so the lag starts from the wheel's speed, not from zero.
 
-    The first-order form is the discrete update y += alpha * (x - y), once per control step. On a step input it leads
-    a continuous first-order lag of the same time constant by about half a control step, so a time constant fitted
-    to the robot's reported speed is fitted in this discrete form.
+    The first-order form is the discrete update y += alpha * (x - y), once per control step dt. Its mean delay is
+    dt / (exp(dt / lag) - 1), about lag - dt / 2: it leads a continuous first-order lag of the same time constant by
+    about half a control step (84.3 ms against 100 ms at a lag of 0.1 s and 30 Hz). On a single step input the lead
+    runs from 0 to one control step, with where the step falls in the period. So a time constant fitted to the
+    robot's reported speed is fitted in this discrete form, at the control step it will run at.
     """
 
     def __init__(self, form: str, lag_s: float, num_envs: int, width: int, step_dt: float, device):
@@ -1130,8 +1132,10 @@ class BodyVelocityNoiseModel(NoiseModel):
         source = getattr(source_cfg, "func", None)
         if not isinstance(source, EncoderNoiseModel):
             raise RuntimeError("BodyVelocityNoiseModel needs its group's wheel_encoder_velocities term, with an "
-                               "EncoderNoiseModel built before it, paired by pair_wheel_reading in the group's "
-                               "__post_init__")
+                               "EncoderNoiseModel built before it, paired by pair_wheel_reading(group), which the "
+                               "observation cfg that holds the group calls in its __post_init__. A group, term or noise "
+                               "cfg copied or replaced after that loses the pairing: edit it in place, or call "
+                               "pair_wheel_reading(group) again")
         if source._num_envs != num_envs or str(source._device) != str(device):
             raise RuntimeError("BodyVelocityNoiseModel's encoder model belongs to another env")
         self._source = source

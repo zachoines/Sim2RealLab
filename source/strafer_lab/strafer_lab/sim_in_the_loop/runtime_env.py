@@ -31,8 +31,10 @@ verifies the requested scene matches the one the env was built with —
 swapping scene USDs at runtime requires re-instantiating the env, which the
 launch script handles by re-launching itself per scene.
 
-Heavy imports (``torch``, ``warp``) are deferred / injectable so this
-module is importable from a plain Python environment for unit testing.
+The module imports the navigation task package for the policy-grid depth
+reduction, so Isaac Lab must be importable. ``torch_module`` and
+``step_dt`` are injectable, so unit tests drive the adapter against a
+fake env without launching a simulator.
 """
 
 from __future__ import annotations

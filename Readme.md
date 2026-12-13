@@ -6,8 +6,8 @@ Sim2RealLab is a multi-package monorepo. The same robot runs in
 simulation and on real hardware because the two sides share one set of
 physical constants, one mecanum kinematics implementation, and one
 policy I/O contract (in `strafer_shared`). Natural-language commands
-enter through a Jetson-local ROS action; an LLM planner on the DGX
-Spark turns them into bounded skill sequences; the Jetson executor runs
+enter through a Jetson-local ROS action; an off-robot LLM planner
+turns them into bounded skill sequences; the Jetson executor runs
 those skills while a VLM grounds semantic targets and Nav2 handles
 local motion. A sim-in-the-loop harness can replace the real robot with
 Isaac Sim without changing any Jetson-side code.
@@ -81,7 +81,7 @@ paths for each host.
 ## Architecture
 
 ```text
-Jetson Orin NX (robot)                     DGX Spark (workstation)
+Jetson Orin NX (robot)                     Off-robot hosts
 ──────────────────────────                 ──────────────────────────
 strafer_ros                                strafer_vlm (:8100)
   ├─ strafer_driver    (RoboClaws)          ├─ POST /ground

@@ -7,7 +7,7 @@ service that exposes three endpoints on one loaded model: single-object
 grounding, free-text scene description, and multi-object detection. It
 also ships the LoRA fine-tuning and offline evaluation scripts for the
 grounding model, plus operator-facing CLI tools for smoke-testing and
-live camera evaluation. The service runs on the DGX Spark (port 8100)
+live camera evaluation. The service runs on the services host (port 8100)
 and is called over LAN HTTP by the Jetson executor in
 [`strafer_autonomy`](../strafer_autonomy/README.md). An alternative
 deployment target is Databricks Model Serving, wired through
@@ -17,8 +17,8 @@ deployment target is Databricks Model Serving, wired through
 
 | Surface | Host | Consumes | Produces |
 |---|---|---|---|
-| Grounding service | DGX Spark:8100 | `POST /ground` / `/describe` / `/detect_objects` with JPEG base64 images | JSON responses: bboxes, descriptions, object lists |
-| Fine-tuning tooling | DGX Spark or Windows GPU workstation | Grounding dataset (JSONL) + base model | LoRA adapter weights |
+| Grounding service | services host, port 8100 | `POST /ground` / `/describe` / `/detect_objects` with JPEG base64 images | JSON responses: bboxes, descriptions, object lists |
+| Fine-tuning tooling | Linux aarch64 or Windows, with an NVIDIA GPU | Grounding dataset (JSONL) + base model | LoRA adapter weights |
 | CLI tools | any workstation with GPU | Local images / camera feed | Overlay images + console output |
 
 Sibling packages it interacts with:

@@ -300,18 +300,24 @@ class RoboClawInterface:
     def read_encoder_m1(self) -> tuple[int, int]:
         """Read motor 1 encoder count.
 
+        Read signed, as the manual allows: a count below its power-up value goes
+        negative instead of wrapping to 2**32 - 1, and wraps only past +/-2**31
+        ticks (about four million wheel turns). Each read stands alone, where
+        unwrapping unsigned reads would need every read's predecessor.
+
         Returns:
-            (count, status) -- count is unsigned int32, status is byte.
+            (count, status) -- count is signed int32, status is byte (bit 0
+            underflow, bit 1 direction, bit 2 overflow).
         """
         payload = self._retry(self._send_and_recv, CMD_READ_ENC_M1, b"", 5)
-        count = struct.unpack(">I", payload[:4])[0]
+        count = struct.unpack(">i", payload[:4])[0]
         status = payload[4]
         return count, status
 
     def read_encoder_m2(self) -> tuple[int, int]:
-        """Read motor 2 encoder count."""
+        """Read motor 2 encoder count, signed as in read_encoder_m1."""
         payload = self._retry(self._send_and_recv, CMD_READ_ENC_M2, b"", 5)
-        count = struct.unpack(">I", payload[:4])[0]
+        count = struct.unpack(">i", payload[:4])[0]
         status = payload[4]
         return count, status
 

@@ -449,7 +449,7 @@ class RoboClawNode(Node):
         )
         speeds_rad = speeds_ticks * ENCODER_TICKS_TO_RADIANS
 
-        # Encoder counts -> cumulative radians (for JointState position)
+        # Signed encoder counts since each controller's power-up -> radians (JointState position)
         positions_rad = [
             fl_enc * ENCODER_TICKS_TO_RADIANS,
             fr_enc * ENCODER_TICKS_TO_RADIANS,

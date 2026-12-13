@@ -166,7 +166,10 @@ class TestPacketProtocol:
 
     @pytest.mark.parametrize(
         "register, count",
-        [(4294900000, -67296), (0xFFFFFFFF, -1), (0, 0), (2**31 - 1, 2**31 - 1)],
+        [
+            (4294900000, -67296), (0xFFFFFFFF, -1), (0, 0),
+            (2**31 - 1, 2**31 - 1), (2**31, -(2**31)),
+        ],
     )
     @pytest.mark.parametrize("motor, command", [(1, 16), (2, 17)])
     def test_read_encoder_signed(self, make_interface, crc16, register, count, motor, command):

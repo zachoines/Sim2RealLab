@@ -80,37 +80,38 @@ def driver(patched, monkeypatch):
     node.destroy_node()
 
 
-def test_a_wheel_turning_backward_reads_negative_through_zero(driver):
-    """FL and RL step from 3 down through 0 to -5, as a backward spin from a small count does."""
+def test_positions_stay_continuous_through_zero_on_every_motor(driver):
+    """FL and RL (M1) step from 3 down through 0 to -5, as a backward spin from a small count
+    does; FR and RR (M2) step from -3 up through 0 to 5, so each motor's read crosses zero."""
     node, front, rear, published = driver
-    front.counts[2] = rear.counts[2] = 7  # FR and RR stay put
-    steps = list(range(3, -6, -1))
-    for count in steps:
-        front.counts[1] = rear.counts[1] = count
+    m1_steps = list(range(3, -6, -1))
+    m2_steps = list(range(-3, 6))
+    for m1, m2 in zip(m1_steps, m2_steps):
+        front.counts[1] = rear.counts[1] = m1
+        front.counts[2] = rear.counts[2] = m2
         node._timer_callback()
 
-    assert len(published) == len(steps)
+    assert len(published) == len(m1_steps)
     assert all(list(js.name) == list(WHEEL_JOINT_NAMES) for js in published)
-    for wheel in (FL, RL):
+    for wheel, steps, tick in (
+        (FL, m1_steps, -1), (RL, m1_steps, -1), (FR, m2_steps, 1), (RR, m2_steps, 1),
+    ):
         positions = [js.position[wheel] for js in published]
         assert positions == pytest.approx([c * ENCODER_TICKS_TO_RADIANS for c in steps]), wheel
         moves = [b - a for a, b in zip(positions, positions[1:])]
-        assert moves == pytest.approx([-ENCODER_TICKS_TO_RADIANS] * len(moves)), wheel
-        assert positions[-1] < 0.0, wheel
-    for wheel in (FR, RR):
-        assert [js.position[wheel] for js in published] == pytest.approx(
-            [7 * ENCODER_TICKS_TO_RADIANS] * len(steps)
-        ), wheel
+        assert moves == pytest.approx([tick * ENCODER_TICKS_TO_RADIANS] * len(moves)), wheel
+    assert published[-1].position[FL] < 0.0 and published[-1].position[RL] < 0.0
+    assert published[0].position[FR] < 0.0 and published[0].position[RR] < 0.0
 
 
 def test_diagnose_prints_the_signed_count(patched, capsys):
     """Its duty test prints each motor's count as read: below zero, negative."""
     front = CountingRoboClaw(FRONT)
-    front.counts = {1: -5, 2: 3}
+    front.counts = {1: -5, 2: -3}
     patched(bus_with(front))
 
     run_diagnose("--front", "/dev/roboclaw2", "--front-only", "--drive")
 
     out = capsys.readouterr().out
-    assert "Encoder: -5" in out and "Encoder: 3" in out, out
-    assert "4294967291" not in out, out
+    assert "Encoder: -5" in out and "Encoder: -3" in out, out
+    assert "4294967291" not in out and "4294967293" not in out, out

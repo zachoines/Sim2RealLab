@@ -194,9 +194,9 @@ def make_d555_imu_cfg(*, stock: bool = False) -> ImuCfg:
     """Create the standard Strafer D555 IMU config.
 
     The sensor is the step-mean IMU (``D555_IMU_CLASS``). ``stock=True`` builds Isaac Lab's own sensor instead, whose
-    dynamic acceleration under the lazy sensor update reads ``decimation`` times the sensor point's: the reading
-    every policy before v4 trained on. Select it this way, not by assigning a string to ``class_type`` after the
-    cfg is built: only a string given to the constructor becomes resolvable.
+    dynamic acceleration under the lazy sensor update reads ``decimation`` times the sensor point's. Select it this
+    way, not by assigning a string to ``class_type`` after the cfg is built: only a string given to the constructor
+    becomes resolvable.
     """
 
     sensor_class = {} if stock else {"class_type": D555_IMU_CLASS}

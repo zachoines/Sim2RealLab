@@ -101,8 +101,8 @@ See [`docs/context/repo-topology.md`](../context/repo-topology.md)
 for hostnames, IPs, repo paths, conda envs, ROS distro, and
 DDS/domain settings. The runbook assumes:
 
-- DGX Spark at `192.168.50.196`, conda env `env_isaaclab3` active.
-- Jetson Orin Nano at `192.168.50.24`, colcon `install/setup.bash`
+- DGX Spark, conda env `env_isaaclab3` active.
+- Jetson Orin Nano, colcon `install/setup.bash`
   sourced.
 - Both on the same LAN, `RMW_IMPLEMENTATION=rmw_cyclonedds_cpp`,
   `ROS_DOMAIN_ID=42`, no multicast-blocking firewall between them.
@@ -140,7 +140,7 @@ anything here is red, fix it first — do not paper over it later.
       colcon-build `strafer_msgs` and add its `install/setup.bash`
       to the shell.
 - [ ] VLM service reachable from the Jetson at
-      `http://192.168.50.196:8100/health` — expected
+      `http://<services-ip>:8100/health` — expected
       `{"status":"ok","model_loaded":true}`. Start with
       `make serve-vlm` if it isn't up.
 
@@ -345,8 +345,8 @@ cd ~/workspaces/Sim2RealLab
 source source/strafer_ros/strafer_bringup/config/env_sim_in_the_loop.env
 source install/setup.bash
 ros2 launch strafer_bringup bringup_sim_in_the_loop.launch.py \
-    vlm_url:=http://192.168.50.196:8100 \
-    planner_url:=http://192.168.50.196:8200
+    vlm_url:=http://<services-ip>:8100 \
+    planner_url:=http://<services-ip>:8200
 ```
 
 Expected: executor registers the `execute_mission` action, RTAB-Map
@@ -455,7 +455,7 @@ it (e.g. for non-debug missions or when the dep isn't installed).
 ```bash
 # operator workstation — opens an SSH tunnel that forwards the bridge
 # port back to the workstation's loopback
-ssh -L 8765:localhost:8765 jetson-desktop
+ssh -L 8765:localhost:8765 <user>@<robot-ip>
 ```
 
 In Foxglove Studio (browser at <https://app.foxglove.dev/> or the
@@ -475,7 +475,7 @@ near-to-6 m colormap, and the 3D panel shows the URDF following
 **Same launch on the real robot.** The visualizer subscribes to the
 same `/d555/...` topic names that the real D555 driver publishes, so
 Foxglove on the workstation works against the real robot with zero
-config change — only the SSH target (`jetson-desktop`) changes.
+config change — only the SSH target changes.
 
 **Troubleshooting**
 
@@ -589,7 +589,7 @@ scene has a door the VLM can see at mission start.
 | Symptom | Most likely cause | What to check |
 |---|---|---|
 | `strafer-autonomy-cli submit` hangs at "Action server not available" | Executor not running or on a different domain | `ros2 node list` should include `/strafer_autonomy_command_server`; `ros2 action list` should include `/execute_mission`. |
-| Executor starts then immediately errors on health check | VLM or planner service unreachable from the Jetson | From the Jetson, `curl http://192.168.50.196:8100/health`. If that fails, LAN routing — not SSH — is the issue. |
+| Executor starts then immediately errors on health check | VLM or planner service unreachable from the Jetson | From the Jetson, `curl http://<services-ip>:8100/health`. If that fails, LAN routing — not SSH — is the issue. |
 | Mission sticks in `state=planning` | Planner timeout or parse error | Check the Jetson's `HttpPlannerClient` logs and the DGX planner's stdout. Common cause: planner returning malformed JSON. Retry with simpler wording. |
 | `scan_for_target` always returns `not_found` | VLM's frame sampling is wrong, or grounding threshold too strict | Inspect the `/describe` output from the VLM on a known frame — does it mention the target at all? |
 | Nav2 plans but `/cmd_vel` never fires | Controller crashed or costmap empty | Inspect Nav2 logs; ensure `/scan` was healthy at the time Nav2 initialised its costmap. |

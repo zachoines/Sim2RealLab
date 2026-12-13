@@ -2645,7 +2645,7 @@ case: re-querying the semantic map for a target's last known pose after a
 **Current (DGX Spark on LAN):**
 
 ```text
-Jetson (robot)                    DGX Spark (192.168.50.196)
+Jetson (robot)                    DGX Spark
   strafer_autonomy.executor         strafer_vlm service (:8100)
   strafer_ros                       planner service (:8200)
   semantic map (local)
@@ -2834,7 +2834,7 @@ if os.environ.get("PLANNER_BACKEND") == "databricks":
         )
     )
 else:
-    planner_url = os.environ.get("PLANNER_URL", "http://192.168.50.196:8200")
+    planner_url = os.environ.get("PLANNER_URL", "http://<services-ip>:8200")
     planner_client = HttpPlannerClient(
         config=HttpPlannerClientConfig(base_url=planner_url)
     )
@@ -2848,7 +2848,7 @@ if os.environ.get("VLM_BACKEND") == "databricks":
         )
     )
 else:
-    vlm_url = os.environ.get("VLM_URL", "http://192.168.50.196:8100")
+    vlm_url = os.environ.get("VLM_URL", "http://<services-ip>:8100")
     grounding_client = HttpGroundingClient(
         config=HttpGroundingClientConfig(base_url=vlm_url)
     )
@@ -2858,8 +2858,8 @@ Environment variables for Databricks mode:
 
 ```bash
 # LAN mode (current — no changes needed)
-PLANNER_URL=http://192.168.50.196:8200
-VLM_URL=http://192.168.50.196:8100
+PLANNER_URL=http://<services-ip>:8200
+VLM_URL=http://<services-ip>:8100
 
 # Databricks mode
 PLANNER_BACKEND=databricks
@@ -3093,7 +3093,7 @@ rate 30 Hz, mounted at (0.20, 0.0, 0.25) m from `body_link`.
 
 The DGX Spark (Grace Blackwell, 128GB+ unified memory) can run Infinigen
 generation, Isaac Sim, and model serving concurrently. The Windows workstation
-(GTX 4080, 16GB VRAM) serves as a secondary/backup or continues RL training.
+serves as a secondary/backup or continues RL training.
 
 
 ### 5.2 What strafer_lab already provides

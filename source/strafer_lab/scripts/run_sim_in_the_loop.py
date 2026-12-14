@@ -492,10 +492,9 @@ def _parse_args() -> argparse.Namespace:
         type=int,
         default=1,
         help="Physics ticks per env.step. RL training defaults to 4 to "
-             "compress sim-time; the motor lag, the acceleration limit and the "
-             "command delay and hold are set in seconds, so they keep their "
-             "meaning at a decimation whose env step divides the delay band's "
-             "ends (1, 2 or 4 for the tiers); others raise at build. "
+             "compress sim-time; the motor lag and the acceleration limit are "
+             "set in seconds, so they keep their meaning at any decimation, "
+             "and sim-in-the-loop runs no command delay or hold. "
              "For sim-in-the-loop we want high wall-clock "
              "publish rate, not sim-time compression. Decimation=1 runs "
              "one physics tick per env.step, so each step costs less wall "
@@ -714,8 +713,7 @@ def _apply_sim_in_the_loop_overrides(
       never runs this path, and the cfg classes are untouched.
     - **Override physics decimation.** RL training runs with
       ``decimation=4``, one policy period (``POLICY_PERIOD_S``) per env-step;
-      the motor lag, the acceleration limit and the command delay and hold are
-      in seconds. Bridge mode needs a high wall-clock publish rate, not
+      the motor lag and the acceleration limit are in seconds. Bridge mode needs a high wall-clock publish rate, not
       sim-time compression: ``decimation=1`` runs one physics tick per
       env-step, so each step costs less wall time. How much less depends on
       the platform.
@@ -726,7 +724,9 @@ def _apply_sim_in_the_loop_overrides(
       action term keeps its motor lag, acceleration limit and wheel clamp,
       and drops its command delay and hold: the deployed node's twist
       arrives over the rig's real transport, whose own delay and gaps stand
-      for them. The boot log names what the bridge carries.
+      for them. Neither draws anything, so every later draw at a seed (the
+      acceleration limit, the room, the spawn) moves with them. The boot log
+      names what the bridge carries.
     """
     reset_term = getattr(env_cfg.events, "reset_robot", None)
     if reset_term is not None and getattr(reset_term, "params", None):
@@ -771,12 +771,29 @@ def _carry_the_plant_only(env_cfg) -> str | None:
     term.delay_range_s = (0.0, 0.0)
     term.substep_delay_range_s = (0.0, 0.0)
     term.hold_fraction_range = (0.0, 0.0)
-    lag = (f"motor lag {term.motor_time_constant} s (band {term.motor_time_constant_range})"
-           if term.enable_motor_dynamics else "no motor lag")
-    slew = (f"acceleration limit {term.max_acceleration_rad_s2} rad/s^2 (band {term.max_acceleration_range})"
-            if term.max_acceleration_rad_s2 < float("inf") else "no acceleration limit")
-    return (f"the bridge carries the plant: {lag}, {slew}, wheel clamp {term.wheel_speed_limit} rad/s; "
-            f"no modelled command delay or hold (the rig's transport stands for them); decimation {env_cfg.decimation}")
+    parts = [_drawn("motor lag", term.motor_time_constant, term.motor_time_constant_range, "s")
+             if term.enable_motor_dynamics else "no motor lag"]
+    if term.max_acceleration_rad_s2 < float("inf"):
+        falloff = term.accel_falloff_speed
+        flat = "flat in speed" if falloff == float("inf") else f"falling off to 0 at {falloff:g} rad/s"
+        parts.append(_drawn("acceleration limit", term.max_acceleration_rad_s2, term.max_acceleration_range, "rad/s^2")
+                     + f", {flat}")
+    else:
+        parts.append("no acceleration limit")
+    clamp = term.wheel_speed_limit
+    parts.append("no wheel clamp" if clamp is None else f"wheel clamp {clamp:.3f} rad/s")
+    if term.speed_scale_range is not None:
+        parts.append(f"command envelope drawn per env at each reset from {tuple(term.speed_scale_range)} of the caps")
+    return (f"the bridge carries the plant: {'; '.join(parts)}; no modelled command delay or hold (the rig's transport "
+            f"stands for them); decimation {env_cfg.decimation}")
+
+
+def _drawn(name: str, nominal: float, band, unit: str) -> str:
+    """A plant field as the action term runs it: a draw per env at each reset from a band whose ends differ, else the
+    field's nominal."""
+    if band is not None and band[0] < band[1]:
+        return f"{name} drawn per env at each reset from {tuple(band)} {unit}"
+    return f"{name} {nominal:g} {unit}"
 
 
 # ---------------------------------------------------------------------------

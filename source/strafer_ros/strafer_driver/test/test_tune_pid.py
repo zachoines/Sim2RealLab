@@ -200,6 +200,10 @@ def test_count_delta_folds_the_wrap():
     assert tuner.count_delta(2**32 - 5, 3) == 8
     assert tuner.count_delta(3, 2**32 - 5) == -8
     assert tuner.count_delta(100, 40) == -60
+    # The counts are read signed: through zero they are continuous, and they wrap at 2**31.
+    assert tuner.count_delta(3, -5) == -8
+    assert tuner.count_delta(2**31 - 5, -(2**31) + 3) == 8
+    assert tuner.count_delta(-(2**31) + 3, 2**31 - 5) == -8
 
 
 def report(trace, hold_s, capsys):
@@ -1649,7 +1653,7 @@ def test_hard_stop_sends_m2_when_m1_fails(handlers_kept):
 def test_the_count_wraps_through_the_step(patched, capsys):
     clock = Clock()
     m1, m2 = Motor(), Motor()
-    m1.count = m2.count = 2**32 - 60.0  # the 32-bit count wraps during the rise
+    m1.count = m2.count = 2**31 - 60.0  # the signed count turns over at 2**31 during the rise
     patched(stepped_robot(clock, front=(m1, m2)))
 
     assert run_tuner(clock, "--step-response", "--hold", HOLD) == 0

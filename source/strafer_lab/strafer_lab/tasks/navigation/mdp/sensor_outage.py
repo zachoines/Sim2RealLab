@@ -10,7 +10,8 @@ The IMU and the depth share the D555's USB link and stall together; the encoders
 reading.
 
 ``OutageProcess`` models that per env with three sources: an outage start rate per source, plus a shared USB-stall rate
-that starts the IMU and the depth together for one shared length, and outage lengths drawn in a band. The env owns its
+that starts the IMU and the depth together for one shared length (on the same control step: any latency of the depth's
+own beyond the USB link is not modelled), and outage lengths drawn in a band. The env owns its
 process. The action term calls ``step`` once per control step, which decides the stop from the stale ages the
 policy's observation carried (a watched source stale for at least its bound, ``round(timeout / step_dt)`` control
 steps) and then runs the outages on for the step's own observation. The noise models that repeat a stale source, and

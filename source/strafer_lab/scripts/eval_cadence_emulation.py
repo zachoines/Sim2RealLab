@@ -1079,9 +1079,9 @@ def _parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
                         help="Normalized commanded speed below which the direction "
                              "offset is undefined and the tick leaves that metric")
     parser.add_argument("--disable-obs-corruption", action="store_true",
-                        help="Turn the policy observation group's noise models and the depth "
-                             "term's sensor function off, isolating the emulated cadence from "
-                             "the trained noise")
+                        help="Turn the policy observation group's noise models, the depth "
+                             "term's sensor function and the sensor outages with their stop off, "
+                             "isolating the emulated cadence from the trained noise")
     parser.add_argument("--no-hidden-reset", action="store_true",
                         help="Carry the recurrent hidden state across episode "
                              "boundaries. Environments still reset normally, so the "

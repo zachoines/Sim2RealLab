@@ -213,17 +213,49 @@ def test_a_stale_source_repeats_its_last_delivered_reading_bit_for_bit(name, sou
     assert not torch.equal(third, first)  # the source has returned
 
 
-def test_the_repeat_starts_on_the_first_stale_step_whatever_the_latency():
+def _model_at_latency(name, latency):
+    """The tier's noise model for a policy term, at a fixed latency, with its own repeats (stuck, frame drops) off."""
+    cfg = copy.deepcopy(getattr(_tier().observations.policy, name).noise)
+    cfg.latency_steps = latency
+    if hasattr(cfg, "latency_steps_range"):
+        cfg.latency_steps_range = None
+    if hasattr(cfg, "stuck_probability"):
+        cfg.stuck_probability = 0.0
+    if hasattr(cfg, "frame_drop_prob"):
+        cfg.frame_drop_prob = 0.0
+    return cfg.class_type(cfg, N, "cpu")
+
+
+@pytest.mark.parametrize("name,source", [("imu_linear_acceleration", "imu"), ("wheel_encoder_velocities", "driver"),
+                                         ("depth_image", "depth")])
+def test_the_repeat_starts_on_the_first_stale_step_whatever_the_latency(name, source):
     """The repeat is applied after the latency, so a source at latency L repeats from its first stale step, as the node
     sees it, not L steps later."""
-    model = _imu_model(latency=2)
+    model = _model_at_latency(name, latency=2)
     p = _process()
     model.bind_outage(p)
     gen = torch.Generator().manual_seed(2)
-    delivered = [model(_reading(gen, "imu")).clone() for _ in range(4)]
-    p._remaining["imu"][:] = 3
+    delivered = [model(_reading(gen, source)).clone() for _ in range(4)]
+    p._remaining[source][:] = 3
     p.step()
-    assert torch.equal(model(_reading(gen, "imu")), delivered[-1])
+    assert torch.equal(model(_reading(gen, source)), delivered[-1])
+
+
+def test_the_body_velocity_repeats_with_the_driver():
+    """The body velocity is the kinematics of the encoder model's delivered reading, so it repeats with the driver."""
+    group = copy.deepcopy(_tier().observations.policy)  # the group copied whole keeps its encoder pairing
+    enc_cfg, body_cfg = group.wheel_encoder_velocities.noise, group.body_velocity_xy.noise
+    enc_cfg.func = enc_cfg.class_type(enc_cfg, N, "cpu")  # as the observation manager sets each built model
+    body = body_cfg.class_type(body_cfg, N, "cpu")
+    p = _process()
+    enc_cfg.func.bind_outage(p)
+    gen = torch.Generator().manual_seed(8)
+    enc_cfg.func(_reading(gen, "driver"))
+    before = body(torch.zeros(N, 2)).clone()
+    p._remaining["driver"][:] = 3
+    p.step()
+    enc_cfg.func(_reading(gen, "driver"))
+    assert torch.equal(body(torch.zeros(N, 2)), before)
 
 
 def test_the_repeat_holds_its_own_copy_of_what_the_manager_scales_in_place():
@@ -380,6 +412,54 @@ def test_a_camera_free_composition_watches_the_imu_and_the_driver_and_a_camera_o
     fit_sensor_outages(depth, RealismCfg(), "depth")
     assert nocam.randomize_sensor_outages.params["watched_sources"] == ("imu", "driver")
     assert "watched_sources" not in depth.randomize_sensor_outages.params  # the event's default: every source
+
+
+def _flag_on_robust(monkeypatch):
+    """The robust tier's event classes with the outage term on, from the robust contract with its flags set, so a real
+    composition builds through its own __post_init__."""
+    from isaaclab.managers import EventTermCfg
+
+    from strafer_lab.tasks.navigation import composed_env_cfg as composed
+    from strafer_lab.tasks.navigation import mdp
+    from strafer_lab.tasks.navigation.sim_real_cfg import ROBUST_TRAINING_CONTRACT, get_outage_params
+
+    contract = copy.deepcopy(ROBUST_TRAINING_CONTRACT)
+    contract.sensors.failures.enable_failures = True
+    contract.sensors.failures.outage_enable = True
+    params = get_outage_params(contract)
+
+    def with_outages(events_cls):
+        def build():
+            events = events_cls()
+            events.randomize_sensor_outages = EventTermCfg(func=mdp.randomize_sensor_outages, mode="reset",
+                                                           params=copy.deepcopy(params))
+            return events
+        return build
+
+    key = ("procroom", "robust")
+    monkeypatch.setitem(composed._EVENTS_BY_SOURCE_REALISM, key, with_outages(composed._EVENTS_BY_SOURCE_REALISM[key]))
+    monkeypatch.setitem(composed._EVENTS_ENCLOSED_BY_REALISM, "robust",
+                        with_outages(composed._EVENTS_ENCLOSED_BY_REALISM["robust"]))
+    return contract.sensors.failures
+
+
+def test_the_flag_on_wiring_reads_the_robust_rates_and_watches_by_profile(monkeypatch):
+    from strafer_lab.tasks.navigation import composed_env_cfg as composed
+    from strafer_lab.tasks.navigation.mdp import events as mdp_events
+
+    f = _flag_on_robust(monkeypatch)
+    nocam = composed.StraferNavCfg_RLNoCamSubgoal_Robust().events.randomize_sensor_outages
+    depth = composed.StraferNavCfg_RLDepth_Robust().events.randomize_sensor_outages
+    for term in (nocam, depth):
+        assert term.params["start_rate_hz"] == {"imu": f.imu_outage_rate_hz, "driver": f.driver_outage_rate_hz,
+                                                "depth": f.depth_outage_rate_hz}
+        assert term.params["usb_stall_rate_hz"] == f.usb_stall_rate_hz
+        assert term.params["length_s_range"] == f.outage_length_s_range and term.params["timeout_s"] == TIMEOUTS
+    assert nocam.params["watched_sources"] == ("imu", "driver") and "watched_sources" not in depth.params
+    for term, watched in ((nocam, ("imu", "driver")), (depth, ("imu", "driver", "depth"))):
+        env = _env([])
+        mdp_events.randomize_sensor_outages(env, torch.arange(N), **term.params)
+        assert env._sensor_outages.watched_sources == watched
 
 
 def test_the_bridges_opt_out_of_the_outages():

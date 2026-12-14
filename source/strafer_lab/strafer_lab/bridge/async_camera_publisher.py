@@ -72,6 +72,7 @@ from rclpy.time import Time
 from sensor_msgs.msg import CameraInfo, Image
 
 from strafer_lab.bridge.config import CameraStreamConfig
+from strafer_lab.bridge.depth_encoding import depth_to_z16
 
 
 def _to_torch(arr: Any) -> torch.Tensor:
@@ -431,18 +432,13 @@ class StraferCameraAsyncPublisher:
         self._color_info_pub.publish(info)
 
     def _publish_depth(self, depth: np.ndarray, stamp: Any) -> None:
-        # TiledCamera's "distance_to_image_plane" arrives as float32 in
-        # metres, shape (H, W) or (H, W, 1). Match the prior OmniGraph
-        # output's ``32FC1`` encoding so Jetson-side consumers (RTAB-Map,
-        # ``depthimage_to_laserscan``, ``goal_projection_node``) see no
-        # change. NaN / inf for sky and out-of-frustum samples flow
-        # through unaltered — that is the documented invariant in
-        # ``context/bridge-runtime-invariants.md``: depth past the 6 m
-        # sensor saturation reaches the bridge and Jetson consumers cap
-        # on their end.
+        # TiledCamera's "distance_to_image_plane" arrives as float32 in metres, shape (H, W) or (H, W, 1). It goes
+        # out as the D555's driver publishes its depth: 16UC1 millimetres, 0 for no return (depth_to_z16). Depth past
+        # the policy's 6 m clamp keeps its millimetres, and Jetson consumers cap on their end
+        # (``context/bridge-runtime-invariants.md``).
         if depth.ndim == 3 and depth.shape[-1] == 1:
             depth = depth[..., 0]
-        depth = np.ascontiguousarray(depth, dtype=np.float32)
+        depth = np.ascontiguousarray(depth_to_z16(depth))
         h, w = depth.shape[0], depth.shape[1]
 
         img = Image()
@@ -450,9 +446,9 @@ class StraferCameraAsyncPublisher:
         img.header.frame_id = self._depth_stream.frame_id
         img.height = int(h)
         img.width = int(w)
-        img.encoding = "32FC1"
+        img.encoding = "16UC1"
         img.is_bigendian = 0
-        img.step = int(w * 4)
+        img.step = int(w * depth.itemsize)
         img.data = _as_uint8_array(depth)
         self._depth_image_pub.publish(img)
 

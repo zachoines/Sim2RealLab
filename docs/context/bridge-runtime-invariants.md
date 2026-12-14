@@ -133,6 +133,12 @@ is `decimation=4`; the bridge override is the perf fix from
 is why it appears slower than `make sim-bridge-gui` at first
 glance.
 
+What the bridge carries of the wheel action term: the plant (the motor
+lag, the acceleration limit and the wheel clamp), and no modelled command
+delay or hold. The deployed node's twist reaches the bridge over the rig's
+real transport, whose own delay and gaps stand for them. The boot log's
+`the bridge carries the plant:` line names the values.
+
 ## Sim-time-aware navigation timeout (Jetson side)
 
 The executor's nav-timeout enforcement uses

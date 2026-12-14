@@ -722,6 +722,11 @@ def _apply_sim_in_the_loop_overrides(
     - **Drop the policy depth term's sensor function.** Nothing reads the
       env's policy observation here, so the function would run at every
       env-step for nothing.
+    - **Carry the plant, not the modelled command transport.** The wheel
+      action term keeps its motor lag, acceleration limit and wheel clamp,
+      and drops its command delay and hold: the deployed node's twist
+      arrives over the rig's real transport, whose own delay and gaps stand
+      for them. The boot log names what the bridge carries.
     """
     reset_term = getattr(env_cfg.events, "reset_robot", None)
     if reset_term is not None and getattr(reset_term, "params", None):
@@ -751,6 +756,27 @@ def _apply_sim_in_the_loop_overrides(
     if getattr(env_cfg.events, "randomize_d555_sensor", None) is not None:
         env_cfg.events.randomize_d555_sensor = None
         print("[sim_in_the_loop] the policy depth term's sensor function dropped (no policy observation is read)")
+
+    carried = _carry_the_plant_only(env_cfg)
+    if carried is not None:
+        print(f"[sim_in_the_loop] {carried}")
+
+
+def _carry_the_plant_only(env_cfg) -> str | None:
+    """Drop the wheel action term's modelled command delay and hold, keeping its plant (the motor lag, the acceleration
+    limit, the wheel clamp). Returns the boot line naming what the bridge carries, or None without a wheel term."""
+    term = getattr(getattr(env_cfg, "actions", None), "wheel_velocities", None)
+    if term is None:
+        return None
+    term.delay_range_s = (0.0, 0.0)
+    term.substep_delay_range_s = (0.0, 0.0)
+    term.hold_fraction_range = (0.0, 0.0)
+    lag = (f"motor lag {term.motor_time_constant} s (band {term.motor_time_constant_range})"
+           if term.enable_motor_dynamics else "no motor lag")
+    slew = (f"acceleration limit {term.max_acceleration_rad_s2} rad/s^2 (band {term.max_acceleration_range})"
+            if term.max_acceleration_rad_s2 < float("inf") else "no acceleration limit")
+    return (f"the bridge carries the plant: {lag}, {slew}, wheel clamp {term.wheel_speed_limit} rad/s; "
+            f"no modelled command delay or hold (the rig's transport stands for them); decimation {env_cfg.decimation}")
 
 
 # ---------------------------------------------------------------------------

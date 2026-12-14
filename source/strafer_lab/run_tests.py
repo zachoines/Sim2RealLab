@@ -1,8 +1,10 @@
 """Run strafer_lab test suites with clean output.
 
-Isaac Sim floods stdout/stderr with initialization logs, and the root
-conftest's os._exit() kills the process before pytest prints its summary.
-This script captures results via --junit-xml and prints a clean report.
+Isaac Sim floods stdout/stderr with initialization logs. This script captures
+results via --junit-xml and prints a clean report, deciding each suite from its
+XML. A suite's process exits with pytest's status (the root conftest passes it
+through Kit's shutdown); a suite whose XML records failures or errors while its
+process exited 0 is reported, since that exit code no longer tracks the result.
 
 Usage:
     cd C:\\Worspace\\IsaacLab
@@ -255,7 +257,7 @@ def _run_subprocess(cmd: list[str], timeout: int, xml_path: Path) -> dict:
                 "watchdog": _watchdog_lines(captured),
                 "details": details}
 
-    # Parse XML results (written before os._exit kills the process)
+    # Parse XML results (written in pytest's session finish, before Kit's shutdown)
     try:
         tree = ET.parse(xml_path)
     except (ET.ParseError, FileNotFoundError):
@@ -298,6 +300,11 @@ def _run_subprocess(cmd: list[str], timeout: int, xml_path: Path) -> dict:
     passed = total - errors - failures - skipped
 
     details = []
+    if (failures or errors) and proc.returncode == 0:
+        # The verdict comes from the XML either way; a zero exit beside recorded failures means the exit code no longer
+        # tracks the result (the conftest's status no longer reaches Kit's shutdown, or Kit no longer honours it).
+        details.append(f"  ERROR  exit code 0 with {failures} failure(s) and {errors} error(s) in the JUnit XML: "
+                       "the process's exit code does not track the result")
     for tc in root.iter("testcase"):
         tc_name = tc.get("name", "?")
         tc_time = tc.get("time", "")
@@ -402,7 +409,7 @@ def _run_multi_process(name: str, paths: list[str], per_file_timeout: int) -> di
         merged["errors"] += result["errors"]
         merged["skipped"] += result["skipped"]
         merged["details"].extend(f"  {file_label}: {ln.strip()}"
-                                 if ln.startswith("  ERROR  TIMEOUT") else ln
+                                 if ln.startswith(("  ERROR  TIMEOUT", "  ERROR  exit code 0")) else ln
                                  for ln in result["details"])
         merged["watchdog"].extend(result.get("watchdog", []))
 

@@ -164,18 +164,25 @@ class TestPacketProtocol:
         assert m1 == 500
         assert m2 == -300
 
-    def test_read_encoder_unsigned(self, make_interface, crc16):
-        """Verify encoder count is parsed as unsigned int32."""
+    @pytest.mark.parametrize(
+        "register, count",
+        [
+            (4294900000, -67296), (0xFFFFFFFF, -1), (0, 0),
+            (2**31 - 1, 2**31 - 1), (2**31, -(2**31)),
+        ],
+    )
+    @pytest.mark.parametrize("motor, command", [(1, 16), (2, 17)])
+    def test_read_encoder_signed(self, make_interface, crc16, register, count, motor, command):
+        """The 32-bit count register is read as signed int32: a backward count goes negative."""
         rc, mock_serial = make_interface()
 
-        count = 4294900000
-        payload = struct.pack(">I", count) + b"\x00"
-        header = bytes([0x80, 16])
+        payload = struct.pack(">I", register) + b"\x02"
+        header = bytes([0x80, command])
         resp_crc = crc16(header + payload)
         mock_serial.read.return_value = payload + struct.pack(">H", resp_crc)
 
-        enc, status = rc.read_encoder_m1()
-        assert enc == count
+        enc, status = rc.read_encoder_m1() if motor == 1 else rc.read_encoder_m2()
+        assert (enc, status) == (count, 2)
 
     def test_read_battery_voltage(self, make_interface, crc16):
         """Verify battery voltage conversion (raw / 10.0)."""

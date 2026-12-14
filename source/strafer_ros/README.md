@@ -88,7 +88,7 @@ Streaming inputs the autonomy layer and RL runtime consume:
 | `/d555/depth/downsampled` | `sensor_msgs/Image` (32FC1, meters) | 80×45 (diagnostic, not the policy input) |
 | `/d555/imu/filtered` | `sensor_msgs/Imu` | Madgwick-filtered IMU with orientation quaternion |
 | `/strafer/odom` | `nav_msgs/Odometry` | Wheel odometry at 50 Hz |
-| `/strafer/joint_states` | `sensor_msgs/JointState` | Wheel states at 50 Hz |
+| `/strafer/joint_states` | `sensor_msgs/JointState` | Wheel states at 50 Hz: velocity in rad/s; position in rad, from each controller's signed encoder count since its power-up |
 | `/scan` | `sensor_msgs/LaserScan` | Virtual 2D scan from depth (SLAM input) |
 | `/tf`, `/tf_static` | TF streams | `map ← odom ← base_link ← {chassis, wheels, d555_link}` |
 

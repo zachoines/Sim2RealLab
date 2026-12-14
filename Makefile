@@ -300,7 +300,7 @@ export EDITABLE_CLONES_VERBOSE
 
 test-lab: ## Run ALL strafer_lab tests in env_isaaclab3 — Kit suites (run_tests.py) + pure-Python (tests/). The canonical strafer_lab gate.
 	@# Both halves live in env_isaaclab3: the Kit suites need the bespoke
-	@# run_tests.py wrapper (Isaac Sim's os._exit kills pytest's summary),
+	@# run_tests.py wrapper (it reads each suite's JUnit XML through Kit's noise),
 	@# while tests/ runs as plain pytest with no Kit boot. lerobot coexists
 	@# with the env's CUDA torch, so the harness suite folded in here (and
 	@# gained pxr) — no separate venv. Both halves always run; the target

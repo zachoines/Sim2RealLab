@@ -3327,11 +3327,12 @@ class TestCadenceWindow(unittest.TestCase):
 
     def test_a_mixed_window_is_judged_on_its_mission_time(self) -> None:
         """3 s at half rate, 10 s idle, 2 s at target: 105 inferences over
-        5 s of missions, attributed to the missions' own skips."""
+        5 s of missions, attributed to the missions' own skips. The idle
+        gap's fires are late, and its missed deadlines stay out too."""
         self._start_mission()
         self._ticks(90, infer_every=2)
         self._end_mission()
-        self._ticks(300)
+        self._ticks(100, periods=3)         # idle; each fire misses two deadlines
         self._start_mission()
         self._ticks(60)
         line, shortfalls = self._line()
@@ -3340,6 +3341,7 @@ class TestCadenceWindow(unittest.TestCase):
         self.assertIn(
             "gate=0 watchdog=0 obs_none=45 timer_deadline_missed=0,", shortfalls[0]
         )
+        self.assertIn("timer_deadline_missed=200 |", line)  # the total
         rate, _ = self._rate(line)
         self.assertAlmostEqual(rate, 105 / (150 * self.period), delta=0.01)
         self.assertAlmostEqual(self._mission_s(line), 150 * self.period, delta=0.05)
@@ -3396,9 +3398,9 @@ class TestCadenceWindow(unittest.TestCase):
             self.assertEqual(len(shortfalls), 1, line)
             # The window's skips, not the session's.
             self.assertIn("obs_none=75 ", shortfalls[0])
-            self.assertIn("in missions since the last line", shortfalls[0])
             rate, target = self._rate(line)
             self.assertLess(rate, 0.6 * target)
+            self.assertIn("in missions since the last line", shortfalls[0])
         self._ticks(150)
         line, shortfalls = self._line()
         self.assertEqual(shortfalls, [])
@@ -3450,6 +3452,14 @@ class TestCadenceWindow(unittest.TestCase):
         self.assertEqual(len(shortfalls), 1, line)
         self.assertIn("this node", shortfalls[0])
         self.assertIn("watchdog=0 obs_none=75 ", shortfalls[0])
+
+        # A third: held for the subgoal with depth fresh. A watchdog hold is
+        # depth's only when depth is among the stale sources.
+        self._ticks(150, hold="subgoal")
+        line, shortfalls = self._line()
+        self.assertEqual(len(shortfalls), 1, line)
+        self.assertIn("this node", shortfalls[0])
+        self.assertIn("watchdog=150 obs_none=0 ", shortfalls[0])
 
     def test_when_gated_depth_owns_on_the_whole_windows_arrivals(self) -> None:
         self._make("DEPTH_SUBGOAL", depth_tick_semantics="gated")
@@ -3533,7 +3543,7 @@ class TestCadenceWindow(unittest.TestCase):
         node = self.node
         node._on_depth(_depth_msg(fill=1.0))
         self._start_mission()
-        parsed, heads = [], []
+        parsed, heads, lines = [], [], []
         for kind, n in (("mission", 3), ("mission", 2), ("idle", 30), ("held", 30)):
             if kind == "idle":
                 self._end_mission()
@@ -3546,9 +3556,9 @@ class TestCadenceWindow(unittest.TestCase):
             d = self.READER_DEPTH_AGE.search(line)
             self.assertIsNotNone(d, line)
             self.assertEqual(d.group(1), node._depth_age_summary() + " ")
-            self.assertIn("| latest depth_age ", line)
             parsed.append(m.groups())
             heads.append(self._rate(line)[0])
+            lines.append(line)
         # inferences, fresh, reuse, skips watchdog: totals, not windows.
         self.assertEqual(parsed[0][1:5], ("3", "1", "2", "30"))
         self.assertEqual(parsed[1][1:5], ("5", "1", "4", "30"))
@@ -3558,6 +3568,8 @@ class TestCadenceWindow(unittest.TestCase):
         self.assertEqual(parsed[3][6], "depth=30 goal=60 subgoal=30")
         self.assertTrue(math.isnan(heads[2]))
         self.assertEqual(heads[3], 0.0)
+        for line in lines:
+            self.assertIn("| latest depth_age ", line)
 
 
 class TestDepthReliabilityLever(unittest.TestCase):

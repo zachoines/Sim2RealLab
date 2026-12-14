@@ -1512,6 +1512,9 @@ def main() -> None:
         # so its event is dropped too.
         if hasattr(env_cfg.events, "randomize_d555_sensor"):
             env_cfg.events.randomize_d555_sensor = None
+        # The outages' repeats are corruption, and the stale-source stop reads them, so the stop goes with them
+        if hasattr(env_cfg.events, "randomize_sensor_outages"):
+            env_cfg.events.randomize_sensor_outages = None
 
     drift_position_m = args.subgoal_drift_m * args.subgoal_drift_gain
     drift_heading_rad = math.radians(args.subgoal_drift_deg * args.subgoal_drift_gain)

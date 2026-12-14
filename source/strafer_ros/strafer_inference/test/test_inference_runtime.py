@@ -3491,6 +3491,39 @@ class TestCadenceWindow(unittest.TestCase):
         node._on_tick(source="timer")
         self.assertEqual(node._cadence_line_t_sim, 5.0)
 
+    def test_a_tick_that_credits_no_time_adds_no_outcome(self) -> None:
+        """A mission active from the node's first tick. The tick before
+        /clock and the first tick with a clock credit no time, so their
+        inferences stay out of the window: 150 of the 152 over 150 periods
+        read the target, not 30.40 Hz. A fire before /clock is not the
+        deadline count's previous fire."""
+        node = _ready_depth_node(
+            policy_variant="NOCAM_SUBGOAL", cadence_log_period_s=3600.0
+        )
+        self.addCleanup(node.destroy_node)
+        node.get_clock = MagicMock(  # type: ignore[method-assign]
+            return_value=SimpleNamespace(
+                now=lambda: SimpleNamespace(nanoseconds=int(round(self.t * 1e9)))
+            )
+        )
+        self.info, self.warning = MagicMock(), MagicMock()
+        node.get_logger().info = self.info
+        node.get_logger().warning = self.warning
+        self.node = node
+        self.t = 0.0
+        TestDepthTickSemantics._restamp_non_depth(node)
+        node._on_tick(source="timer")       # before /clock, in a mission
+        self.t = 5.0
+        self._ticks(151)                    # the first is the first with a clock
+        line, shortfalls = self._line()
+
+        self.assertEqual(shortfalls, [])
+        rate, target = self._rate(line)
+        self.assertAlmostEqual(rate, target, delta=0.005)
+        self.assertAlmostEqual(self._mission_s(line), 150 * self.period, delta=0.05)
+        self.assertIn("inferences=152 |", line)  # the total: both uncredited ticks inferred
+        self.assertIn("timer_deadline_missed=0 |", line)
+
     def test_every_line_kind_still_parses_as_totals_since_start(self) -> None:
         """Mission lines, an idle window's line (nan) and a held mission's
         line (0.00) all match the reader's patterns. The reader's depth_age

@@ -453,7 +453,10 @@ class InferenceNode(Node):
         # window's mission time, and its outcome to the window's in-mission
         # counts (keyed as _counts, plus "stale_depth"); an idle tick adds
         # neither, since between missions the node holds at the watchdog by
-        # design. Reset at each line. Tick-owned, so unlocked.
+        # design. A tick that credits no time (before /clock, the first tick
+        # with a clock, or a clock gone back) adds no outcome either, so the
+        # counts and the time cover the same ticks. Reset at each line.
+        # Tick-owned, so unlocked.
         self._cadence_window: Counter[str] = Counter()
         self._cadence_window_mission_s = 0.0
         self._cadence_prev_tick_sim: Optional[float] = None
@@ -1127,9 +1130,10 @@ class InferenceNode(Node):
         with self._goal_count_lock:
             goal_active = self._goal_active
             stop_epoch = self._stop_epoch
-        self._credit_mission_time(now_sim, goal_active)
+        # The window takes this tick's outcome only if it took its time.
+        in_window = self._credit_mission_time(now_sim, goal_active)
         if missed:
-            self._count("timer_deadline_missed", goal_active, missed)
+            self._count("timer_deadline_missed", in_window, missed)
         tf_age = self._tf_age_s()
         stale = stale_sources(
             now_monotonic_s=time.monotonic(),
@@ -1145,10 +1149,10 @@ class InferenceNode(Node):
             goal_active=goal_active,
         )
         if stale:
-            self._count("skip_watchdog", goal_active)
+            self._count("skip_watchdog", in_window)
             for src in stale:
                 self._stale_counts[src] = self._stale_counts.get(src, 0) + 1
-            if goal_active and "depth" in stale:
+            if in_window and "depth" in stale:
                 self._cadence_window["stale_depth"] += 1
             # Live, not the snapshot: if no goal is executing now, the tick
             # takes the idle branch.
@@ -1174,7 +1178,7 @@ class InferenceNode(Node):
             # Watchdog clean but no model loaded: hold the channel idle
             # (no publish). Action server is unadvertised so no missions
             # arrive here.
-            self._count("skip_no_policy", goal_active)
+            self._count("skip_no_policy", in_window)
             return
 
         # After the watchdog, so a stale-source zero-twist still preempts and
@@ -1186,12 +1190,12 @@ class InferenceNode(Node):
             and not self._tick_depth_fresh
             and not self._reuse_stale_depth
         ):
-            self._count("skip_gate", goal_active)
+            self._count("skip_gate", in_window)
             return
 
         obs = self._assemble_observation_or_none()
         if obs is None:
-            self._count("skip_obs_none", goal_active)
+            self._count("skip_obs_none", in_window)
             self._cmd_vel_pub.publish(Twist())
             return
 
@@ -1208,7 +1212,7 @@ class InferenceNode(Node):
         with self._policy_lock:
             action = self._policy(obs)
         t_inference_ns = time.monotonic_ns() - t0
-        self._note_inference(t_inference_ns, goal_active)
+        self._note_inference(t_inference_ns, in_window)
 
         # The policy call advanced the recurrent hidden state — consume the
         # snapshotted depth frame so a later tick reading the same seq counts
@@ -1225,7 +1229,7 @@ class InferenceNode(Node):
 
         action = np.asarray(action, dtype=np.float32).reshape(-1)
         if action.shape[0] != 3:
-            self._count("skip_action_shape", goal_active)
+            self._count("skip_action_shape", in_window)
             self.get_logger().error(
                 f"policy output shape {action.shape} != (3,); "
                 "publishing zero twist."
@@ -1251,7 +1255,7 @@ class InferenceNode(Node):
         if goal_ended:
             # The goal this action was for has ended and published its stop;
             # this tick leaves that stop as the last command.
-            self._count("skip_goal_ended", goal_active)
+            self._count("skip_goal_ended", in_window)
 
         # Diagnostic dump strictly after the publish so it cannot delay control.
         if self._obs_dump_enabled:
@@ -1274,30 +1278,40 @@ class InferenceNode(Node):
     # Cadence accounting
     # ------------------------------------------------------------------
 
-    def _count(self, key: str, in_mission: bool, n: int = 1) -> None:
+    def _count(self, key: str, in_window: bool, n: int = 1) -> None:
         """Bump a tick-owned total, and the cadence window's in-mission count
-        with it when the tick saw an active goal."""
+        with it when the tick's time was credited to the window."""
         self._counts[key] += n
-        if in_mission:
+        if in_window:
             self._cadence_window[key] += n
 
-    def _credit_mission_time(self, now_sim: float, in_mission: bool) -> None:
+    def _credit_mission_time(self, now_sim: float, in_mission: bool) -> bool:
         """Add the sim time since the previous tick to the window's mission
-        time when this tick saw an active goal. A tick before /clock (sim time
-        0) neither credits nor becomes the previous tick."""
+        time when this tick saw an active goal, and return whether it did.
+
+        A tick before /clock (sim time 0) neither credits nor becomes the
+        previous tick. The first tick with a clock, and a tick whose clock
+        went back, have no interval to credit.
+        """
         if now_sim <= 0.0:
-            return
+            return False
         prev = self._cadence_prev_tick_sim
         self._cadence_prev_tick_sim = now_sim
         if in_mission and prev is not None and now_sim >= prev:
             self._cadence_window_mission_s += now_sim - prev
+            return True
+        return False
 
     def _note_timer_deadline(self, now_sim: float) -> int:
         """Return the sim-time periods the timer skipped between two fires.
 
         rcl re-anchors a ROS_TIME timer forward past `now` rather than
-        catching up, so a delayed callback loses those ticks outright.
+        catching up, so a delayed callback loses those ticks outright. A fire
+        before /clock (sim time 0) neither counts nor becomes the previous
+        fire, so the first fire with a clock misses nothing.
         """
+        if now_sim <= 0.0:
+            return 0
         prev = self._last_timer_fire_sim
         self._last_timer_fire_sim = now_sim
         if prev is None or self._infer_period_s <= 0.0:
@@ -1305,9 +1319,10 @@ class InferenceNode(Node):
         periods = round((now_sim - prev) / self._infer_period_s)
         return periods - 1 if periods > 1 else 0
 
-    def _note_inference(self, t_inference_ns: int, in_mission: bool) -> None:
-        """Count one inference, into the window too when in a mission."""
-        self._count("inferences", in_mission)
+    def _note_inference(self, t_inference_ns: int, in_window: bool) -> None:
+        """Count one inference, into the window too when its tick's time
+        was credited."""
+        self._count("inferences", in_window)
         self._t_inference_ns_last = t_inference_ns
 
     def _note_depth_content(self, depth_flat_meters: np.ndarray) -> None:

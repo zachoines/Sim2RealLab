@@ -115,8 +115,8 @@ def _as_uint8_array(buf: np.ndarray) -> "array.array[int]":
     that iterates the entire buffer twice (``all(isinstance(v, int) for v in value)``
     + ``all(0 <= val < 256 for val in value)``) before constructing the
     same ``array.array`` internally. For a 640×360×3 uint8 RGB image
-    that is ~1.4 M Python-level operations per frame; for 640×360×4
-    float-as-bytes depth, ~1.8 M. Measured cost in this codebase: ~80–100 ms
+    that is ~1.4 M Python-level operations per frame; for 640×360×2
+    uint16-as-bytes depth, ~0.9 M. Measured cost in this codebase: ~80–100 ms
     per stream, i.e. ~180 ms for a (color + depth) pair — which is what
     ``camera :: rclpy publish`` was reporting before this helper landed.
 

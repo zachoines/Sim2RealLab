@@ -24,9 +24,11 @@ Z16_MAX = int(np.iinfo(np.uint16).max)
 
 def depth_to_z16(depth_m: np.ndarray) -> np.ndarray:
     """Float depth in metres, any shape, to the D555's Z16: uint16 millimetres, 0 for no return."""
-    depth = np.asarray(depth_m, dtype=np.float64)
+    depth = np.asarray(depth_m)
     with np.errstate(invalid="ignore"):
         hit = np.isfinite(depth) & (depth > 0)
-    z16 = np.zeros(depth.shape, dtype=np.uint16)
-    z16[hit] = np.clip(np.rint(depth[hit] / D555_Z16_M_PER_UNIT), 1, Z16_MAX).astype(np.uint16)
-    return z16
+        mm = np.divide(depth, D555_Z16_M_PER_UNIT, dtype=np.float64)  # in place from here: one temporary per frame
+        np.rint(mm, out=mm)
+        np.clip(mm, 1, Z16_MAX, out=mm)
+    np.copyto(mm, 0, where=~hit)
+    return mm.astype(np.uint16)

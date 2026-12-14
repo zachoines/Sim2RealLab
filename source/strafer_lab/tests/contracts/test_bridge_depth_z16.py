@@ -9,6 +9,8 @@ here against stand-in ROS message modules, since rclpy is not importable without
 
 from __future__ import annotations
 
+import contextlib
+import importlib
 import sys
 import types
 
@@ -24,7 +26,10 @@ from strafer_shared.constants import (
     PERCEPTION_WIDTH,
 )
 
-from strafer_lab.bridge.depth_encoding import Z16_MAX, depth_to_z16
+import strafer_lab.bridge as bridge_pkg
+from strafer_lab.bridge.depth_encoding import depth_to_z16
+
+PUBLISHER = "strafer_lab.bridge.async_camera_publisher"
 
 
 def test_every_rendered_depth_decodes_to_within_half_a_millimetre():
@@ -39,8 +44,10 @@ def test_a_pixel_with_no_return_is_zero_and_a_hit_never_is():
 
 
 def test_depth_past_the_policys_clamp_keeps_its_millimetres_and_the_format_saturates():
-    depth = np.array([DEPTH_CLIP_FAR + 1.5, D555_RENDER_FAR_CLIP_M, 70.0], dtype=np.float32)
-    assert depth_to_z16(depth).tolist() == [int(round((DEPTH_CLIP_FAR + 1.5) * 1000)), 50_000, Z16_MAX]
+    depth = np.array([DEPTH_CLIP_FAR + 1.5, D555_RENDER_FAR_CLIP_M, 65.0, 65.5354, 65.5356, 70.0], dtype=np.float32)
+    ceiling = int(np.iinfo(np.uint16).max)  # the format's 65.535 m, not the renderer's far clip
+    expected = [int(round((DEPTH_CLIP_FAR + 1.5) * 1000)), 50_000, 65_000, 65_535, ceiling, ceiling]
+    assert depth_to_z16(depth).tolist() == expected
 
 
 def test_the_shape_is_kept_and_the_frame_is_half_the_float_frame():
@@ -50,9 +57,10 @@ def test_the_shape_is_kept_and_the_frame_is_half_the_float_frame():
     assert z16.nbytes == depth.nbytes // 2 == PERCEPTION_WIDTH * PERCEPTION_HEIGHT * 2
 
 
-@pytest.fixture
-def publisher_module(monkeypatch):
-    """async_camera_publisher, imported over stand-in rclpy and sensor_msgs modules, and dropped afterwards."""
+@contextlib.contextmanager
+def _stand_in_publisher(monkeypatch):
+    """async_camera_publisher, imported afresh over stand-in rclpy and sensor_msgs modules. Afterwards, once the
+    monkeypatch is undone, neither sys.modules nor the bridge package holds it, and any earlier module comes back."""
     def module(name, **attrs):
         mod = types.ModuleType(name)
         mod.__dict__.update(attrs)
@@ -80,11 +88,33 @@ def publisher_module(monkeypatch):
     module("rclpy.time", Time=_Any)
     module("sensor_msgs")
     module("sensor_msgs.msg", CameraInfo=_Msg, Image=_Msg)
-    monkeypatch.delitem(sys.modules, "strafer_lab.bridge.async_camera_publisher", raising=False)
-    from strafer_lab.bridge import async_camera_publisher
+    monkeypatch.delitem(sys.modules, PUBLISHER, raising=False)
+    monkeypatch.delattr(bridge_pkg, "async_camera_publisher", raising=False)
+    try:
+        yield importlib.import_module(PUBLISHER)  # not "from package import": that reads the package attribute first
+    finally:
+        sys.modules.pop(PUBLISHER, None)  # before the monkeypatch puts back any earlier module and attribute
+        vars(bridge_pkg).pop("async_camera_publisher", None)
 
-    yield async_camera_publisher
-    sys.modules.pop("strafer_lab.bridge.async_camera_publisher", None)
+
+@pytest.fixture
+def publisher_module(monkeypatch):
+    with _stand_in_publisher(monkeypatch) as module:
+        yield module
+
+
+@pytest.mark.parametrize("earlier", [False, True])
+def test_the_stand_in_publisher_is_fresh_and_leaves_nothing_behind(earlier):
+    with pytest.MonkeyPatch.context() as mp:
+        sentinel = types.ModuleType(PUBLISHER)
+        if earlier:  # a publisher already imported, as in a session with ROS: it is not reused, and it comes back
+            mp.setitem(sys.modules, PUBLISHER, sentinel)
+            mp.setattr(bridge_pkg, "async_camera_publisher", sentinel, raising=False)
+        before = (sys.modules.get(PUBLISHER), vars(bridge_pkg).get("async_camera_publisher"))
+        with pytest.MonkeyPatch.context() as inner, _stand_in_publisher(inner) as module:
+            assert module.Image.__module__ == __name__ and module is not before[0]
+        assert (sys.modules.get(PUBLISHER), vars(bridge_pkg).get("async_camera_publisher")) == before
+        assert before == ((sentinel, sentinel) if earlier else (None, None))
 
 
 def test_the_published_depth_message_is_16uc1_millimetres(publisher_module):

@@ -68,6 +68,12 @@ without re-deriving what the other two assume.
      watchdog clears, then the *next* mission boundary calls
      ``reset()`` as normal. The pause itself does not reset.
 
+   At the same boundary, in the same hold of the policy lock, the
+   node zeroes the ``last_action`` observation term, as training's
+   action manager zeroes the action at every episode reset. A tick
+   whose observation was assembled before the zero still carries the
+   previous command.
+
    Stateless policies expose a no-op ``reset()`` so callers can
    invoke it unconditionally without an ``is_recurrent`` branch.
 

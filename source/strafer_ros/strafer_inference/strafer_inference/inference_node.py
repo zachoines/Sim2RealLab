@@ -62,9 +62,12 @@ silently infer on the wrong frame. Goal state is written under the goal
 lock by the accept and execute callbacks; the tick reads goal presence
 and the stop epoch together under it, and compares the epoch under it
 again at its publish, so a tick that read goal state before a
-mission-end stop publishes no action after it. Every other cached source
-is written by a callback in the default mutex group, serialized against
-the tick.
+mission-end stop publishes no action after it. The last action is
+written by the tick under the goal lock, with its publish, and zeroed by
+the execute preamble with the hidden-state reset; assembly reads it
+unlocked, so every write replaces the array rather than mutating it.
+Every other cached source is written by a callback in the default mutex
+group, serialized against the tick.
 """
 
 from __future__ import annotations
@@ -985,9 +988,12 @@ class InferenceNode(Node):
 
         try:
             # New mission boundary → reset hidden state per recurrent
-            # contract trigger 4.1.
+            # contract trigger 4.1, and zero the last-action term with it:
+            # training's action manager zeroes the action at every episode
+            # reset.
             with self._policy_lock:
                 self._policy.reset()
+                self._last_action = np.zeros(3, dtype=np.float32)
 
             self._active_goal_pub.publish(goal_pose)
             last_keepalive_t = time.monotonic()

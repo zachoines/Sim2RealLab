@@ -32,7 +32,7 @@ from strafer_shared.constants import (
 from strafer_shared.mecanum_kinematics import INVERSE_KINEMATIC_MATRIX
 
 from .hold_process import HoldProcess
-from .sensor_outage import current_outage
+from .sensor_outage import OutageAware
 
 if TYPE_CHECKING:
     from .sim_real_cfg import (
@@ -185,7 +185,27 @@ class DelayBuffer:
 # IMU Noise Model
 # =============================================================================
 
-class IMUNoiseModel(NoiseModel):
+class _DeliveredRepeat:
+    """The node's repeat of a stale source: while the source is in an outage, the reading it last delivered, after its
+    latency. It keeps its own copy, since the observation manager scales the returned tensor in place."""
+
+    def __init__(self, num_envs: int, device):
+        self._prev = None
+        self._has_prev = torch.zeros(num_envs, dtype=torch.bool, device=device)
+
+    def reset(self, env_ids=None):
+        self._has_prev[slice(None) if env_ids is None else env_ids] = False
+
+    def __call__(self, delivered: torch.Tensor, stale: torch.Tensor) -> torch.Tensor:
+        if self._prev is not None:
+            hold = (stale & self._has_prev).view(-1, *([1] * (delivered.dim() - 1)))
+            delivered = torch.where(hold, self._prev, delivered)
+        self._prev = delivered.clone()
+        self._has_prev.fill_(True)
+        return delivered
+
+
+class IMUNoiseModel(OutageAware, NoiseModel):
     """IMU noise model with bias drift and failure modes.
 
     Models realistic IMU behavior:
@@ -226,6 +246,7 @@ class IMUNoiseModel(NoiseModel):
         # The previous reading a stuck sensor repeats, and whether each env has one since its last reset
         self._prev_output = None
         self._has_prev = torch.zeros(num_envs, dtype=torch.bool, device=device)
+        self._repeat = _DeliveredRepeat(num_envs, device)
 
         # Initialize with random bias
         self._delay_buffer = None
@@ -243,6 +264,7 @@ class IMUNoiseModel(NoiseModel):
         if env_ids is None:
             env_ids = slice(None)
         self._has_prev[env_ids] = False
+        self._repeat.reset(env_ids)
 
         # Sample new bias values from configured range
         bias_min, bias_max = self._bias_range
@@ -284,17 +306,11 @@ class IMUNoiseModel(NoiseModel):
         noise = torch.randn_like(data) * self._noise_std
         noisy_data = data + self._bias + noise
 
-        # A stuck sensor repeats its previous reading, as does a source in an outage
-        outage = current_outage(self._num_envs, self._device)
-        if self.cfg.stuck_probability > 0 or outage is not None:
+        # A stuck sensor repeats its previous reading
+        if self.cfg.stuck_probability > 0:
             if self._prev_output is None:
                 self._prev_output = noisy_data.clone()
-            if self.cfg.stuck_probability > 0:
-                stuck = torch.rand(self._num_envs, device=self._device) < self.cfg.stuck_probability
-            else:
-                stuck = torch.zeros(self._num_envs, dtype=torch.bool, device=self._device)
-            if outage is not None:
-                stuck = stuck | outage.stale("imu")
+            stuck = torch.rand(self._num_envs, device=self._device) < self.cfg.stuck_probability
             stuck &= self._has_prev
             noisy_data[stuck] = self._prev_output[stuck]
             self._prev_output = noisy_data.clone()
@@ -303,6 +319,10 @@ class IMUNoiseModel(NoiseModel):
         # Apply observation latency
         if self._delay_buffer is not None:
             noisy_data = self._delay_buffer(noisy_data)
+
+        # A source in an outage delivers nothing new: the node repeats its last delivered reading
+        if self._outage is not None:
+            noisy_data = self._repeat(noisy_data, self._outage.stale("imu"))
 
         return noisy_data
 
@@ -357,7 +377,7 @@ class IMUNoiseModelCfg(NoiseModelCfg):
 # Encoder Noise Model
 # =============================================================================
 
-class EncoderNoiseModel(NoiseModel):
+class EncoderNoiseModel(OutageAware, NoiseModel):
     """Encoder noise model: the reported speed's lag, noise, quantization and failure modes.
 
     Models the wheel speed the robot reports:
@@ -381,6 +401,7 @@ class EncoderNoiseModel(NoiseModel):
         # The previous reading a stuck encoder repeats, and whether each env has one since its last reset
         self._prev_output = None
         self._has_prev = torch.zeros(num_envs, dtype=torch.bool, device=device)
+        self._repeat = _DeliveredRepeat(num_envs, device)
 
         # Delay buffer for observation latency
         self._delay_buffer = DelayBuffer(
@@ -390,6 +411,7 @@ class EncoderNoiseModel(NoiseModel):
     def reset(self, env_ids: Sequence[int] | None = None):
         """Reset the lag and the delay buffer, and forget the previous reading."""
         self._has_prev[slice(None) if env_ids is None else env_ids] = False
+        self._repeat.reset(env_ids)
         self._lag.reset(None if env_ids is None else torch.as_tensor(env_ids, device=self._device))
 
         # Reset delay buffer
@@ -419,17 +441,11 @@ class EncoderNoiseModel(NoiseModel):
         if self.cfg.enable_quantization:
             noisy_data = torch.round(noisy_data)
 
-        # A stuck encoder repeats its previous reading, as does a source in an outage
-        outage = current_outage(self._num_envs, self._device)
-        if self.cfg.stuck_probability > 0 or outage is not None:
+        # A stuck encoder repeats its previous reading
+        if self.cfg.stuck_probability > 0:
             if self._prev_output is None:
                 self._prev_output = noisy_data.clone()
-            if self.cfg.stuck_probability > 0:
-                stuck = torch.rand(self._num_envs, device=self._device) < self.cfg.stuck_probability
-            else:
-                stuck = torch.zeros(self._num_envs, dtype=torch.bool, device=self._device)
-            if outage is not None:
-                stuck = stuck | outage.stale("driver")
+            stuck = torch.rand(self._num_envs, device=self._device) < self.cfg.stuck_probability
             stuck &= self._has_prev
             noisy_data[stuck] = self._prev_output[stuck]
             self._prev_output = noisy_data.clone()
@@ -438,6 +454,10 @@ class EncoderNoiseModel(NoiseModel):
         # Apply observation latency
         if self._delay_buffer is not None:
             noisy_data = self._delay_buffer(noisy_data)
+
+        # A source in an outage delivers nothing new: the node repeats its last delivered reading
+        if self._outage is not None:
+            noisy_data = self._repeat(noisy_data, self._outage.stale("driver"))
 
         self.last_output = noisy_data.clone()  # the manager scales the returned tensor in place
         return noisy_data
@@ -488,7 +508,7 @@ TOO_CLOSE_FILLS = ("near", "max")
 HOLE_FILLS = ("median", "near", "max")
 
 
-class DepthNoiseModel(NoiseModel):
+class DepthNoiseModel(OutageAware, NoiseModel):
     """Depth camera noise model with realistic stereo depth error propagation.
 
     Models:
@@ -596,6 +616,7 @@ class DepthNoiseModel(NoiseModel):
         self._delay_buffer = None
         self._latency_steps = self.cfg.latency_steps
         self._latency_steps_range = self.cfg.latency_steps_range
+        self._repeat = _DeliveredRepeat(num_envs, device)
 
         # Drawn last, after every other per-env parameter above has taken its
         # own draw, so adding the band does not move theirs. A band pinned to
@@ -625,6 +646,7 @@ class DepthNoiseModel(NoiseModel):
     def reset(self, env_ids: Sequence[int] | None = None):
         """Reset frame drop state, hold state, and delay buffer."""
         self._hold.reset(env_ids)
+        self._repeat.reset(env_ids)
         if env_ids is None:
             self._prev_frame = None
             self._frame_dropped.zero_()
@@ -777,12 +799,6 @@ class DepthNoiseModel(NoiseModel):
                 held = held & self._has_prev_frame
                 noisy_data[held] = self._prev_frame[held]
 
-        # A depth source in an outage repeats its previous frame
-        outage = current_outage(self._num_envs, self._device)
-        if outage is not None and self._prev_frame is not None:
-            out = outage.stale("depth") & self._has_prev_frame
-            noisy_data[out] = self._prev_frame[out]
-
         # Store for next frame
         self._prev_frame = noisy_data.clone()
         self._has_prev_frame.fill_(True)
@@ -799,6 +815,10 @@ class DepthNoiseModel(NoiseModel):
                     delay_steps_range=self._latency_steps_range,
                 )
             noisy_data = self._delay_buffer(noisy_data)
+
+        # A source in an outage delivers nothing new: the node repeats its last delivered frame
+        if self._outage is not None:
+            noisy_data = self._repeat(noisy_data, self._outage.stale("depth"))
 
         return noisy_data
 
@@ -899,7 +919,7 @@ class DepthNoiseModelCfg(NoiseModelCfg):
 # RGB Camera Noise Model  
 # =============================================================================
 
-class HeldLastActionNoiseModel(NoiseModel):
+class HeldLastActionNoiseModel(OutageAware, NoiseModel):
     """The policy's ``last_action`` as the deployed node holds it while stopped on a stale source.
 
     The node publishes a zero twist without stepping the policy, so the last action it feeds back is the one from before
@@ -916,7 +936,7 @@ class HeldLastActionNoiseModel(NoiseModel):
             self._held[slice(None) if env_ids is None else env_ids] = 0.0
 
     def __call__(self, data: torch.Tensor) -> torch.Tensor:
-        outage = current_outage(self._num_envs, self._device)
+        outage = self._outage
         if self._held is None:
             self._held = data.clone()
         if outage is None:

@@ -1079,9 +1079,9 @@ def _parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
                         help="Normalized commanded speed below which the direction "
                              "offset is undefined and the tick leaves that metric")
     parser.add_argument("--disable-obs-corruption", action="store_true",
-                        help="Turn the policy observation group's noise models and the depth "
-                             "term's sensor function off, isolating the emulated cadence from "
-                             "the trained noise")
+                        help="Turn the policy observation group's noise models, the depth "
+                             "term's sensor function and the sensor outages with their stop off, "
+                             "isolating the emulated cadence from the trained noise")
     parser.add_argument("--no-hidden-reset", action="store_true",
                         help="Carry the recurrent hidden state across episode "
                              "boundaries. Environments still reset normally, so the "
@@ -1512,6 +1512,9 @@ def main() -> None:
         # so its event is dropped too.
         if hasattr(env_cfg.events, "randomize_d555_sensor"):
             env_cfg.events.randomize_d555_sensor = None
+        # The outages' repeats are corruption, and the stale-source stop reads them, so the stop goes with them
+        if hasattr(env_cfg.events, "randomize_sensor_outages"):
+            env_cfg.events.randomize_sensor_outages = None
 
     drift_position_m = args.subgoal_drift_m * args.subgoal_drift_gain
     drift_heading_rad = math.radians(args.subgoal_drift_deg * args.subgoal_drift_gain)

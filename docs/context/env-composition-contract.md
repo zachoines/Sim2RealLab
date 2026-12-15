@@ -36,7 +36,9 @@ standard manager cfgs from them.
   `robust` DR + noise tier. `localization_drift` opts a variant out of the
   tier's referent-frame drift; it is off for the capture and bridge variants,
   whose policy-facing observation is a record for a deploy stack that carries
-  the real SLAM drift already.
+  the real SLAM drift already. `sensor_outages` opts a variant out of the
+  tier's sensor outages and their stale-source stop; it is off for the bridge
+  variants, whose deployed node runs its own staleness timeouts.
 - **`ObjectiveCfg(kind=...)`** — `goal` (fixed goal pose per episode) or
   `subgoal` (rolling subgoal along a sim-planned path). Selects the command /
   reward / termination blocks; observations are objective-agnostic because

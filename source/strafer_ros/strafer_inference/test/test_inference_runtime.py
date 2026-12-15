@@ -1624,6 +1624,127 @@ class TestMissionEndStopIsLast(unittest.TestCase):
             node.destroy_node()
 
 
+class _RecordingLock:
+    """A policy lock that records, for each hold, the node's last action at
+    acquire and at release, and whether ``policy.reset()`` ran inside it."""
+
+    def __init__(self, node: InferenceNode) -> None:
+        self._lock = threading.Lock()
+        self._node = node
+        self._hold: Optional[dict] = None
+        self.holds: list[dict] = []
+
+    def __enter__(self) -> "_RecordingLock":
+        self._lock.acquire()
+        self._hold = {
+            "at_acquire": np.array(self._node._last_action, copy=True),
+            "reset": False,
+        }
+        return self
+
+    def __exit__(self, *exc) -> bool:
+        self._hold["at_release"] = np.array(self._node._last_action, copy=True)
+        self.holds.append(self._hold)
+        self._hold = None
+        self._lock.release()
+        return False
+
+    def note_reset(self) -> None:
+        assert self._hold is not None, "policy.reset() ran outside the policy lock"
+        self._hold["reset"] = True
+
+
+class TestLastActionAtMissionStart(unittest.TestCase):
+    """Training's action manager zeroes the action at every episode reset, so
+    an episode's first observation carries a zero last_action. A goal's first
+    observation must too, not the previous goal's final command. The zero
+    sits in the hidden-state reset's hold of the policy lock: a recording
+    lock sees the previous command at that hold's acquire and zeros at its
+    release."""
+
+    def test_the_next_goal_first_observation_carries_a_zero_last_action(self) -> None:
+        from unittest.mock import patch
+
+        from strafer_inference import inference_node as node_mod
+
+        node = _real_assembly_depth_node()
+        node._policy = _ConstantPolicy()
+        node._active_goal_count = 0
+        node._active_goal_pub = MagicMock()
+        lock = _RecordingLock(node)
+        node._policy_lock = lock
+        real_reset = node._policy.reset
+
+        def recording_reset() -> None:
+            lock.note_reset()
+            real_reset()
+        node._policy.reset = recording_reset  # type: ignore[method-assign]
+        distance = [1.0]
+        node._current_goal_distance = lambda goal_pose: distance[0]  # type: ignore
+        threads = []
+
+        def start_goal(pose: PoseStamped):
+            goal_handle = MagicMock()
+            goal_handle.request.pose = pose
+            goal_handle.is_cancel_requested = False
+            accepts = node._active_goal_pub.publish.call_count
+            node._handle_accepted(goal_handle)
+            thread = threading.Thread(
+                target=node._execute_callback, args=(goal_handle,))
+            thread.start()
+            threads.append(thread)
+            # The accept publish follows the mission-start reset.
+            _wait_until(
+                lambda: node._active_goal_pub.publish.call_count > accepts)
+            return goal_handle, thread
+
+        seen = []
+        real_build = node_mod.build_raw_obs_dict
+
+        def recording_build(*args, **kwargs):
+            seen.append(np.array(kwargs["last_action"], dtype=np.float32))
+            return real_build(*args, **kwargs)
+
+        try:
+            node._on_depth(_full_depth_msg(fill=2.0))
+            with patch.object(node_mod, "build_raw_obs_dict", recording_build):
+                goal_a, thread_a = start_goal(_make_pose(2.0, 0.0))
+                _restamp(node)
+                node._on_tick()
+                np.testing.assert_array_equal(
+                    node._last_action, _ConstantPolicy.ACTION)
+
+                distance[0] = 0.0  # A arrives and publishes its stop
+                thread_a.join(timeout=2.0)
+                self.assertFalse(thread_a.is_alive())
+                goal_a.succeed.assert_called_once()
+
+                distance[0] = 1.0
+                lock.holds.clear()
+                start_goal(_make_pose(-2.0, 0.0))
+                b_holds = list(lock.holds)
+                seen.clear()
+                _restamp(node)
+                node._on_tick()
+
+            self.assertEqual(len(seen), 1)
+            np.testing.assert_array_equal(seen[0], np.zeros(3, dtype=np.float32))
+            np.testing.assert_array_equal(
+                node._last_action, _ConstantPolicy.ACTION)  # B's own, published
+            # B's preamble: one hold, the reset's, which took the lock with
+            # A's final command and released it with zeros.
+            self.assertEqual([h["reset"] for h in b_holds], [True])
+            np.testing.assert_array_equal(
+                b_holds[0]["at_acquire"], _ConstantPolicy.ACTION)
+            np.testing.assert_array_equal(
+                b_holds[0]["at_release"], np.zeros(3, dtype=np.float32))
+        finally:
+            distance[0] = 0.0
+            for thread in threads:
+                thread.join(timeout=2.0)
+            node.destroy_node()
+
+
 # =============================================================================
 # Mission deadline clock domain
 # =============================================================================

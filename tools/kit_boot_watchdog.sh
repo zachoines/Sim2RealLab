@@ -126,17 +126,21 @@ group_rss_kb() {
     echo "$total"
 }
 
-# A killed Kit leaves shared-memory segments and named semaphores behind. Clear
-# only the pairs whose owning pid is gone, so a concurrent run's segments
-# survive. This is cleanup after the kill, not a theory about the cause.
+# A killed Kit leaves shared-memory segments and named semaphores behind, and
+# so does a Kit test session that fails: it ends the process before Kit's
+# release so that its exit status survives. Clear only the pairs whose owning
+# pid is gone, so a concurrent run's segments survive. This is cleanup after
+# the exit, not a theory about the cause. KIT_BOOT_WATCHDOG_SHM_DIR moves the
+# directory, for a test.
+SHM_DIR="${KIT_BOOT_WATCHDOG_SHM_DIR:-/dev/shm}"
 sweep_dead_carb_shm() {
     local f b pid
-    for f in /dev/shm/carb-RStringInternals-*; do
+    for f in "$SHM_DIR"/carb-RStringInternals-*; do
         [ -e "$f" ] || continue
         b=$(basename "$f")
         pid="${b##*-}"
         case "$pid" in ''|*[!0-9]*) continue ;; esac
-        kill -0 "$pid" 2>/dev/null || rm -f "/dev/shm/$b" "/dev/shm/sem.$b"
+        kill -0 "$pid" 2>/dev/null || rm -f "$SHM_DIR/$b" "$SHM_DIR/sem.$b"
     done
 }
 
@@ -248,6 +252,9 @@ for attempt in $(seq 1 "$ATTEMPTS"); do
     RC=$CHILD_RC
     cp "$ATTEMPT_LOG" "$LOG"
     echo "$TAG attempt $attempt: exit=$RC wall=$(( $(date +%s) - START ))s"
+    if [ "$RC" -ne 0 ]; then
+        sweep_dead_carb_shm
+    fi
     break
 done
 

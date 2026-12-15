@@ -227,6 +227,19 @@ class SceneSourceCfg:
     env_spacing: float | None = None
 
 
+def fit_sensor_outages(events, realism: "RealismCfg", profile: str) -> None:
+    """Fit the tier's sensor-outage event, if it has one, to the composition: none where the realism opts out (the
+    bridges), and, for a profile without the policy camera, a stop on the IMU and the driver only, the sources its node
+    watches."""
+    outages = getattr(events, "randomize_sensor_outages", None)
+    if outages is None:
+        return
+    if not realism.sensor_outages:
+        events.randomize_sensor_outages = None
+    elif profile == "nocam":
+        outages.params["watched_sources"] = ("imu", "driver")
+
+
 @configclass
 class RealismCfg:
     """Domain-randomization + observation-noise tier.
@@ -236,10 +249,15 @@ class RealismCfg:
     rather than a policy input: the bridge variants hand their observation to a
     deploy stack that reads its own drifting TF, so a sim drift on top would
     both double-count and corrupt the sim-vs-deploy parity reference.
+
+    ``sensor_outages`` opts a variant out of the tier's sensor outages and their stale-source stop. The bridge variants
+    feed a deployed node that runs its own staleness timeouts on the bridge's real transport (set by its
+    ``STRAFER_OBS_TIMEOUT_S`` and ``STRAFER_DEPTH_TIMEOUT_S``), so a sim outage on top would double-count them.
     """
 
     level: str = "real"
     localization_drift: bool = True
+    sensor_outages: bool = True
 
 
 @configclass
@@ -533,6 +551,7 @@ class _ComposedStraferNavEnvCfg(base._BaseStraferNavEnvCfg):
         # The stereo validity reads the policy camera's depth; a profile without one has none to read
         if profile == "nocam" and hasattr(self.events, "randomize_d555_sensor"):
             self.events.randomize_d555_sensor = None
+        fit_sensor_outages(self.events, self.realism, profile)
         if objective == "subgoal":
             try:
                 self.commands = _COMMANDS_BY_SOURCE_SUBGOAL[kind]()
@@ -762,7 +781,7 @@ class StraferNavCfg_BridgeAutonomy(_ComposedStraferNavEnvCfg):
         cameras_required=("rgb_full", "depth_full", "depth_policy"),
     )
     scene_source = SceneSourceCfg(kind="infinigen")
-    realism = RealismCfg(level="real", localization_drift=False)
+    realism = RealismCfg(level="real", localization_drift=False, sensor_outages=False)
 
 
 @configclass
@@ -784,7 +803,7 @@ class StraferNavCfg_BridgeAutonomy_ProcRoom(_ComposedStraferNavEnvCfg):
         cameras_required=("rgb_full", "depth_full", "depth_policy"),
     )
     scene_source = SceneSourceCfg(kind="procroom")
-    realism = RealismCfg(level="real", localization_drift=False)
+    realism = RealismCfg(level="real", localization_drift=False, sensor_outages=False)
 
 
 @configclass

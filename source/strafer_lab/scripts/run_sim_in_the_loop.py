@@ -756,6 +756,10 @@ def _apply_sim_in_the_loop_overrides(
     if getattr(env_cfg.events, "randomize_d555_sensor", None) is not None:
         env_cfg.events.randomize_d555_sensor = None
         print("[sim_in_the_loop] the policy depth term's sensor function dropped (no policy observation is read)")
+    # The bridge's node runs its own staleness timeouts on the real transport, so the sim's outages would double-count
+    if getattr(env_cfg.events, "randomize_sensor_outages", None) is not None:
+        env_cfg.events.randomize_sensor_outages = None
+        print("[sim_in_the_loop] the sensor outages dropped (the deployed node runs its own staleness timeouts)")
 
     carried = _carry_the_plant_only(env_cfg)
     if carried is not None:

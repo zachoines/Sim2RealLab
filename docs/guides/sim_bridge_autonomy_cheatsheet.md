@@ -108,8 +108,8 @@ make submit-deploy CMD="go to the chair"
   # then, once the stack is up, the number that actually matters:
   docker logs strafer_inference 2>&1 | grep 'cadence:' | tail -1
   # `depth rx` must climb ~1 per `ticks timer`; if it stays flat, depth is not arriving,
-  # whatever the topic list says. Until a goal is active, inferences=0 and
-  # skips watchdog≈ticks are normal: the watchdog counts the idle `goal` source.
+  # whatever the topic list says. Until a goal is active the head reads `nan` over 0.0 s,
+  # inferences=0 and skips watchdog≈ticks: the watchdog counts the idle `goal` source.
   ```
 - **Swapping the policy or the anchoring — use the tool:**
   ```bash

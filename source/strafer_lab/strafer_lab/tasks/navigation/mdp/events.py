@@ -29,7 +29,7 @@ from strafer_shared.constants import MECANUM_ROLLERS_PER_WHEEL, POLICY_PERIOD_S,
 
 from .subgoal_drift import SubgoalDriftProcess
 from .tf_age import TfAgeProcess
-from .sensor_outage import OutageProcess
+from .sensor_outage import SOURCES as OUTAGE_SOURCES, OutageAware, OutageProcess
 from .d555_sensor import D555SensorCfg, D555SensorProcess
 from .d555_noise import D555NoiseCfg
 
@@ -509,12 +509,13 @@ def randomize_sensor_outages(
     usb_stall_rate_hz: float,
     length_s_range: tuple[float, float],
     timeout_s: dict,
+    watched_sources: tuple[str, ...] = OUTAGE_SOURCES,
 ) -> None:
     """End the reset envs' sensor outages and their stale-source stop.
 
-    The process is created on the first call and lives on the env, where the action term advances it once per control
-    step; the noise models read it through ``sensor_outage.current_outage``. The reset draws nothing: the process draws
-    in ``advance``, first in each step's action, before the command hold's and the noise models' draws of that step.
+    The process is made on the first call and lives on the env, which owns it. On that call the env's outage-aware
+    noise models are bound to it (each repeats its source while stale; the held ``last_action`` reads the stop), so
+    no other env's process can reach them. The action term steps the process once per control step.
 
     Args:
         env: The environment instance.
@@ -523,12 +524,18 @@ def randomize_sensor_outages(
         usb_stall_rate_hz: Rate of a shared stall of the IMU and the depth, in Hz.
         length_s_range: Outage length band [min, max], in seconds.
         timeout_s: The node's staleness timeout per source, in seconds.
+        watched_sources: The sources the composition's node stops on (one without the policy camera does not watch the
+            depth).
     """
     process = getattr(env, "_sensor_outages", None)
     if process is None:
         process = OutageProcess(env.num_envs, env.device, env.step_dt, start_rate_hz, usb_stall_rate_hz,
-                                length_s_range, timeout_s)
+                                length_s_range, timeout_s, watched_sources)
         env._sensor_outages = process
+        # Isaac Lab keeps every noise model the observation manager built in this list
+        for model in env.observation_manager._group_obs_class_instances:
+            if isinstance(model, OutageAware):
+                model.bind_outage(process)
     process.reset(env_ids)
 
 

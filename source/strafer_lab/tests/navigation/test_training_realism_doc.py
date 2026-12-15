@@ -1069,16 +1069,16 @@ ANCHORS = {
     "actions.py#L255": "_max_delta_per_step", "actions.py#L396": "torch.expm1(",
     "actions.py#L305": "def _draw_speed_scale",
     "actions.py#L459": "l1_clamp_twist_batched(", "actions.py#L580": "max_wheel_angular_vel",
-    "events.py#L587": "def randomize_motor_strength", "events.py#L638": "def randomize_d555_mount_offset",
+    "events.py#L594": "def randomize_motor_strength", "events.py#L645": "def randomize_d555_mount_offset",
     "events.py#L431": "def randomize_subgoal_drift", "events.py#L184": "class randomize_wheel_grip(",
-    "events.py#L369": "def randomize_mass", "events.py#L776": "def reset_robot_proc_room",
-    "noise_models.py#L188": "class IMUNoiseModel(", "noise_models.py#L360": "class EncoderNoiseModel(",
+    "events.py#L369": "def randomize_mass", "events.py#L783": "def reset_robot_proc_room",
+    "noise_models.py#L208": "class IMUNoiseModel(", "noise_models.py#L380": "class EncoderNoiseModel(",
     "step_mean_imu_kernels.py#L38": "def step_mean_imu_update_kernel(",
-    "noise_models.py#L491": "class DepthNoiseModel(", "d555_noise.py#L91": "class D555NoiseCfg",
+    "noise_models.py#L511": "class DepthNoiseModel(", "d555_noise.py#L91": "class D555NoiseCfg",
     "d555_sensor.py#L111": "def stereo_validity",
     "observations.py#L47": "def reduce_depth_to_policy_grid", "d555_cfg.py#L150": "focal_length=",
-    "composed_env_cfg.py#L579": "num_rerenders_on_reset = 1", "planner.py#L251": "def perturb_waypoints(",
-    "proc_room.py#L990": "def generate_proc_room", "sim_real_cfg.py#L883": "IDEAL_SIM_CONTRACT",
+    "composed_env_cfg.py#L598": "num_rerenders_on_reset = 1", "planner.py#L251": "def perturb_waypoints(",
+    "proc_room.py#L990": "def generate_proc_room", "sim_real_cfg.py#L884": "IDEAL_SIM_CONTRACT",
 }
 
 

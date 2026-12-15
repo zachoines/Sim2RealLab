@@ -461,7 +461,8 @@ class SensorFailureCfg:
     # Per-source outages and the node's stale-source stop (off by default). The rates and lengths are design values,
     # not measured.
     outage_enable: bool = False
-    """Draw per-source outages (the source repeats) and stop the chassis, as the node does, past each timeout."""
+    """Draw per-source outages (the source repeats) and stop the chassis, as the node does, past each timeout. Takes
+    effect only with ``enable_failures``."""
 
     imu_outage_rate_hz: float = 0.0
     """Rate of an IMU-only outage, in Hz. Design."""
@@ -1130,7 +1131,7 @@ def get_d555_sensor_params(contract: SimRealContractCfg) -> dict | None:
 def get_outage_params(contract: SimRealContractCfg) -> dict | None:
     """The ``randomize_sensor_outages`` event's params, or None where outages are off (the caller omits the term)."""
     f = contract.sensors.failures
-    if not f.outage_enable:
+    if not (f.enable_failures and f.outage_enable):
         return None
     return {
         "start_rate_hz": {"imu": f.imu_outage_rate_hz, "driver": f.driver_outage_rate_hz, "depth": f.depth_outage_rate_hz},
@@ -1142,7 +1143,8 @@ def get_outage_params(contract: SimRealContractCfg) -> dict | None:
 
 def get_last_action_hold(contract: SimRealContractCfg) -> HeldLastActionNoiseModelCfg | None:
     """The policy's held ``last_action`` where outages are on; None (the term's default) where they are off."""
-    return HeldLastActionNoiseModelCfg() if contract.sensors.failures.outage_enable else None
+    f = contract.sensors.failures
+    return HeldLastActionNoiseModelCfg() if f.enable_failures and f.outage_enable else None
 
 
 def get_tf_age_params(contract: SimRealContractCfg) -> dict | None:

@@ -159,6 +159,10 @@ DEPTH_NEARFIELD_FILL = 0.2  # meters — replacement value for sub-0.4m pixels
 # so making this generous costs nothing.
 D555_RENDER_FAR_CLIP_M = 50.0
 
+# The D555's Z16 depth format (``16UC1``): unsigned 16-bit millimetres, 0 for a pixel with no return. The camera's
+# driver and the sim bridge both publish /d555/depth/image_rect_raw in it.
+D555_Z16_M_PER_UNIT = 0.001
+
 # D555 native capture resolution — used by the Jetson perception pipeline
 # (/d555/color/image_sync, /d555/aligned_depth_to_color/image_sync, VLM
 # grounding client) and mirrored by the Isaac Sim perception camera

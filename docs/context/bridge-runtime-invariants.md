@@ -111,8 +111,12 @@ into the frustum (as the original code did) blackens RGB beyond
 6 m too. Don't conflate the two.
 
 The bridge's `/d555/depth/image_rect_raw` stream comes straight
-off the rendered camera with no software hook, so depth values past
-6 m DO reach the bridge. Jetson-side consumers wanting sim/real
+off the rendered camera with no sensor model, encoded as the D555's
+driver encodes its own depth: `16UC1` millimetres, 0 for a pixel
+with no return
+([`bridge/depth_encoding.py`](../../source/strafer_lab/strafer_lab/bridge/depth_encoding.py)).
+So depth values past 6 m DO reach the bridge, as millimetres, up to
+the renderer's far clip. Jetson-side consumers wanting sim/real
 parity at the real saturation point cap depth on their end.
 
 ## Headless vs. `--viz kit` defaults
@@ -128,6 +132,12 @@ is `decimation=4`; the bridge override is the perf fix from
 `74979d6`. `collect_demos.py` does NOT override decimation, which
 is why it appears slower than `make sim-bridge-gui` at first
 glance.
+
+What the bridge carries of the wheel action term: the plant (the motor
+lag, the acceleration limit and the wheel clamp), and no modelled command
+delay or hold. The deployed node's twist reaches the bridge over the rig's
+real transport, whose own delay and gaps stand for them. The boot log's
+`the bridge carries the plant:` line names the values.
 
 ## Sim-time-aware navigation timeout (Jetson side)
 

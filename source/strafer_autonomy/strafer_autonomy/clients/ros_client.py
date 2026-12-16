@@ -723,8 +723,9 @@ class JetsonRosClient:
         bridge = CvBridge()
         color_bgr = bridge.imgmsg_to_cv2(color_msg, desired_encoding="bgr8")
 
-        # Real D555 driver publishes aligned depth as 16UC1 (mm); the Isaac
-        # Sim ROS 2 bridge publishes it as 32FC1 (m). Normalise to float32 m.
+        # The real D555 driver and the Isaac Sim ROS 2 bridge both publish the
+        # depth read here as 16UC1 (mm); a 32FC1 frame is already in m.
+        # Normalise to float32 m.
         depth_raw = bridge.imgmsg_to_cv2(depth_msg, desired_encoding="passthrough")
         if depth_raw.dtype == np.uint16:
             aligned_depth_m = depth_raw.astype(np.float32) * 0.001

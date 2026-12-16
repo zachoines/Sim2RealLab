@@ -43,7 +43,8 @@ assert PERCEPTION_WIDTH == _BLOCK_W * DEPTH_WIDTH, (
 
 # Encodings the inference node decodes on its depth subscription. Z16 is what
 # realsense2_camera and the Isaac bridge alike publish (uint16 millimetres,
-# 0 = no return); 32FC1 is float32 metres, +inf = no return.
+# 0 = no return). 32FC1, float32 metres with non-finite (+inf/NaN) = no
+# return, is kept for recorded bags and producers that publish float metres.
 DEPTH_ENCODINGS_Z16 = frozenset({"16UC1", "mono16"})
 DEPTH_ENCODING_F32 = "32FC1"
 Z16_METRES_PER_UNIT = 0.001

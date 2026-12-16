@@ -2,7 +2,7 @@
 <!--
   Cyclone DDS receive-side tuning for the strafer deployment.
 
-  What it fixes: the perception depth stream is ~921 KB per frame,
+  What it fixes: the perception depth stream is ~461 KB per frame,
   fragmented across many RTPS/UDP fragments. Under load the kernel-default
   receive socket buffer overflows and whole fragmented samples are dropped at
   the receiver before the subscriber callback runs. These settings give the
@@ -30,7 +30,7 @@
             xsi:schemaLocation="https://cdds.io/config https://raw.githubusercontent.com/eclipse-cyclonedds/cyclonedds/master/etc/cyclonedds.xsd">
   <Domain id="any">
     <Internal>
-      <!-- The drop point under load. Target 16 MB (~17 full 921 KB frames'
+      <!-- The drop point under load. Target 16 MB (~36 full 461 KB frames'
            worth of fragments in flight). `max` only, no `min`: an unmet min
            is fatal (see header) and the effective size is capped by
            net.core.rmem_max regardless. -->

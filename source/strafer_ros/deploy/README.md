@@ -288,7 +288,7 @@ carry the same mount.
 > auto-resurrect that exposure across reboots — start it only when you need
 > remote access. **Zenoh is a remote-workstation convenience, NOT the
 > DGX↔robot sim transport**: the A/B experiments run wired-LAN CycloneDDS; nobody
-> bridges 921 KB depth over WiFi TCP mid-experiment.
+> bridges 461 KB depth over WiFi TCP mid-experiment.
 
 ## Sim-in-the-loop (no hardware, no GPU)
 ```bash

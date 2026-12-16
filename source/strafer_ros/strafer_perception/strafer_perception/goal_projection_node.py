@@ -209,8 +209,8 @@ class GoalProjectionNode(Node):
                 )
             else:
                 # Bridge / sky-region problem: the patch has no finite
-                # positive samples at all (zeros from the depth driver
-                # or NaN/inf from a region the renderer can't resolve).
+                # positive samples at all (zeros where the camera or the
+                # renderer has no return, or NaN/inf in a float frame).
                 response.message = (
                     f"Invalid depth at pixel ({u}, {v}): "
                     "all patch samples zero or NaN (bridge or sky region)."

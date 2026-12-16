@@ -61,7 +61,7 @@ class TestMedianDepth(unittest.TestCase):
         self.assertAlmostEqual(result, 3.0, places=3)
 
     def test_float32_meters_uniform(self) -> None:
-        # Isaac Sim bridge path: 32FC1 already in metres.
+        # 32FC1 path: already in metres.
         depth = np.full((20, 20), 2.0, dtype=np.float32)
         result, reason = GoalProjectionNode._median_depth(depth, 10, 10)
         self.assertEqual(reason, "ok")

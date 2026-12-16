@@ -209,8 +209,8 @@ class GoalProjectionNode(Node):
                 )
             else:
                 # Bridge / sky-region problem: the patch has no finite
-                # positive samples at all (zeros from the depth driver
-                # or NaN/inf from a region the renderer can't resolve).
+                # positive samples at all (zeros where the camera or the
+                # renderer has no return, or NaN/inf in a float frame).
                 response.message = (
                     f"Invalid depth at pixel ({u}, {v}): "
                     "all patch samples zero or NaN (bridge or sky region)."
@@ -340,9 +340,10 @@ class GoalProjectionNode(Node):
                                       ``[depth_min, depth_max]`` (sensor
                                       reach problem).
 
-        Accepts both depth encodings the stack sees:
-          - 16UC1 (uint16, millimetres) — real D555 driver output.
-          - 32FC1 (float32, metres)     — Isaac Sim ROS 2 bridge output.
+        Accepts either depth encoding:
+          - 16UC1 (uint16, millimetres) — the real D555 driver's output, and
+            the Isaac Sim ROS 2 bridge's.
+          - 32FC1 (float32, metres).
         """
         h, w = depth.shape[:2]
         u = max(_DEPTH_KERNEL_HALF, min(u, w - _DEPTH_KERNEL_HALF - 1))

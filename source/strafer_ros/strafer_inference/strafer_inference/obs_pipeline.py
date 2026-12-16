@@ -42,8 +42,9 @@ assert PERCEPTION_WIDTH == _BLOCK_W * DEPTH_WIDTH, (
 
 
 # Encodings the inference node decodes on its depth subscription. Z16 is what
-# realsense2_camera publishes (uint16 millimetres, 0 = no return); 32FC1 is the
-# Isaac bridge's (float32 metres, +inf = no return).
+# realsense2_camera and the Isaac bridge alike publish (uint16 millimetres,
+# 0 = no return). 32FC1, float32 metres with non-finite (+inf/NaN) = no
+# return, is kept for recorded bags and producers that publish float metres.
 DEPTH_ENCODINGS_Z16 = frozenset({"16UC1", "mono16"})
 DEPTH_ENCODING_F32 = "32FC1"
 Z16_METRES_PER_UNIT = 0.001
@@ -106,8 +107,8 @@ def decode_depth_image(
       ``valid_mask = raw != 0``. Z16 marks "no return" with 0, which is finite
       and would otherwise pass :func:`downsample_depth`'s non-finite rescue
       and turn into the nearfield fill, the opposite of training's meaning.
-    - ``32FC1``: float32 metres, ``valid_mask = None``. The sim path, unchanged:
-      its invalids are +inf/NaN, which the non-finite rescue already handles.
+    - ``32FC1``: float32 metres, ``valid_mask = None``. Its invalids are
+      +inf/NaN, which the non-finite rescue already handles.
 
     Raises :class:`DepthDecodeError` for any other encoding or a buffer whose
     length fits neither packed nor ``step``-padded rows.

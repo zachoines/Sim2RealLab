@@ -3886,8 +3886,9 @@ def _z16_test_frame() -> np.ndarray:
 
 
 class TestZ16Decode(unittest.TestCase):
-    """The node decodes the RealSense driver's 16UC1 alongside the Isaac
-    bridge's 32FC1, and carries Z16's validity mask into the reduction."""
+    """The node decodes 16UC1, the RealSense driver's and the Isaac
+    bridge's, alongside 32FC1, and carries Z16's validity mask into the
+    reduction."""
 
     def _captured_downsample(self, node: InferenceNode, ticks: int):
         """Run ``ticks`` timer ticks; return each downsample call's

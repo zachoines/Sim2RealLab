@@ -217,7 +217,7 @@ def _z16_downsample(raw_mm: np.ndarray) -> np.ndarray:
 
 
 class TestDownsampleDepthNoMaskRegression:
-    """Sim lane: a 32FC1 frame (no mask) is byte-identical to before."""
+    """A 32FC1 frame (no mask) is byte-identical to before."""
 
     @pytest.mark.parametrize("seed", range(8))
     def test_randomized_frames_are_byte_identical(self, seed):

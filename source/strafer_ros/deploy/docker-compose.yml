@@ -37,7 +37,7 @@
 # `restart: unless-stopped` re-runs detection until both are connected.
 #
 # NOTE: Zenoh is a REMOTE-WORKSTATION CONVENIENCE, not a sanctioned transport for
-# the sim lane -- those runs use wired-LAN CycloneDDS; nobody bridges 921 KB depth
+# the sim lane -- those runs use wired-LAN CycloneDDS; nobody bridges 461 KB depth
 # over WiFi TCP mid-experiment.
 
 name: strafer

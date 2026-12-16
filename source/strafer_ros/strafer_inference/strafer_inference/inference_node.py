@@ -12,9 +12,9 @@ L1 velocity clamp before ``/strafer/cmd_vel`` publish, and a
 successful inference so operator health checks distinguish "warming
 up" (TRT engine cold-start) from "wedged".
 
-Depth encoding is detected per frame: ``16UC1``/``mono16`` (the
-RealSense driver's Z16 millimetres) and ``32FC1`` (the Isaac bridge's
-metres) are decoded, anything else counts ``depth_bad_encoding``. Z16's
+Depth encoding is detected per frame: ``16UC1``/``mono16`` (Z16
+millimetres, from the RealSense driver and the Isaac bridge alike) and
+``32FC1`` (metres) are decoded, others count ``depth_bad_encoding``. Z16's
 "no return" is 0, which is finite, so the decode carries an explicit
 validity mask with the cached frame and ``downsample_depth`` maps masked
 pixels to ``DEPTH_MAX`` before the block median — the training observation
@@ -489,7 +489,7 @@ class InferenceNode(Node):
         self._reuse_stale_depth = semantics == _TICK_TIMER_REUSE
 
         # Small subs + tick share the default mutex group. Depth gets its own
-        # group so its ~921 KB deserialize/take runs on a separate executor
+        # group so its ~461 KB deserialize/take runs on a separate executor
         # thread instead of contending for the tick's single serialized slot;
         # the action server lives in its own ReentrantCallbackGroup so a
         # blocking execute_callback does not starve the tick.
@@ -859,8 +859,8 @@ class InferenceNode(Node):
         self._last_odom_rx_t = time.monotonic()
 
     def _on_depth(self, msg: Image) -> None:
-        # Encoding is detected per frame: 16UC1/mono16 from realsense2_camera,
-        # 32FC1 from the Isaac bridge.
+        # Encoding is detected per frame: 16UC1/mono16 (Z16), from
+        # realsense2_camera and the Isaac bridge alike, or 32FC1 (metres).
         try:
             arr, valid = decode_depth_image(
                 encoding=msg.encoding,

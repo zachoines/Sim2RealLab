@@ -162,7 +162,7 @@ class TestCaptureSceneObservation(unittest.TestCase):
 
     @patch("cv_bridge.CvBridge")
     def test_capture_accepts_float32_depth(self, MockBridge: MagicMock) -> None:
-        """Isaac Sim bridge publishes 32FC1 (m); keep as-is without rescaling."""
+        """A 32FC1 frame is already in metres; keep as-is without rescaling."""
         bridge = MockBridge.return_value
         color_arr = np.zeros((360, 640, 3), dtype=np.uint8)
         depth_arr = np.full((360, 640), 2.0, dtype=np.float32)

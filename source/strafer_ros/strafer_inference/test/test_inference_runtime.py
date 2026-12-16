@@ -4114,3 +4114,115 @@ class TestZ16Decode(unittest.TestCase):
             )
         finally:
             node.destroy_node()
+
+
+class TestCadenceShortfallAcrossRtf(unittest.TestCase):
+    """REPRO (local branch, not a fix): is a sustained, real cadence shortfall
+    judged at every real-time factor?
+
+    The line is gated on wall time (``time.monotonic()`` against
+    ``cadence_log_period_s``, 10 s as shipped), but its window is credited in
+    sim time and judged only at ``mission_s >= 2.0`` s sim. At an RTF r a 10 s
+    wall line holds ceil(300 r) / 30 s of sim (timer ticks every 1/30 s sim),
+    so at r <= 59/300 no line can be judged. Unlike TestCadenceWindow, which
+    forces each line, this drives the real gate: one patched wall clock moves
+    the line gate, the watchdog and the receipts together; the sim clock moves
+    one period per tick, the wall clock period / r. Each RTF runs the same
+    41 s of sim time of one sustained mission that infers on every other tick
+    (15 Hz sim against 30 Hz): a 50 % shortfall in every window, and 41 s is
+    far above the 2.0 s floor, so a correct node judges it at least once at
+    every RTF, however it spaces its lines.
+
+    "Judged" means the condition at the SHORTFALL check passed and the warning
+    was called; the logger is replaced here, so rclpy's 30 s wall-time
+    throttle on that warning is not exercised.
+    """
+
+    LINE_PERIOD_S = 10.0     # cadence_log_period_s as shipped (inference.yaml)
+    SIM_S = 41.0             # the same sim span at every RTF
+    MISSION = re.compile(r" over (\S+) s sim in missions since the last line \| ")
+    HEAD = re.compile(r"^cadence: (\S+) Hz sim \(target (\S+)\)")
+
+    def _run(self, rtf: float) -> list[dict]:
+        from unittest.mock import patch
+
+        self.t, self.wall = 0.0, 1000.0
+        period = _default_infer_period()
+        with patch.object(time, "monotonic", lambda: self.wall):
+            node = _ready_depth_node(
+                policy_variant="NOCAM_SUBGOAL",
+                cadence_log_period_s=self.LINE_PERIOD_S,
+            )
+            try:
+                node.get_clock = MagicMock(  # type: ignore[method-assign]
+                    return_value=SimpleNamespace(
+                        now=lambda: SimpleNamespace(
+                            nanoseconds=int(round(self.t * 1e9))
+                        )
+                    )
+                )
+                events: list[tuple[str, str]] = []
+                logger = node.get_logger()
+                logger.info = lambda m, **k: events.append(("info", m))
+                logger.warning = lambda m, **k: events.append(("warning", m))
+                assemble = node._assemble_observation_or_none
+                lines: list[dict] = []
+                k = 0
+                while self.t < self.SIM_S:
+                    self.t += period
+                    self.wall += period / rtf
+                    TestDepthTickSemantics._restamp_non_depth(node)
+                    node._assemble_observation_or_none = (  # type: ignore[method-assign]
+                        assemble if k % 2 == 0 else (lambda: None)
+                    )
+                    # A line fires at the head of a tick, before the tick's own
+                    # credit, so this is the exact window total it judges (the
+                    # line prints it to one decimal).
+                    window_mission_s = node._cadence_window_mission_s
+                    n = len(events)
+                    node._on_tick(source="timer")
+                    for kind, msg in events[n:]:
+                        if kind == "info" and msg.startswith("cadence:"):
+                            rate, target = map(float, self.HEAD.match(msg).groups())
+                            lines.append({
+                                "rate": rate, "target": target, "judged": False,
+                                "mission_s": window_mission_s,
+                                "printed_mission_s": float(
+                                    self.MISSION.search(msg).group(1)
+                                ),
+                            })
+                        elif kind == "warning" and "CADENCE SHORTFALL" in msg:
+                            lines[-1]["judged"] = True
+                    k += 1
+                node._assemble_observation_or_none = assemble  # type: ignore[method-assign]
+            finally:
+                node.destroy_node()
+        return lines
+
+    def test_a_sustained_shortfall_is_judged_at_every_rtf(self) -> None:
+        table = {rtf: self._run(rtf) for rtf in (0.1, 0.2, 0.5, 1.0)}
+
+        def fmt(l: dict) -> str:
+            near_floor = abs(l["mission_s"] - 2.0) < 1e-6
+            v = repr(l["mission_s"]) if near_floor else f"{l['mission_s']:.4f}"
+            return v + ("*" if l["judged"] else "")
+
+        report = "\n".join(
+            f"RTF {rtf}: {sum(l['judged'] for l in lines)} of {len(lines)} "
+            f"lines judged over {self.SIM_S:.0f} s sim "
+            f"(~{self.SIM_S / rtf:.0f} s wall); window mission_s per line "
+            "(* = judged): " + ", ".join(fmt(l) for l in lines)
+            for rtf, lines in table.items()
+        )
+        # The shortfall is real in every window that holds mission time ...
+        real = all(
+            l["rate"] < 0.9 * l["target"]
+            for lines in table.values() for l in lines if l["mission_s"] > 0.0
+        )
+        self.assertTrue(real, report)
+        # ... and 41 s of it must be judged at least once, at every RTF.
+        self.assertEqual(
+            {rtf: any(l["judged"] for l in lines) for rtf, lines in table.items()},
+            {rtf: True for rtf in table},
+            "a sustained real shortfall went unjudged:\n" + report,
+        )

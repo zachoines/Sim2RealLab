@@ -371,8 +371,10 @@ def commands(tokens):
 
 class State(object):
     """What the walk knows: the directory and the pushd stack (dirs); the variables assigned so far (env
-    holds a value only when it is known exactly; texts holds every assigned name's text for guard 1, None
-    when unreadable); the files written so far (vfs); and the shared results. out["subs"] keeps each command
+    holds a value for paths only when it is known exactly, the hook's environment filling a name the
+    command does not assign; texts holds every assigned name's (scan, exact) text for guard 1, as
+    word_text gives them, never taken from the hook's environment, and (None, None) for a name assigned in
+    a form the guard does not model); the files written so far (vfs); and the shared results. out["subs"] keeps each command
     substitution's tokens and the state it was walked in, by the id of its tokens (holding the tokens keeps
     that id from being reused); out["switches"] the branch switches so far, as (repository key, target)."""
 
@@ -487,7 +489,18 @@ def parse_and_walk(text, state):
 
 
 def is_assign(value):
-    return re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", value) is not None
+    return re.match(r"^[A-Za-z_][A-Za-z0-9_]*\+?=", value) is not None
+
+
+# Builtins that assign the names among their arguments, in forms the guard does not model.
+ASSIGNERS = {"read", "mapfile", "readarray", "declare", "typeset", "local", "readonly"}
+
+
+def unresolve(name, state):
+    """A name the command assigns in a form the guard does not model: unknown from here on."""
+    if re.match(r"^[A-Za-z_][A-Za-z0-9_]*$", name):
+        state.texts[name] = (None, None)
+        state.env.pop(name, None)
 
 
 def basename(value):
@@ -635,10 +648,11 @@ def sub_output(toks, state):
     return None if text is None else text.rstrip("\n")
 
 
-def word_text(word, state, skip=0):
+def word_text(word, state, skip=0, environ=False):
     """(scan, exact) of a word from its skip-th character on, with the substitutions and variables the
     guard can follow resolved. scan keeps an unresolved piece's raw text, and is None when the word holds
-    nothing but unresolved pieces; exact is None when any piece is unresolved."""
+    nothing but unresolved pieces; exact is None when any piece is unresolved. A variable the command has
+    not assigned is unresolved, unless environ, for a path, where the hook's environment fills it."""
     scan, exact, known, unresolved = [], [], False, False
     for raw, kind, payload in word.pieces:
         if skip and kind is None:
@@ -651,8 +665,10 @@ def word_text(word, state, skip=0):
         elif kind == "sub":
             text = value = sub_output(payload, state)
         elif kind == "var" and payload in state.texts:
-            text, value = state.texts[payload], state.env.get(payload)
-        elif kind == "var":
+            text, value = state.texts[payload]
+            if environ:
+                value = state.env.get(payload)
+        elif kind == "var" and environ:
             text = value = os.environ.get(payload)
         else:
             text = value = None
@@ -668,14 +684,18 @@ def word_text(word, state, skip=0):
 
 
 def assign(word, state):
-    """NAME=value: its text for guard 1, and its value for paths when it is known exactly."""
-    name = word.value.partition("=")[0]
-    scan, exact = word_text(word, state, len(name) + 1)
-    state.texts[name] = scan
-    if exact is None:
+    """NAME=value: its text for guard 1, and its value for paths when it is known exactly. NAME+=value is
+    not modelled."""
+    name, op = re.match(r"^([A-Za-z_][A-Za-z0-9_]*)(\+?=)", word.value).groups()
+    if op == "+=":
+        unresolve(name, state)
+        return
+    state.texts[name] = word_text(word, state, len(name) + 1)
+    path = word_text(word, state, len(name) + 1, environ=True)[1]
+    if path is None:
         state.env.pop(name, None)
     else:
-        state.env[name] = os.path.expanduser("~") + exact[1:] if exact == "~" or exact.startswith("~/") else exact
+        state.env[name] = os.path.expanduser("~") + path[1:] if path == "~" or path.startswith("~/") else path
 
 
 def record_writes(cmd, state, argv):
@@ -715,6 +735,8 @@ def analyze(cmd, state):
             words = words[1:]
         else:
             break
+    if len(words) > 1 and words[0].value in ("for", "select"):
+        unresolve(words[1].value, state)
     if not words or words[0].value in NOT_COMMANDS:
         return
     values = [w.value for w in words]
@@ -735,6 +757,11 @@ def analyze(cmd, state):
             if r.op in ("<<", "<<-", "<<<") and r.body:
                 parse_and_walk(r.body, state.child(remote=True if info.get("ssh") else None))
     a0 = basename(argv[0]) if argv else None
+    if a0 in ASSIGNERS:
+        for a in argv[1:]:
+            unresolve(re.sub(r"\+?=.*", "", a, flags=re.S), state)
+    elif a0 == "printf" and len(argv) > 1 and argv[1].startswith("-v"):
+        unresolve(argv[1][2:] or (argv[2] if len(argv) > 2 else ""), state)
     if a0 == "cd":
         target = argv[1] if len(argv) > 1 else "~"
         state.cwd = None if target == "-" else state.path(target)

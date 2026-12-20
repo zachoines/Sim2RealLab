@@ -240,6 +240,23 @@ class TestGuard1Attribution(GuardCase):
                         "cat > m.txt <<EOF\nfix: y \\$ and \\` stay\nEOF\ngit commit -F m.txt"):
             self.passed(command, cwd=self.tmp)
 
+    def test_a_name_from_the_environment_or_an_unmodelled_assignment_is_unresolved(self):
+        # HOME is set in every hook's environment, which is not the text bash gives these names.
+        for command in ("read -r -d '' HOME < dirty.md; git commit -m \"$HOME\"",
+                        'for HOME in "fix: y\n\n%s"; do git commit -m "$HOME"; done' % CO_AUTHOR,
+                        'declare -x HOME="fix: y\n\n%s"; git commit -m "$HOME"' % CO_AUTHOR,
+                        "MSG='fix: y'; MSG+=$'\\n\\n%s'; git commit -m \"$MSG\"" % CO_AUTHOR,
+                        'mapfile -t HOME < dirty.md; git commit -m "$HOME"',
+                        'typeset HOME="%s"; git commit -m "$HOME"' % CO_AUTHOR,
+                        "printf -v HOME 'fix: y\\n\\n%s'; git commit -m \"$HOME\"" % CO_AUTHOR,
+                        "export HOME+=$'\\n\\n%s'; git commit -m \"$HOME\"" % CO_AUTHOR,
+                        'git commit -m "$HOME"'):
+            self.assertIn("cannot read", self.refused(command, 1, cwd=self.tmp), command)
+        self.refused("HOME+=x gh pr comment 5 -b x", 3)
+        self.passed('MSG="fix: y"; git commit -m "$MSG"')
+        self.passed('git commit -m "fix: y on $HOSTNAME"')
+        self.passed('D=$HOME/no-such-dir-here; cd "$D" && pytest -q')
+
     def test_a_file_written_earlier_in_the_same_command(self):
         msg = os.path.join(self.tmp, "fresh.txt")
         self.refused("cat > %s <<'EOF'\nfix: y\n\n%s\nEOF\ngit commit -F %s" % (msg, CO_AUTHOR, msg), 1)

@@ -319,6 +319,27 @@ class TestSkills(unittest.TestCase):
         self.assertEqual(held, ["merge-pr"])
 
 
+def rule_files():
+    return sorted(p for p in tracked() if re.match(r"^\.claude/rules/[^/]+\.md$", p))
+
+
+class TestRules(unittest.TestCase):
+    def test_each_rule_is_scoped_and_every_glob_matches(self):
+        paths = tracked()
+        rules = rule_files()
+        self.assertTrue(rules)
+        for rel in rules:
+            text = read(rel)
+            data, _ = frontmatter(text)
+            self.assertIsNotNone(data, rel)
+            self.assertEqual(yaml_unsafe(text), [], rel)
+            globs = data.get("paths")
+            self.assertTrue(isinstance(globs, list) and globs, "%s: a rule without paths loads at every launch" % rel)
+            for glob in globs:
+                self.assertTrue(matches(glob, paths), "%s: %s matches no tracked file" % (rel, glob))
+            self.assertLessEqual(len(text.splitlines()), 60, rel)
+
+
 class TestStaleness(unittest.TestCase):
     def test_everything_the_package_names_exists(self):
         check = Staleness()

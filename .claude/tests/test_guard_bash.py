@@ -428,6 +428,9 @@ class TestGuard2TestSim(GuardCase):
         self.refused("python3 -X dev -m pytest source/strafer_lab/test_sim/env", 2)
         self.refused("python3 -Bm pytest source/strafer_lab/test_sim/env", 2)
         self.refused("uv run pytest source/strafer_lab/test_sim/env", 2)
+        self.refused("../isaacsim/python.sh -m pytest source/strafer_lab/test_sim/env", 2)
+        self.refused("/opt/isaacsim/python.sh -m pytest source/strafer_lab/test_sim/env", 2)
+        self.passed("/opt/isaacsim/python.sh -m pytest source/strafer_lab/tests -q")
 
     def test_the_watchdog_run_by_a_shell_counts(self):
         self.passed("bash tools/kit_boot_watchdog.sh --log x.log -- python -m pytest source/strafer_lab/test_sim/env "

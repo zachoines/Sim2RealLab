@@ -1271,12 +1271,13 @@ PYTEST_VALUES = {"-k", "-m", "-p", "-o", "-c", "-W", "-n", "-r", "--rootdir", "-
                  "--reruns", "--durations-min", "--cache-clear-dir"}
 
 
-PYTHON = re.compile(r"^(?:python[0-9.]*|pypy[0-9.]*|isaaclab\.sh)$")
+PYTHON = re.compile(r"^(?:python[0-9.]*|pypy[0-9.]*|python\.sh|isaaclab\.sh)$")
 
 
 def pytest_args(argv):
     """pytest's arguments when the command runs pytest: as the command, as <tool> run pytest, or as -m pytest
-    given to a Python interpreter or the isaaclab.sh launcher (or a variable naming one); else None."""
+    given to a Python interpreter, Isaac Sim's python.sh or the isaaclab.sh launcher (or a variable naming one);
+    else None."""
     name = basename(argv[0])
     if name in ("pytest", "py.test", "pytest-3"):
         return argv[1:]

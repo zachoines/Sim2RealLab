@@ -678,12 +678,18 @@ def attribution_in(text):
     return None
 
 
+ROUTE_STDIN = "write the text to a file in one command and pass that file in the next"
+ROUTE_WORD = ("give the text in the command or a heredoc, or write it to a file in one command and pass that "
+              "file in the next")
+ROUTE_REMOTE = "run the command in a session on that host"
+
+
 def check_texts(texts, what, state):
-    """texts: (label, text-or-None) pairs; a None text could not be read."""
-    for label, text in texts:
+    """texts: (label, text, route) triples; a None text could not be read, and its route says what to do."""
+    for label, text, route in texts:
         if text is None:
-            state.refuse(1, "attribution", "%s reads %s, which the guard cannot read" % (what, label),
-                         "write the text to a file and pass that file", HOME_RULE_ATTRIBUTION)
+            state.refuse(1, "attribution", "%s reads %s, which the guard cannot read" % (what, label), route,
+                         HOME_RULE_ATTRIBUTION)
             continue
         found = attribution_in(text)
         if found:
@@ -694,8 +700,28 @@ def check_texts(texts, what, state):
 
 def file_or_stdin(arg, cmd, state):
     if arg == "-":
-        return "stdin", stdin_text(cmd, state)
-    return arg, read_text(state, state.path(arg))
+        return "stdin", stdin_text(cmd, state), ROUTE_STDIN
+    text = read_text(state, state.path(arg))
+    return arg, text, None if text is not None else path_route(arg, state)
+
+
+def path_route(arg, state):
+    """The route for a file the command names that the guard cannot read, by its cause."""
+    if state.remote:
+        return ROUTE_REMOTE
+    if state.expand(arg) is None:
+        return "name the file by its path, not through a variable the guard cannot resolve"
+    p = state.path(arg)
+    if p is None:
+        return "pass an absolute path: the working directory here is not known"
+    if p in state.vfs:
+        return "write the file in one command and use it in the next"
+    try:
+        if os.stat(p).st_size > READ_LIMIT:
+            return "keep the text to at most 256 KiB"
+    except OSError:
+        pass
+    return "pass a file the guard can read"
 
 
 def short_values(argv, start, value_opts, long_values):
@@ -784,20 +810,24 @@ def guard_git(argv, words, cmd, state):
             if val is None:
                 continue
             if name in ("-m", "--message"):
-                texts.append(("its message", word_text(words[k], state, skip)[0]))
+                texts.append(("its message", word_text(words[k], state, skip)[0], ROUTE_WORD))
             elif name in ("-F", "--file"):
                 texts.append(file_or_stdin(val, cmd, state))
             elif name == "--trailer":
-                texts.append(("a --trailer", word_text(words[k], state, skip)[0]))
+                texts.append(("a --trailer", word_text(words[k], state, skip)[0], ROUTE_WORD))
             elif name in ("-c", "-C", "--reuse-message", "--reedit-message"):
-                rc, out = None, ""
-                if not (state.remote or val.startswith("-")):
+                rc, out, route = None, "", "name a commit that git log can read in this repository"
+                if val.startswith("-"):
+                    route = "name the commit by a hash or a ref that does not start with -"
+                elif state.remote:
+                    route = ROUTE_REMOTE
+                else:
                     rc, out = run_git(base, extra, ["log", "-1", "--format=%B", "--end-of-options", val, "--"])
-                texts.append(("the message of %s" % val, out if rc == 0 else None))
+                texts.append(("the message of %s" % val, out if rc == 0 else None, route))
         check_texts(texts, "git commit", state)
     elif sub == "merge":
         opts = short_values(argv, si + 1, "mFsX", {"--message", "--file", "--strategy", "--strategy-option"})
-        texts = [("its message", word_text(words[k], state, skip)[0]) if n in ("-m", "--message")
+        texts = [("its message", word_text(words[k], state, skip)[0], ROUTE_WORD) if n in ("-m", "--message")
                  else file_or_stdin(v, cmd, state)
                  for n, v, k, skip in opts if v is not None and n in ("-m", "--message", "-F", "--file")]
         check_texts(texts, "git merge", state)
@@ -908,7 +938,7 @@ def guard_gh(argv, words, cmd, state):
             if name in ("-F", "--body-file"):
                 texts.append(file_or_stdin(val, cmd, state))
             elif name in ("-b", "--body", "-t", "--title", "--subject"):
-                texts.append((name.lstrip("-"), word_text(argw[k], state, skip)[0]))
+                texts.append((name.lstrip("-"), word_text(argw[k], state, skip)[0], ROUTE_WORD))
         check_texts(texts, "gh pr %s" % verb, state)
     elif group == "api":
         k = argv.index("api") + 1
@@ -960,17 +990,17 @@ def guard_gh_api(args, words, cmd, state):
     for typed, f, k, skip in fields:
         key, _, val = f.partition("=")
         if typed and val.startswith("@"):
-            texts.append(file_or_stdin(val[1:], cmd, state) if val != "@-" else ("stdin", stdin_text(cmd, state)))
+            texts.append(file_or_stdin(val[1:], cmd, state))
         else:
             text = word_text(words[k], state, skip + len(key) + 1)[0]
-            texts.append((key, val if text is None and key not in TEXT_FIELDS else text))
+            texts.append((key, val if text is None and key not in TEXT_FIELDS else text, ROUTE_WORD))
     texts += [file_or_stdin(f, cmd, state) for f in inputs]
     segments = endpoint.split("?", 1)[0].strip("/").split("/")
     route = ("answer review threads in the PR body (skill pr-body); a GET reads them: gh api --method GET "
              "<endpoint>")
     if endpoint.strip("/") == "graphql":
-        doc = "\n".join(t for _, t in texts if t)
-        if any(t is None for _, t in texts):
+        doc = "\n".join(t for _, t, _ in texts if t)
+        if any(t is None for _, t, _ in texts):
             state.refuse(3, "github-comments", "gh api graphql with a document the guard cannot read",
                          "pass the query with -f query='...' or from a file", HOME_RULE_COMMENTS)
         elif re.search(r"\bmutation\b", doc) and re.search(

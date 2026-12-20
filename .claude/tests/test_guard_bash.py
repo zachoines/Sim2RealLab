@@ -165,6 +165,18 @@ class TestGuard1Attribution(GuardCase):
         self.passed('git commit -m "fix: bump to $(./version.sh)"')
         self.passed('gh api -X POST repos/{owner}/{repo}/dispatches -f ref="$(git rev-parse HEAD)"')
 
+    def test_an_unreadable_text_is_refused_with_the_route_for_its_cause(self):
+        for command, route in (
+                ('cd "$WT" && git commit -F msg.txt', "pass an absolute path"),
+                ("python3 gen.py > body.md && gh pr create --title t --body-file body.md",
+                 "write the file in one command and use it in the next"),
+                ('git commit -F "$MSG_FILE"', "not through a variable"),
+                ("./make_body.sh | gh pr create --title t --body-file -", "write the text to a file in one command"),
+                ('git commit -m "$(./make_message.sh)"', "give the text in the command or a heredoc"),
+                ("git commit --amend -C --output=x", "does not start with -"),
+                ("ssh build-host 'git commit -F /srv/msg.txt'", "a session on that host")):
+            self.assertIn(route, self.refused(command, 1), command)
+
     def test_a_named_file_is_read_up_to_256_kib(self):
         at_cap, over_cap = os.path.join(self.tmp, "at-cap.md"), os.path.join(self.tmp, "over-cap.md")
         for path, size in ((at_cap, 256 * 1024), (over_cap, 256 * 1024 + 1)):
@@ -172,7 +184,9 @@ class TestGuard1Attribution(GuardCase):
                 fh.write("x" * size)
         self.passed("gh pr create --title t --body-file %s" % at_cap)
         self.passed("git commit -F %s" % at_cap)
-        self.assertIn("cannot read", self.refused("gh pr create --title t --body-file %s" % over_cap, 1))
+        err = self.refused("gh pr create --title t --body-file %s" % over_cap, 1)
+        self.assertIn("cannot read", err)
+        self.assertIn("at most 256 KiB", err)
         self.refused("git commit -F %s" % over_cap, 1)
 
     def test_a_file_written_earlier_in_the_same_command(self):

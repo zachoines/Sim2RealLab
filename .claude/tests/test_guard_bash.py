@@ -256,10 +256,49 @@ class TestGuardGitCallsRunNothing(GuardCase):
         for key, value in (("log.showSignature", "true"), ("gpg.program", program), ("core.fsmonitor", program),
                            ("core.pager", program)):
             git(cls.repo, "config", key, value)
+        # Partial clones whose promisor remote's transport runs a marker program: core.sshCommand for an ssh
+        # remote, remote.origin.uploadpack for a local file remote. Each also allows its own protocol, which
+        # outranks a command-line protocol.allow.
+        cls.elsewhere = os.path.join(cls.tmp, "elsewhere")
+        cls.upstream = os.path.join(cls.tmp, "upstream.git")
+        os.mkdir(cls.elsewhere)
+        git(cls.tmp, "init", "-q", "--bare", cls.upstream)
+        cls.partial, cls.fetch_marker = {}, {}
+        for name in ("ssh", "file"):
+            cls.fetch_marker[name] = os.path.join(cls.tmp, "fetched-" + name)
+            fetch = os.path.join(cls.tmp, "fetch-%s.sh" % name)
+            with open(fetch, "w") as fh:
+                fh.write("#!/bin/sh\necho \"$0 $*\" >> '%s'\nexit 1\n" % cls.fetch_marker[name])
+            os.chmod(fetch, 0o755)
+            config = ((("remote.origin.url", "ssh://example.invalid/x"), ("core.sshCommand", fetch),
+                       ("protocol.ssh.allow", "always")) if name == "ssh" else
+                      (("remote.origin.url", "file://" + cls.upstream), ("remote.origin.uploadpack", fetch),
+                       ("protocol.file.allow", "always")))
+            repo = cls.partial[name] = os.path.join(cls.tmp, "partial-" + name)
+            os.mkdir(repo)
+            git(repo, "init", "-q")
+            git(repo, "commit", "-q", "--allow-empty", "-m", "init")
+            for key, value in (("core.repositoryformatversion", "1"), ("extensions.partialClone", "origin"),
+                               ("remote.origin.promisor", "true")) + config:
+                git(repo, "config", key, value)
 
     @classmethod
     def tearDownClass(cls):
         shutil.rmtree(cls.tmp)
+
+    def test_a_missing_commit_in_a_partial_clone_is_not_fetched(self):
+        oid = "0123456789abcdef0123456789abcdef01234567"
+        for name, repo in sorted(self.partial.items()):
+            for command in ("git --git-dir=%s/.git commit --amend -C %s" % (repo, oid),
+                            "git -C %s commit -c %s" % (repo, oid)):
+                self.assertIn("cannot read", self.refused(command, 1, cwd=self.elsewhere), command)
+                self.assertFalse(os.path.exists(self.fetch_marker[name]), "the guard fetched over the %s "
+                                 "transport: %s" % (name, command))
+        # The guard's reads still answer there: the message of a commit it has, and the branch (main).
+        for repo in self.partial.values():
+            self.passed("git -C %s commit --amend -C HEAD" % repo, cwd=self.elsewhere)
+            self.passed("git -C %s rebase main" % repo, cwd=self.elsewhere)
+        self.assertEqual([n for n, m in sorted(self.fetch_marker.items()) if os.path.exists(m)], [])
 
     def test_a_reused_message_named_like_an_option_is_refused_and_writes_nothing(self):
         before = files_under(self.tmp)

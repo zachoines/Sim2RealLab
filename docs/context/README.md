@@ -220,6 +220,12 @@ accurate.
   divergence (sim-first → temporary robot flag → A/B → universalize and
   delete the flag); and why parity matters on the hybrid backend even
   though the trained policy does local control.
+- [`path-planning-architecture.md`](path-planning-architecture.md) — the
+  one shared grid planner every collision-free path goes through, and how
+  a new consumer adapts its scene representation onto it.
+- [`tools-and-scripts.md`](tools-and-scripts.md) — the importable tools and
+  runnable scripts by package, the Claude Code package's guard and tests,
+  and where each package's authoritative inventory lives.
 
 The operator → planner → executor → grounding → goal projection →
 Nav2 → bridge → Isaac Sim arrow chain is documented in

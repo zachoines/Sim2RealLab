@@ -135,6 +135,19 @@ class TestRedaction(unittest.TestCase):
         self.assertEqual(hits, [])
 
 
+def context_modules():
+    return sorted(p for p in tracked() if re.match(r"^docs/context/[^/]+\.md$", p) and not p.endswith("/README.md"))
+
+
+class TestModuleIndex(unittest.TestCase):
+    def test_context_readme_lists_every_module(self):
+        text = read("docs/context/README.md")
+        section = re.search(r"^## Current modules\n(.*?)(?=^---|^## )", text, re.S | re.M)
+        self.assertIsNotNone(section)
+        missing = [m for m in context_modules() if "](%s)" % os.path.basename(m) not in section.group(1)]
+        self.assertEqual(missing, [], "modules missing from docs/context/README.md's Current modules")
+
+
 class TestSettings(unittest.TestCase):
     """The committed settings: attribution hidden, the plain denials, and the guard hook failing closed."""
 

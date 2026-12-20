@@ -182,7 +182,7 @@ class TestGuard1Attribution(GuardCase):
         for command, route in (
                 ('cd "$WT" && git commit -F msg.txt', "pass an absolute path"),
                 ("python3 gen.py > body.md && gh pr create --title t --body-file body.md",
-                 "write the file in one command and use it in the next"),
+                 "write the file in one command and pass it in the next"),
                 ('git commit -F "$MSG_FILE"', "not through a variable"),
                 ("./make_body.sh | gh pr create --title t --body-file -", "write the text to a file in one command"),
                 ('git commit -m "$(./make_message.sh)"', "give the text in the command or a heredoc"),
@@ -201,6 +201,25 @@ class TestGuard1Attribution(GuardCase):
         self.assertIn("cannot read", err)
         self.assertIn("at most 256 KiB", err)
         self.refused("git commit -F %s" % over_cap, 1)
+
+    def test_a_file_the_guard_cannot_read_at_hook_time_is_unreadable(self):
+        later = "write the file in one command and pass it in the next"
+        for command, route in (
+                ("gh pr create --title t --body-file <(cat dirty.md)", later),
+                ("git commit -F <(printf 'fix: y\n\n%s\n')" % CO_AUTHOR, later),
+                ("git commit -F /dev/stdin <<'EOF'\nfix: y\n\n%s\nEOF" % CO_AUTHOR, "a regular file, or - for stdin"),
+                ("cp dirty.md body.md && gh pr create --title t --body-file body.md", later),
+                ("ln -s dirty.md msg.txt; git commit -F msg.txt", later),
+                ("python3 -c 'open(\"m.txt\",\"w\").write(open(\"dirty.md\").read())' && git commit -F m.txt", later),
+                ("gh api -X PATCH repos/{owner}/{repo}/pulls/5 -F body=@missing-clean.md", later),
+                ("cp dirty.md body.md && gh pr create --title t --body \"$(cat body.md)\"", "give the text"),
+                ("cp dirty.md body.md && git commit -m \"$(head -5 body.md)\"", "give the text")):
+            err = self.refused(command, 1, cwd=self.tmp)
+            self.assertIn("cannot read", err, command)
+            self.assertIn(route, err, command)
+        self.refused("git commit -F dirty.md", 1, cwd=self.tmp)
+        self.passed("git commit -F clean.md", cwd=self.tmp)
+        self.passed('git commit -m "$(cat clean.md)"', cwd=self.tmp)
 
     def test_a_file_written_earlier_in_the_same_command(self):
         msg = os.path.join(self.tmp, "fresh.txt")
@@ -434,8 +453,7 @@ class TestGuard3Comments(GuardCase):
                         "gh api --method GET repos/{owner}/{repo}/pulls/5/comments -f per_page=100",
                         "gh api -X GET repos/{owner}/{repo}/pulls/5/reviews --paginate",
                         "gh pr view 5 --comments", "gh pr view 5",
-                        "gh api graphql -f query='query { viewer { login } }'",
-                        "gh api -X PATCH repos/{owner}/{repo}/pulls/5 -F body=@nonexistent-clean.md"):
+                        "gh api graphql -f query='query { viewer { login } }'"):
             self.passed(command)
 
 
@@ -567,9 +585,6 @@ class TestNoFalsePositives(GuardCase):
         "python3 -c \"import sys; print(sys.version.split()[0], 'ok')\"",
         "python -P -c 'import strafer_lab, sys; print(strafer_lab.__file__)'",
         "for f in a b c; do\n  echo \"$f\"\ndone",
-        "gh pr create --base main --head task/example-slug --title \"Fix x\" --body-file body.md",
-        "gh api -X PATCH repos/{owner}/{repo}/pulls/12 -F body=@body.md",
-        "gh api -X PATCH repos/{owner}/{repo}/pulls/12 -f \"title=$(tr -d '\\n' < title.txt)\"",
         "gh pr view 12 --json body -q .body | grep -c 'one-line phrase'",
         "gh api --method GET repos/{owner}/{repo}/pulls/12/comments --paginate",
         "gh pr view 12 --comments",
@@ -606,30 +621,54 @@ class TestNoFalsePositives(GuardCase):
         "make down",
     )
 
+    # Commands that name a body or title file, run where the files exist, as after the Write tool made them.
+    WITH_FILES = (
+        "gh pr create --base main --head task/example-slug --title \"Fix x\" --body-file body.md",
+        "gh api -X PATCH repos/{owner}/{repo}/pulls/12 -F body=@body.md",
+        "gh api -X PATCH repos/{owner}/{repo}/pulls/12 -f \"title=$(tr -d '\\n' < title.txt)\"",
+        "git commit -F msg.txt",
+    )
+
     def test_corpus_passes(self):
         for command in self.CORPUS:
             self.passed(command)
 
+    def test_commands_naming_files_pass_where_the_files_exist(self):
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp)
+        for name, text in (("body.md", "## Summary\nThe change.\n"), ("title.txt", "Fix x\n"),
+                           ("msg.txt", "fix(x): y\n")):
+            with open(os.path.join(tmp, name), "w") as fh:
+                fh.write(text)
+        for command in self.WITH_FILES:
+            self.passed(command, cwd=tmp)
+
 
 class TestPackageCommandsPass(GuardCase):
-    """Every command block the package teaches passes the guard, with its <placeholders> filled in. A block
-    whose first line is '# in Sim2RealLab-...' runs in that repository, on main: it runs in a scratch one."""
+    """Every command block the package teaches passes the guard, with its <placeholders> filled in: a file's
+    (a name with an extension, such as <body.md>) by a clean file that exists, as the procedure writes it
+    first; any other by x. A block whose first line is '# in Sim2RealLab-...' runs in that repository, on
+    main: it runs in a scratch one."""
 
-    def blocks(self):
+    def blocks(self, clean_file):
         out = subprocess.run(["git", "-C", ROOT, "ls-files", "CLAUDE.md", ".claude"], stdout=subprocess.PIPE,
                              check=True).stdout.decode().split()
         for rel in (p for p in out if p.endswith(".md")):
             with open(os.path.join(ROOT, rel), encoding="utf-8") as fh:
                 text = fh.read()
             for m in re.finditer(r"(?m)^\s*```(?:bash|sh)?\s*\n(.*?)^\s*```\s*$", text, re.S):
-                yield rel, re.sub(r"<[^<>\s]+>", "x", m.group(1))
+                yield rel, re.sub(r"<[^<>\s]+>", lambda ph: clean_file if re.match(r"<[\w-]+\.\w+>$", ph.group())
+                                  else "x", m.group(1))
 
     def test_blocks_pass(self):
         other = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, other)
         git(other, "init", "-q")
+        clean_file = os.path.join(other, "clean.md")
+        with open(clean_file, "w") as fh:
+            fh.write("## Summary\nThe change.\n")
         count = 0
-        for rel, block in self.blocks():
+        for rel, block in self.blocks(clean_file):
             count += 1
             cwd = other if re.match(r"\s*#\s*in\s+Sim2RealLab-", block) else ROOT
             rc, out, err = run_guard(block, cwd=cwd)

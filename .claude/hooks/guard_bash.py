@@ -417,15 +417,17 @@ class State(object):
 
 
 def read_text(state, path):
-    """A file's text for guard 1: the content written earlier in the same command, else the file on disk.
-    "" for a missing file; None when it cannot be read (an unknown writer, over READ_LIMIT, an error). A
-    read that hangs ends at the hook's timeout, which blocks the command."""
+    """A file's text for guard 1: the content written earlier in the same command, else the regular file on
+    disk. None when it cannot be read: an unknown writer; a path that does not exist yet, which an earlier
+    part of the command may create (cp, ln, a script); one that is not a regular file (/dev/stdin, a pipe, a
+    process substitution); over READ_LIMIT; an error. A read that hangs ends at the hook's timeout, which
+    blocks the command."""
     if path is None:
         return None
     if path in state.vfs:
         return state.vfs[path]
     if not os.path.isfile(path):
-        return ""
+        return None
     try:
         with open(path, "rb") as fh:
             data = fh.read(READ_LIMIT + 1)
@@ -579,11 +581,17 @@ def producer_text(cmd, state):
     if a0 == "tee":
         return stdin_text(cmd, state)
     if a0 in TEXT_FILTERS:
+        # cat's and tac's arguments are all files; the other filters' may be patterns or values, so their
+        # text is the files that read, else stdin, else (no stdin given) unreadable.
         files = [a for a in argv[1:] if not a.startswith("-")]
         texts = [read_text(state, state.path(a)) for a in files]
+        if a0 in ("cat", "tac") and files:
+            return None if None in texts else "\n".join(texts)
         found = [t for t in texts if t]
         if found:
             return "\n".join(found)
+        if files and not cmd.prev and not any(r.op in ("<", "<<", "<<-", "<<<") for r in cmd.redirs):
+            return None
         return stdin_text(cmd, state)
     return None
 
@@ -745,6 +753,7 @@ ROUTE_STDIN = "write the text to a file in one command and pass that file in the
 ROUTE_WORD = ("give the text in the command or a heredoc, or write it to a file in one command and pass that "
               "file in the next")
 ROUTE_REMOTE = "run the command in a session on that host"
+ROUTE_FILE = "write the file in one command and pass it in the next"
 
 
 def check_texts(texts, what, state):
@@ -772,13 +781,17 @@ def path_route(arg, state):
     """The route for a file the command names that the guard cannot read, by its cause."""
     if state.remote:
         return ROUTE_REMOTE
+    if arg.startswith(("<(", ">(")):
+        return ROUTE_FILE
     if state.expand(arg) is None:
         return "name the file by its path, not through a variable the guard cannot resolve"
     p = state.path(arg)
     if p is None:
         return "pass an absolute path: the working directory here is not known"
-    if p in state.vfs:
-        return "write the file in one command and use it in the next"
+    if p in state.vfs or not os.path.exists(p):
+        return ROUTE_FILE
+    if not os.path.isfile(p):
+        return "name a regular file, or - for stdin"
     try:
         if os.stat(p).st_size > READ_LIMIT:
             return "keep the text to at most 256 KiB"

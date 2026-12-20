@@ -350,11 +350,11 @@ def commands(tokens):
 # --------------------------------------------------------------------------------------------------- state
 
 class State(object):
-    """What the walk knows: the directory and the pushd stack (dirs), the variables assigned so far (env holds a value only when it
-    is known exactly; texts holds every assigned name's text for guard 1, None when unreadable), the
-    files written so far (vfs), and the shared results. out["subs"] keeps the state each command
-    substitution was walked in, by the id of its tokens; out["switches"] the branch switches so far, each
-    as (repository key, switch_target)."""
+    """What the walk knows: the directory and the pushd stack (dirs); the variables assigned so far (env
+    holds a value only when it is known exactly; texts holds every assigned name's text for guard 1, None
+    when unreadable); the files written so far (vfs); and the shared results. out["subs"] keeps the state
+    each command substitution was walked in, by the id of its tokens; out["switches"] the branch switches
+    so far, each as (repository key, switch_target)."""
 
     def __init__(self, cwd, scratch, depth=0, remote=False, env=None, texts=None, vfs=None, out=None, dirs=None):
         self.cwd, self.scratch, self.depth, self.remote = cwd, scratch, depth, remote

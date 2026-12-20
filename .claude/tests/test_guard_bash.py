@@ -35,14 +35,18 @@ def run_guard(command, cwd=None, scratch=None, tool="Bash", raw=None, script=GUA
     return p.returncode, p.stdout.decode("utf-8"), p.stderr.decode("utf-8")
 
 
+# Fixture git calls: a fixed identity, and no global excludes file, so a host's own ignore rules change nothing.
+GIT_FIXTURE = ["-c", "user.name=Test", "-c", "user.email=test@example.com", "-c", "init.defaultBranch=main",
+               "-c", "commit.gpgsign=false", "-c", "core.excludesFile=/dev/null"]
+
+
 def git(repo, *args):
-    subprocess.run(["git", "-C", repo, "-c", "user.name=Test", "-c", "user.email=test@example.com",
-                    "-c", "init.defaultBranch=main", "-c", "commit.gpgsign=false"] + list(args),
-                   check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    subprocess.run(["git", "-C", repo] + GIT_FIXTURE + list(args), check=True, stdout=subprocess.DEVNULL,
+                   stderr=subprocess.DEVNULL)
 
 
 def git_out(repo, *args, **kw):
-    return subprocess.run(["git", "-C", repo] + list(args), check=True, stdout=subprocess.PIPE,
+    return subprocess.run(["git", "-C", repo] + GIT_FIXTURE + list(args), check=True, stdout=subprocess.PIPE,
                           stderr=subprocess.DEVNULL, **kw).stdout.decode().strip()
 
 
@@ -118,10 +122,10 @@ class TestGuard1Attribution(GuardCase):
         cls.repo = os.path.join(cls.tmp, "repo")
         os.mkdir(cls.repo)
         git(cls.repo, "init", "-q")
-        git(cls.repo, "commit", "-q", "--allow-empty", "-m", "fix: x\n\n" + CO_AUTHOR)
-        git(cls.repo, "tag", "dirty")
-        git(cls.repo, "commit", "-q", "--allow-empty", "-m", "fix: y")
-        git(cls.repo, "tag", "clean")
+        # Commits written with plumbing, which runs no hooks: a host's commit hook may refuse the trailer.
+        tree = git_out(cls.repo, "write-tree")
+        for tag, message in (("dirty", "fix: x\n\n" + CO_AUTHOR), ("clean", "fix: y")):
+            git(cls.repo, "tag", tag, git_out(cls.repo, "commit-tree", tree, "-m", message))
 
     @classmethod
     def tearDownClass(cls):

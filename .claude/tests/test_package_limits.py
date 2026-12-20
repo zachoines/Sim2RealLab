@@ -104,7 +104,8 @@ class TestIgnoreRules(unittest.TestCase):
                    ".claude/skills/x/SKILL.md", ".claude/skill-catalogue.md", ".claude/topology.example.md")
 
     def ignored(self, path):
-        rc = subprocess.run(["git", "-C", ROOT, "check-ignore", "-q", "--no-index", path]).returncode
+        rc = subprocess.run(["git", "-C", ROOT, "-c", "core.excludesFile=/dev/null", "check-ignore", "-q",
+                             "--no-index", path]).returncode
         self.assertIn(rc, (0, 1), path)
         return rc == 0
 
@@ -229,7 +230,8 @@ class Staleness(object):
         self.personas = {os.path.basename(p)[:-3] for p in self.paths if re.match(r"^\.claude/agents/[^/]+\.md$", p)}
 
     def ignored(self, path):
-        return subprocess.run(["git", "-C", ROOT, "check-ignore", "-q", "--no-index", path]).returncode == 0
+        return subprocess.run(["git", "-C", ROOT, "-c", "core.excludesFile=/dev/null", "check-ignore", "-q",
+                               "--no-index", path]).returncode == 0
 
     def repo_path(self, token):
         if any(c in token for c in "<>$") or "{owner}" in token or "://" in token:

@@ -104,10 +104,13 @@ class Word(object):
 
 
 class Redir(object):
-    __slots__ = ("op", "target", "body", "subs", "expand")
+    """A redirection. word is the text bash expands for stdin: a here-string's word, or the body of a
+    heredoc whose delimiter is unquoted; None for a quoted heredoc, whose body is plain text."""
+    __slots__ = ("op", "target", "body", "subs", "expand", "word")
 
-    def __init__(self, op, target=None, body=None, subs=None, expand=False):
+    def __init__(self, op, target=None, body=None, subs=None, expand=False, word=None):
         self.op, self.target, self.body, self.subs, self.expand = op, target, body, subs or [], expand
+        self.word = word
 
 
 class Lexer(object):
@@ -115,6 +118,7 @@ class Lexer(object):
     redirection; command substitutions are lexed recursively and kept as raw text in their word."""
 
     REDIR = re.compile(r"&>>|&>|<<<|<<-|<<|<>|<&|>>|>&|>\||<|>")
+    HEREDOC_SPECIAL = re.compile(r"[\\$`]")
     OP = re.compile(r"&&|\|\||;;&?|;&|\|&|[;&|()]")
 
     def __init__(self, src):
@@ -161,7 +165,7 @@ class Lexer(object):
                     r = Redir(m.group(), target.value, expand=not target.quoted)
                     pending.append((target.value, m.group() == "<<-", r))
                 elif m.group() == "<<<":
-                    r = Redir("<<<", None, target.value, target.subs)
+                    r = Redir("<<<", None, target.value, target.subs, word=target)
                 else:
                     r = Redir(m.group(), target.value, subs=target.subs)
                 toks.append(("r", r))
@@ -192,23 +196,38 @@ class Lexer(object):
                 lines.append(line)
             redir.body = "\n".join(lines)
             if redir.expand:
-                redir.subs = self._expansions(redir.body)
+                redir.word = self._heredoc_word(redir.body)
+                redir.subs = redir.word.subs
         return i
 
-    def _expansions(self, body):
-        """The command substitutions bash runs in a heredoc whose delimiter is unquoted."""
-        sub, w, i = Lexer(body), Word(), 0
-        while i < len(body):
-            if body[i] == "\\":
+    def _heredoc_word(self, body):
+        """The body of a heredoc whose delimiter is unquoted, as a Word: bash expands its variables, $(...)
+        and backticks, and a backslash quotes only $, `, \\ and a newline."""
+        sub, w, i, n = Lexer(body), Word(), 0, len(body)
+        while i < n:
+            m = self.HEREDOC_SPECIAL.search(body, i)
+            j = m.start() if m else n
+            if j > i:
+                w.add(body[i:j])
+            i = j
+            if i >= n:
+                break
+            if body[i] == "\\" and i + 1 < n and body[i + 1] in "$`\\\n":
+                if body[i + 1] != "\n":
+                    w.add(body[i + 1])
                 i += 2
-            elif body[i] == "$":
-                i = sub._dollar(i, w)
+            elif body[i] == "\\":
+                w.add("\\")
+                i += 1
             elif body[i] == "`":
                 i = sub._backtick(i, w)
-            else:
+            elif body.startswith(("$'", '$"'), i):
+                w.add("$")
                 i += 1
+            else:
+                i = sub._dollar(i, w)
         self.error = self.error or sub.error
-        return w.subs
+        return w
 
     def word(self, i):
         s, n, w, start, quoted, digits = self.s, self.n, Word(), i, False, True
@@ -558,10 +577,12 @@ def strip_wrappers(argv, state, info, nested=True):
 
 
 def stdin_text(cmd, state):
-    """What the command reads on stdin, where the guard can see it; None when it cannot."""
+    """What the command reads on stdin, where the guard can see it; None when it cannot. A here-string
+    and a heredoc whose delimiter is unquoted are read as bash expands them, and are unreadable when any
+    expansion in them is."""
     for r in reversed(cmd.redirs):
         if r.op in ("<<", "<<-", "<<<"):
-            return r.body or ""
+            return word_text(r.word, state)[1] if r.word is not None else r.body or ""
         if r.op == "<":
             return read_text(state, state.path(r.target))
     if cmd.prev:
@@ -571,13 +592,16 @@ def stdin_text(cmd, state):
 
 
 def producer_text(cmd, state):
-    """The text a command writes, where it follows from its arguments, files or stdin; else None."""
-    argv = strip_wrappers([w.value for w in cmd.words], state, {}, nested=False)
+    """The text a command writes, where it follows from its arguments, files or stdin; else None. echo's
+    and printf's arguments are read as bash expands them, and are unreadable when any expansion is."""
+    values = [w.value for w in cmd.words]
+    argv = strip_wrappers(values, state, {}, nested=False)
     if not argv:
         return None
     a0 = basename(argv[0])
     if a0 in ("echo", "printf"):
-        return " ".join(argv[1:])
+        texts = [word_text(w, state)[1] for w in cmd.words[len(values) - len(argv) + 1:]]
+        return None if None in texts else " ".join(texts)
     if a0 == "tee":
         return stdin_text(cmd, state)
     if a0 in TEXT_FILTERS:

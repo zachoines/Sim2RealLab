@@ -221,6 +221,25 @@ class TestGuard1Attribution(GuardCase):
         self.passed("git commit -F clean.md", cwd=self.tmp)
         self.passed('git commit -m "$(cat clean.md)"', cwd=self.tmp)
 
+    def test_stdin_and_written_texts_are_read_as_bash_expands_them(self):
+        msg = os.path.join(self.tmp, "m.txt")
+        for command in ('git commit -F - <<< "$(cat dirty.md)"',
+                        "gh pr create --title t --body-file - <<EOF\n$(cat dirty.md)\nEOF",
+                        'MSG="fix: y\n\n%s"\necho "$MSG" | git commit -F -' % CO_AUTHOR,
+                        "cat > m.txt <<EOF\nfix: y\n\n$(cat dirty.md)\nEOF\ngit commit -F m.txt",
+                        "TR='%s'\ncat > m.txt <<EOF\nfix: y\n\n$TR\nEOF\ngit commit -F m.txt" % CO_AUTHOR,
+                        'MSG="fix: y\n\n%s"; printf \'%%s\\n\' "$MSG" > m.txt && git commit -F %s' % (CO_AUTHOR, msg)):
+            self.assertIn(" carries ", self.refused(command, 1, cwd=self.tmp), command)
+        for command in ('git commit -F - <<< "$(./make_message.sh)"',
+                        "git commit -F - <<EOF\nfix: bump to $(./version.sh)\nEOF",
+                        'echo "$(./make_message.sh)" | git commit -F -'):
+            self.assertIn("cannot read", self.refused(command, 1, cwd=self.tmp), command)
+        for command in ("TR='%s'\ncat > m.txt <<'EOF'\nfix: y\n\n$TR\nEOF\ngit commit -F m.txt" % CO_AUTHOR,
+                        'git commit -F - <<< "fix: y"', 'MSG="fix: y"; echo "$MSG" | git commit -F -',
+                        "gh pr create --title t --body-file - <<EOF\n$(cat clean.md)\nEOF",
+                        "cat > m.txt <<EOF\nfix: y \\$ and \\` stay\nEOF\ngit commit -F m.txt"):
+            self.passed(command, cwd=self.tmp)
+
     def test_a_file_written_earlier_in_the_same_command(self):
         msg = os.path.join(self.tmp, "fresh.txt")
         self.refused("cat > %s <<'EOF'\nfix: y\n\n%s\nEOF\ngit commit -F %s" % (msg, CO_AUTHOR, msg), 1)

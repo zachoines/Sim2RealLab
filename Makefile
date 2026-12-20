@@ -13,7 +13,8 @@ ISAACLAB ?= $(HOME)/Documents/repos/IsaacLab/isaaclab.sh
 CONDA_ROOT ?= $(HOME)/miniconda3
 CONDA_ENV ?= env_isaaclab3
 
-.PHONY: build test test-unit test-driver test-ros test-autonomy test-vlm test-dgx test-jetson test-lab test-lab-pure lint lint-fix format format-check clean kill \
+.PHONY: build test test-unit test-driver test-ros test-autonomy test-vlm test-sim test-dgx test-jetson test-lab test-lab-pure \
+        test-claude lint lint-fix format format-check clean kill \
         launch launch-nav launch-autonomy launch-sim images up teleop submit submit-deploy down clean-map \
         env-sync env-check docs-check \
         install-tools udev serve-vlm serve-planner check-nvrtc help \
@@ -31,9 +32,10 @@ build: ## Build all ROS2 packages with colcon
 
 # ---------- Test ----------
 # Per-suite building blocks, then per-host umbrellas. Run the umbrella for
-# your host — `make test` auto-dispatches (DGX -> test-dgx, Jetson ->
-# test-jetson); each suite runs in its own env. The strafer_lab Kit +
-# pure-Python suites are `test-lab` / `test-lab-pure`, defined further down.
+# your host — `make test` auto-dispatches (Isaac Lab found -> test-sim,
+# colcon found -> test-jetson); each suite runs in its own env. The
+# strafer_lab Kit + pure-Python suites are `test-lab` / `test-lab-pure`,
+# defined further down.
 
 # Interpreter for the autonomy tests. Host-agnostic default (`python`); the
 # DGX umbrella overrides it to .venv_vlm, which carries strafer_autonomy.
@@ -57,7 +59,7 @@ test-autonomy: ## Planner/executor unit tests — host-agnostic (needs strafer_a
 		echo "[test-autonomy] '$(AUTONOMY_PY)' has no pytest — falling back to the container."; \
 		echo "[test-autonomy] The image carries no workstation deps, so the cross-lane"; \
 		echo "[test-autonomy] tests SKIP there. Run this on the workstation for full coverage:"; \
-		echo "[test-autonomy]   make test-dgx, or make test-autonomy AUTONOMY_PY=$(VENV_VLM)/bin/python"; \
+		echo "[test-autonomy]   make test-sim, or make test-autonomy AUTONOMY_PY=$(VENV_VLM)/bin/python"; \
 		tools/run_ros_tests.sh autonomy $(PYTEST_ARGS); \
 	fi
 
@@ -85,25 +87,33 @@ test-ros: ## ROS 2 package tests — native ROS if present, else in strafer-cpu:
 test-driver: ## strafer_driver unit tests — native ROS if present, else in strafer-cpu:humble
 	@tools/run_ros_tests.sh driver $(PYTEST_ARGS)
 
-test-dgx: ## DGX e2e umbrella — env-check + docs-check + autonomy + vlm + lab, each in its env. SKIP_KIT=1 swaps the heavy Kit suite for the fast pure-Python lab half.
+test-claude: ## The Claude Code package's tests: the Bash guard, the package limits and the component map (stdlib only, no Kit)
+	@python3 -m unittest discover -s .claude/tests -p 'test_*.py'
+
+test-sim: ## Sim-area umbrella — env-check + docs-check + test-claude + autonomy + vlm + lab, each in its env; more than the Kit suites under test_sim/. SKIP_KIT=1 swaps the heavy Kit suite for the fast pure-Python lab half.
 	@rc=0; \
 	$(MAKE) --no-print-directory env-check || rc=1; \
 	$(MAKE) --no-print-directory docs-check || rc=1; \
+	$(MAKE) --no-print-directory test-claude || rc=1; \
 	$(MAKE) --no-print-directory test-autonomy AUTONOMY_PY=$(VENV_VLM)/bin/python || rc=1; \
 	$(MAKE) --no-print-directory test-vlm || rc=1; \
 	if [ "$$SKIP_KIT" = "1" ]; then \
-		echo "[test-dgx] SKIP_KIT=1 — running test-lab-pure (no Kit boot) instead of test-lab"; \
+		echo "[test-sim] SKIP_KIT=1 — running test-lab-pure (no Kit boot) instead of test-lab"; \
 		$(MAKE) --no-print-directory test-lab-pure || rc=1; \
 	else \
 		$(MAKE) --no-print-directory test-lab || rc=1; \
 	fi; \
 	exit $$rc
 
-test-jetson: ## Jetson e2e umbrella — env-check + docs-check + autonomy + ros + driver
+test-dgx: ## (deprecated) alias for test-sim
+	@echo "note: 'make test-dgx' was renamed — use 'make test-sim'."
+	@$(MAKE) --no-print-directory test-sim
+
+test-jetson: ## Jetson e2e umbrella — env-check + docs-check + test-claude + autonomy + ros + driver
 	@# Every step runs; the summary names each one so a partial run cannot be
 	@# mistaken for a full one, and any failure fails the umbrella.
 	@rc=0; summary=""; \
-	for step in env-check docs-check test-autonomy test-ros test-driver; do \
+	for step in env-check docs-check test-claude test-autonomy test-ros test-driver; do \
 		echo "=== $$step ==="; \
 		if $(MAKE) --no-print-directory $$step; then \
 			summary="$$summary\n  ok      $$step"; \
@@ -115,15 +125,15 @@ test-jetson: ## Jetson e2e umbrella — env-check + docs-check + autonomy + ros 
 	[ $$rc -eq 0 ] && echo "  -> GREEN" || echo "  -> FAILURES above"; \
 	exit $$rc
 
-test: ## Auto-dispatch to the per-host umbrella (DGX -> test-dgx, Jetson -> test-jetson)
+test: ## Auto-dispatch to the per-host umbrella (Isaac Lab found -> test-sim, colcon found -> test-jetson)
 	@if [ -x "$(ISAACLAB)" ]; then \
-		echo "[test] Isaac Sim found ($(ISAACLAB)) — running test-dgx"; \
-		$(MAKE) --no-print-directory test-dgx; \
+		echo "[test] Isaac Sim found ($(ISAACLAB)) — running test-sim"; \
+		$(MAKE) --no-print-directory test-sim; \
 	elif command -v colcon >/dev/null 2>&1; then \
 		echo "[test] colcon found — running test-jetson"; \
 		$(MAKE) --no-print-directory test-jetson; \
 	else \
-		echo "[test] Host not detected. Run 'make test-dgx' or 'make test-jetson' explicitly."; \
+		echo "[test] Host not detected. Run 'make test-sim' or 'make test-jetson' explicitly."; \
 		exit 1; \
 	fi
 

@@ -135,6 +135,8 @@ Isaac Lab also runs on Windows with an NVIDIA GPU, and so does the VLM fine-tuni
 ```text
 Sim2RealLab/
 ├── Readme.md                         # this file
+├── CLAUDE.md                         # Claude Code: the hard rules and the index, loaded at every launch
+├── .claude/                          # Claude Code: settings, the Bash guard and its tests, rules, skills, personas
 ├── .env.example / env_setup.sh       # per-machine configuration loader
 ├── Makefile                          # colcon build, ROS launches, DGX service targets
 ├── source/

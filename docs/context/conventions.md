@@ -364,6 +364,7 @@ and update any that your change invalidates — in the same PR.**
 | [`source/strafer_vlm/README.md`](../../source/strafer_vlm/README.md) | Endpoint table, env-var / config surface. |
 | [`docs/guides/example_commands_cheatsheet.md`](../guides/example_commands_cheatsheet.md) | Operator one-liners — copy-paste fidelity matters. |
 | [`docs/guides/sim_bridge_autonomy_cheatsheet.md`](../guides/sim_bridge_autonomy_cheatsheet.md) | Sim-bridge lane runbook: commands paste as they are; every other item is a gotcha of at most three lines. |
+| [`CLAUDE.md`](../../CLAUDE.md) and [`.claude/`](../../.claude/) | The hard rules and the index; each rule's, skill's and persona's commands, paths and Make targets; the Bash guard's refusals and their routes. `make test-claude` checks the sizes, the index, staleness and the component map. |
 
 The deferred-work list lives in the task repository. An item a change
 ships is deleted from it in the pull request there that ships the brief.
@@ -394,6 +395,11 @@ the guides: `SYSTEM_FLOW_DIAGRAMS.md`, `MISSION_VALIDATION_ARCHITECTURE.md`,
   specific path / runner).
 - Changes a topic name, action name, env var, or config field that
   any README documents.
+- Renames or removes a path, Make target, script, module, entry point
+  or Kit suite that `CLAUDE.md` or a rule, skill or persona under
+  `.claude/` names, or adds a tracked path outside the component map in
+  [`ownership-boundaries.md`](ownership-boundaries.md);
+  `make test-claude` fails on either.
 
 ### Sweep before commit
 

@@ -203,6 +203,13 @@ class TestGuard3Comments(GuardCase):
                         "echo $(gh pr comment 5 -b x)", "echo 5 | xargs gh pr comment -b x"):
             self.refused(command, 3)
 
+    def test_substitutions_bash_would_run_are_walked(self):
+        self.refused('cat <<< "$(gh pr comment 5 -b x)"', 3)
+        self.refused('echo hi > "$(gh pr comment 5 -b x)"', 3)
+        self.refused("cat <<EOF > body.md\nRun `gh pr comment 5 -b x` here\nEOF", 3)
+        self.refused("cat <<EOF > body.md\nRun $(gh pr comment 5 -b x) here\nEOF", 3)
+        self.passed("cat <<'EOF' > /dev/null\nThe text `gh pr comment 5 -b x` stays literal\nEOF")
+
     def test_close_and_reopen_with_a_comment_refused(self):
         for command in ("gh pr close 5 -c bye", "gh pr close 5 --comment bye", "gh issue close 3 --comment=x",
                         "gh pr reopen 5 -c x", "gh issue reopen 3 -c x"):

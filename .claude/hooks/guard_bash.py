@@ -83,10 +83,10 @@ NETWORK_FS = {"nfs", "nfs4", "cifs", "smb3", "smbfs", "sshfs", "fuse.sshfs", "9p
 # --------------------------------------------------------------------------------------------------- lexer
 
 class Word(object):
-    __slots__ = ("parts", "glob", "subs", "var", "fd")
+    __slots__ = ("parts", "glob", "subs", "var", "fd", "quoted")
 
     def __init__(self):
-        self.parts, self.glob, self.subs, self.var, self.fd = [], False, [], False, False
+        self.parts, self.glob, self.subs, self.var, self.fd, self.quoted = [], False, [], False, False, False
 
     @property
     def value(self):
@@ -94,10 +94,10 @@ class Word(object):
 
 
 class Redir(object):
-    __slots__ = ("op", "target", "body")
+    __slots__ = ("op", "target", "body", "subs", "expand")
 
-    def __init__(self, op, target=None, body=None):
-        self.op, self.target, self.body = op, target, body
+    def __init__(self, op, target=None, body=None, subs=None, expand=False):
+        self.op, self.target, self.body, self.subs, self.expand = op, target, body, subs or [], expand
 
 
 class Lexer(object):
@@ -148,12 +148,12 @@ class Lexer(object):
                     i += 1
                 target, i = self.word(i)
                 if m.group() in ("<<", "<<-"):
-                    r = Redir(m.group(), target.value)
+                    r = Redir(m.group(), target.value, expand=not target.quoted)
                     pending.append((target.value, m.group() == "<<-", r))
                 elif m.group() == "<<<":
-                    r = Redir("<<<", None, target.value)
+                    r = Redir("<<<", None, target.value, target.subs)
                 else:
-                    r = Redir(m.group(), target.value)
+                    r = Redir(m.group(), target.value, subs=target.subs)
                 toks.append(("r", r))
                 continue
             m = self.OP.match(s, i)
@@ -181,7 +181,24 @@ class Lexer(object):
                     break
                 lines.append(line)
             redir.body = "\n".join(lines)
+            if redir.expand:
+                redir.subs = self._expansions(redir.body)
         return i
+
+    def _expansions(self, body):
+        """The command substitutions bash runs in a heredoc whose delimiter is unquoted."""
+        sub, w, i = Lexer(body), Word(), 0
+        while i < len(body):
+            if body[i] == "\\":
+                i += 2
+            elif body[i] == "$":
+                i = sub._dollar(i, w)
+            elif body[i] == "`":
+                i = sub._backtick(i, w)
+            else:
+                i += 1
+        self.error = self.error or sub.error
+        return w.subs
 
     def word(self, i):
         s, n, w, start, quoted, digits = self.s, self.n, Word(), i, False, True
@@ -215,6 +232,7 @@ class Lexer(object):
                 w.parts.append(c)
                 i += 1
         w.fd = digits and not quoted and i > start
+        w.quoted = quoted
         return w, i
 
     def _dquote(self, i, w):
@@ -548,13 +566,12 @@ def record_writes(cmd, state, argv):
 
 
 def analyze(cmd, state):
-    for w in cmd.words:
-        for sub in w.subs:
-            child = state.child()
-            if child.depth > MAX_DEPTH:
-                state.out["error"] = "nested past depth %d" % MAX_DEPTH
-            else:
-                walk(sub, child)
+    for sub in [s for w in cmd.words for s in w.subs] + [s for r in cmd.redirs for s in r.subs]:
+        child = state.child()
+        if child.depth > MAX_DEPTH:
+            state.out["error"] = "nested past depth %d" % MAX_DEPTH
+        else:
+            walk(sub, child)
     words = list(cmd.words)
     while words and words[0].value in SKIP_LEADING:
         words = words[1:]

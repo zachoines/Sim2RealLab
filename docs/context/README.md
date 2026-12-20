@@ -176,9 +176,9 @@ accurate.
 
 - [`repo-topology.md`](repo-topology.md) — hosts, branch, conda envs,
   workspace layout, key entry-point scripts.
-- [`ownership-boundaries.md`](ownership-boundaries.md) — DGX vs
-  Jetson lanes, the peer-agent rule, shared-boundary append-only
-  files.
+- [`ownership-boundaries.md`](ownership-boundaries.md) — the work
+  areas, their components and the component map; who talks to whom;
+  the shared constants, append-only across areas.
 - [`bridge-runtime-invariants.md`](bridge-runtime-invariants.md) —
   bridge architecture, cmd_vel normalization contract, sim-time
   timeout, headless-vs-`--viz kit` defaults.

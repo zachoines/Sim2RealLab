@@ -383,6 +383,185 @@ class TestPersonas(unittest.TestCase):
         self.assertFalse(tools & {"Write", "Edit", "NotebookEdit"})
 
 
+class TestClaudeMd(unittest.TestCase):
+    def test_size(self):
+        self.assertLessEqual(len(read("CLAUDE.md").splitlines()), 200)
+
+    def test_index_names_every_module_skill_persona_and_rule(self):
+        text = read("CLAUDE.md")
+        names = (context_modules() + skill_dirs() + [os.path.basename(p)[:-3] for p in agent_files()]
+                 + rule_files() + [".claude/skill-catalogue.md", ".claude/topology.example.md"])
+        self.assertEqual([n for n in names if "`%s`" % n not in text], [])
+
+
+MAP_MODULE = "docs/context/ownership-boundaries.md"
+AREAS = ("sim", "robot stack", "planner and VLM", "cross-area")
+
+
+def component_map():
+    """(rows, shared): rows are (area, component, globs) with the short forms expanded; shared is the set of
+    paths the module lets sit in two components."""
+    text = read(MAP_MODULE)
+    short = dict(re.findall(r"^\| `([a-z]+/)` \| `([^`]+)` \|\s*$", text, re.M))
+    rows = []
+    for m in re.finditer(r"^\| `([^`|]+)` \| ([^|]+?) \| (.+?) \|\s*$", text, re.M):
+        if m.group(1) not in AREAS:
+            continue
+        globs = []
+        for glob in re.findall(r"`([^`]+)`", m.group(3)):
+            for k, v in short.items():
+                if glob.startswith(k):
+                    glob = v + glob[len(k):]
+                    break
+            globs.append(glob)
+        rows.append((m.group(1), m.group(2).strip(), globs))
+    section = re.search(r"^### Shared by design\n(.*?)(?=^#)", text, re.S | re.M).group(1)
+    listed, started = [], False
+    for line in section.splitlines():
+        if line.startswith("- ") or (started and line.startswith("  ")):
+            started = True
+            listed.append(line)
+        elif started:
+            break
+    return rows, set(re.findall(r"`([^`]+)`", "\n".join(listed)))
+
+
+class TestComponentMap(unittest.TestCase):
+    def setUp(self):
+        self.rows, self.shared = component_map()
+        self.paths = tracked()
+
+    def test_rows_cover_the_areas(self):
+        self.assertEqual(sorted({r[0] for r in self.rows}), sorted(AREAS))
+        components = [r[1] for r in self.rows]
+        self.assertEqual(len(components), len(set(components)), "a component named twice")
+
+    def test_every_tracked_path_is_placed_once_or_shared(self):
+        owners = {}
+        for _, component, globs in self.rows:
+            for glob in globs:
+                for path in matches(glob, self.paths):
+                    owners.setdefault(path, set()).add(component)
+        unplaced = [p for p in self.paths if p not in owners]
+        self.assertEqual(unplaced, [], "tracked paths in no component; extend the map in %s" % MAP_MODULE)
+        twice = {p: sorted(c) for p, c in owners.items() if len(c) > 1 and p not in self.shared}
+        self.assertEqual(twice, {}, "paths in two components that the shared list does not name")
+
+    def test_every_glob_matches_a_tracked_path(self):
+        dead = [(c, g) for _, c, globs in self.rows for g in globs if not matches(g, self.paths)]
+        self.assertEqual(dead, [])
+
+    def test_shared_paths_are_tracked(self):
+        self.assertTrue(self.shared)
+        self.assertEqual(sorted(self.shared - set(self.paths)), [])
+
+
+def catalogue_rows():
+    text = read(".claude/skill-catalogue.md")
+    section = re.search(r"^## Registered\n(.*?)(?=^## |\Z)", text, re.S | re.M).group(1)
+    rows = []
+    for line in section.splitlines():
+        m = re.match(r"^\| `([^`]+)` \| (\w+) \| `?([^|`]+?)`? \| ([^|]+?) \| (.+?) \|\s*$", line)
+        if m:
+            rows.append(m.groups())
+    return rows
+
+
+def normalize(text):
+    return " ".join(text.split()).rstrip(".")
+
+
+class TestCatalogue(unittest.TestCase):
+    def setUp(self):
+        self.rows = catalogue_rows()
+        self.components = {}
+        for area, component, _ in component_map()[0]:
+            self.components.setdefault(area, set()).add(component)
+
+    def test_registered_skills_are_the_skill_folders(self):
+        self.assertEqual(sorted(r[0] for r in self.rows if r[1] == "skill"), skill_dirs())
+
+    def test_areas_components_and_triggers(self):
+        paths = tracked()
+        all_components = set().union(*self.components.values())
+        for name, kind, area, component, trigger in self.rows:
+            self.assertIn(kind, ("skill", "tool"), name)
+            self.assertTrue(area == "any" or area in AREAS, "%s: area %s" % (name, area))
+            if component != "—":
+                self.assertIn(component, self.components.get(area, set()), "%s: %s is not in %s" % (name, component, area))
+            self.assertRegex(trigger, r"^(paths|condition): \S", name)
+            if trigger.startswith("paths:"):
+                for kind_word, item in re.findall(r"(area|component)?\s*`([^`]+)`", trigger):
+                    if kind_word == "area":
+                        self.assertIn(item, AREAS, name)
+                    elif kind_word == "component":
+                        self.assertIn(item, all_components, name)
+                    else:
+                        self.assertTrue(matches(item, paths), "%s: %s matches no tracked path" % (name, item))
+
+    def test_each_skill_states_its_catalogue_entry(self):
+        for name, kind, area, component, trigger in self.rows:
+            if kind != "skill":
+                continue
+            body = " ".join(frontmatter(read(".claude/skills/%s/SKILL.md" % name))[1].split())
+            m = re.search(r"\*\*Area:\*\* (.+?)\. \*\*Component:\*\* (.+?)\. \*\*Relevance trigger:\*\* (.+?)\.(?: |$)",
+                          body)
+            self.assertIsNotNone(m, name)
+            self.assertEqual(m.group(1).strip("`"), area, name)
+            self.assertEqual("—" if m.group(2).startswith("none") else m.group(2), component, name)
+            self.assertEqual(normalize(m.group(3)), normalize(trigger), name)
+
+
+class TestTopologyExample(unittest.TestCase):
+    def test_placeholders_only(self):
+        rows = [l for l in read(".claude/topology.example.md").splitlines()
+                if l.startswith("| ") and not l.startswith("| role")]
+        self.assertTrue(rows)
+        for row in rows:
+            cells = [c.strip() for c in row.strip().strip("|").split("|")]
+            for cell in cells[2:]:
+                self.assertRegex(cell, r"^`<[a-z-]+>`$", row)
+        self.assertNotIn(".claude/topology.local.md", tracked())
+
+
+@unittest.skipUnless(os.environ.get("CLAUDE_TOPOLOGY_CHECK") == "1",
+                     "a host check, outside the hermetic gate: CLAUDE_TOPOLOGY_CHECK=1 on a host with its topology file")
+class TestTopologyNamesStayOut(unittest.TestCase):
+    """No tracked doc, Makefile or env_setup.sh comment, and nothing in the package, names a machine or an
+    address from this host's .claude/topology.local.md."""
+
+    def test_no_topology_value_in_the_tree(self):
+        local = os.path.join(ROOT, ".claude", "topology.local.md")
+        self.assertTrue(os.path.isfile(local), local)
+        values = set()
+        with open(local, encoding="utf-8") as fh:
+            for line in fh:
+                cells = [c.strip().strip("`") for c in line.strip().strip("|").split("|")]
+                if len(cells) >= 4 and cells[0] not in ("role", "") and not set(cells[0]) <= set("-"):
+                    values |= {c for c in cells[2:4] if c and not c.startswith("<")}
+        rx = re.compile(r"(?<![\w.-])(?:%s)(?![\w-])" % "|".join(map(re.escape, sorted(values))), re.I) if values else None
+        hits = []
+        for rel in tracked() if rx else []:
+            if rel.startswith("docs/archived/"):
+                continue
+            surface = rel.endswith(".md") or rel in ("Makefile", "env_setup.sh") or rel == "CLAUDE.md" \
+                or rel.startswith(".claude/")
+            if not surface:
+                continue
+            try:
+                lines = read(rel).splitlines()
+            except UnicodeDecodeError:
+                continue
+            if rel.endswith(".md") and any(l.startswith("> **INTERIM") for l in lines[:5]):
+                continue
+            for number, line in enumerate(lines, 1):
+                if rel in ("Makefile", "env_setup.sh") and "#" not in line:
+                    continue
+                if rx.search(line):
+                    hits.append("%s:%d" % (rel, number))
+        self.assertEqual(hits, [])
+
+
 class TestStaleness(unittest.TestCase):
     def test_everything_the_package_names_exists(self):
         check = Staleness()

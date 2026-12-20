@@ -314,13 +314,16 @@ class Lexer(object):
 
 
 class Command(object):
-    __slots__ = ("words", "redirs", "prev")
+    """A simple command. prev holds the commands piped into it; piped is set for every element of a
+    pipeline of two or more, each of which bash runs in a subshell."""
+    __slots__ = ("words", "redirs", "prev", "piped")
 
     def __init__(self):
-        self.words, self.redirs, self.prev = [], [], []
+        self.words, self.redirs, self.prev, self.piped = [], [], [], False
 
 
-def commands(tokens):
+def units(tokens):
+    """The simple commands of a token list in order, with "(" and ")" where a subshell opens and closes."""
     out, cur, pipeline = [], Command(), []
     for kind, val in tokens + [("op", ";")]:
         if kind == "w":
@@ -329,26 +332,33 @@ def commands(tokens):
             cur.redirs.append(val)
         else:
             if cur.words or cur.redirs:
-                cur.prev = list(pipeline)
+                cur.prev, cur.piped = list(pipeline), bool(pipeline) or val in ("|", "|&")
                 out.append(cur)
                 pipeline = pipeline + [cur] if val in ("|", "|&") else []
             elif val not in ("|", "|&"):
                 pipeline = []
+            if val in ("(", ")"):
+                out.append(val)
             cur = Command()
     return out
+
+
+def commands(tokens):
+    return [u for u in units(tokens) if isinstance(u, Command)]
 
 
 # --------------------------------------------------------------------------------------------------- state
 
 class State(object):
-    """What the walk knows: the directory, the variables assigned so far (env holds a value only when it
+    """What the walk knows: the directory and the pushd stack (dirs), the variables assigned so far (env holds a value only when it
     is known exactly; texts holds every assigned name's text for guard 1, None when unreadable), the
     files written so far (vfs), and the shared results. out["subs"] keeps the state each command
     substitution was walked in, by the id of its tokens; out["switches"] the branch switches so far, each
     as (repository key, switch_target)."""
 
-    def __init__(self, cwd, scratch, depth=0, remote=False, env=None, texts=None, vfs=None, out=None):
+    def __init__(self, cwd, scratch, depth=0, remote=False, env=None, texts=None, vfs=None, out=None, dirs=None):
         self.cwd, self.scratch, self.depth, self.remote = cwd, scratch, depth, remote
+        self.dirs = dirs if dirs is not None else []
         self.env = env if env is not None else {}
         self.texts = texts if texts is not None else {}
         self.vfs = vfs if vfs is not None else {}
@@ -358,7 +368,14 @@ class State(object):
     def child(self, cwd=None, remote=None):
         return State(self.cwd if cwd is None else cwd, self.scratch, self.depth + 1,
                      self.remote if remote is None else remote, dict(self.env), dict(self.texts), self.vfs,
-                     self.out)
+                     self.out, list(self.dirs))
+
+    def scope(self):
+        """What a subshell's changes must not carry out of it: the directory, its stack and the variables."""
+        return self.cwd, list(self.dirs), dict(self.env), dict(self.texts)
+
+    def restore(self, scope):
+        self.cwd, self.dirs, self.env, self.texts = scope
 
     def refuse(self, guard, rule, what, route, home):
         msg = "guard %d (%s): %s. Use instead: %s. Rule: %s" % (guard, rule, what, route, home)
@@ -419,8 +436,21 @@ def read_text(state, path):
 # --------------------------------------------------------------------------------------------------- walking
 
 def walk(tokens, state):
-    for cmd in commands(tokens):
-        analyze(cmd, state)
+    """Each command in turn. A subshell, ( ... ) or an element of a pipeline, keeps its directory and
+    variables to itself; the files it writes and the branches it switches stay."""
+    opened = []
+    for unit in units(tokens):
+        if unit == "(":
+            opened.append(state.scope())
+        elif unit == ")":
+            if opened:
+                state.restore(opened.pop())
+        elif unit.piped:
+            scope = state.scope()
+            analyze(unit, state)
+            state.restore(scope)
+        else:
+            analyze(unit, state)
 
 
 def parse_and_walk(text, state):
@@ -651,12 +681,21 @@ def analyze(cmd, state):
             if r.op in ("<<", "<<-", "<<<") and r.body:
                 parse_and_walk(r.body, state.child(remote=True if info.get("ssh") else None))
     a0 = basename(argv[0]) if argv else None
-    if a0 in ("cd", "pushd"):
+    if a0 == "cd":
         target = argv[1] if len(argv) > 1 else "~"
         state.cwd = None if target == "-" else state.path(target)
         return
+    if a0 == "pushd":
+        if len(argv) == 2 and not re.match(r"^[+-]", argv[1]):
+            state.dirs.append(state.cwd)
+            state.cwd = state.path(argv[1])
+        elif len(argv) == 1 and state.dirs:
+            state.cwd, state.dirs[-1] = state.dirs[-1], state.cwd
+        else:
+            state.cwd, state.dirs = None, []
+        return
     if a0 == "popd":
-        state.cwd = None
+        state.cwd = state.dirs.pop() if len(argv) == 1 and state.dirs else None
         return
     if a0 == "git":
         guard_git(argv, argw, cmd, state)
@@ -1130,6 +1169,8 @@ def guard_pytest(argv, state, info):
         full = state.path(p)
         if full is not None and collects_test_sim(full):
             collect.append(p if paths else "the current directory, %s" % full)
+        elif full is None and not paths:
+            collect.append("the current directory, which the guard cannot tell")
     if not collect or (info.get("watchdog") and junit):
         return
     state.refuse(2, "test-sim", "a pytest that collects source/strafer_lab/test_sim/ (%s) outside "
@@ -1139,7 +1180,7 @@ def guard_pytest(argv, state, info):
                  % ", ".join(sorted(set(collect))),
                  "$ISAACLAB -p source/strafer_lab/run_tests.py <suite>, or tools/kit_boot_watchdog.sh --log <log> "
                  "-- <python> -m pytest <path> --junit-xml=<xml>, then read the XML; Kit-free tests: "
-                 "make test-lab-pure", HOME_RULE_TEST_SIM)
+                 "make test-lab-pure, or pytest with the test folder named", HOME_RULE_TEST_SIM)
 
 
 # --------------------------------------------------------------------------------------------------- guards 4, 6

@@ -290,6 +290,21 @@ class TestGuard2TestSim(GuardCase):
         self.refused("pytest -k contract", 2, cwd=os.path.join(ROOT, "source", "strafer_lab"))
         self.refused("cd source && python -m pytest -x", 2)
 
+    def test_a_directory_change_stays_inside_its_subshell(self):
+        self.refused("(cd source/strafer_lab/tests && pytest -q); pytest -q", 2)
+        self.refused("cd source/strafer_lab/tests | cat; pytest -q", 2)
+        self.refused("pushd source/strafer_lab/tests && popd && pytest -q", 2)
+        self.passed("(cd source/strafer_lab/tests && pytest -q)")
+        self.passed("pushd source/strafer_lab/tests && pytest -q && popd")
+        self.passed("cd source/strafer_lab/tests && pytest -q | tee run.log")
+
+    def test_a_pathless_pytest_in_an_unknown_directory_is_refused(self):
+        err = self.refused('cd "$WT" && python -m pytest -q', 2)
+        self.assertIn("cannot tell", err)
+        self.assertIn("run_tests.py", err)
+        self.refused("popd && pytest -q", 2)
+        self.passed('cd "$WT" && python -m pytest source/strafer_lab/tests -q')
+
     def test_runner_and_kit_free_suites_pass(self):
         self.passed("$ISAACLAB -p source/strafer_lab/run_tests.py env")
         self.passed("python -m pytest source/strafer_lab/tests/")

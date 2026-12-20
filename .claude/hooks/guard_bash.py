@@ -4,22 +4,33 @@
 Claude Code passes the hook's JSON on stdin. Exit 0 lets the command run; exit 2 refuses it, and the
 message on stderr reaches Claude as the reason. Guard 6 only warns: it exits 0 and prints an
 ``additionalContext`` for Claude, which arrives with the tool result, after the command has run.
-Unreadable input, or any error in this script, exits 2: the hook fails closed.
+Unreadable input, or any error in this script, exits 2: the hook fails closed. An input with no tool
+name is read as a Bash call.
 
   1  attribution text in a commit message, a merge message or a pull-request title or body
   2  a raw pytest that collects source/strafer_lab/test_sim/ outside the boot watchdog with a JUnit XML flag
   3  a GitHub comment, review or reply, and a pull-request body edited through gh pr edit
   4  pkill -f and pgrep -f
-  5  a rebase of a task/ branch, git pull --rebase included, after any checkout or switch in the command
+  5  a rebase of a task/ branch, after any checkout or switch in the command, and a git pull that
+     rebases one by its options, a -c setting or the config
   6  (warns) an rm whose arguments hold an unquoted wildcard outside the session's scratch folder
+
+What it guards against. The guard catches the forms an agent writes by habit or by accident. It is one
+layer of three, with the attribution settings and the deny rules in .claude/settings.json, and it is not
+a sandbox: a command built on purpose to get past it can. Its principle: text it cannot read is refused,
+with a route that names the cause. Its known gaps, each written only on purpose:
+  - an abbreviated long option, which git and procps read as the whole name (git commit --mess or
+    --trai, git pull --reb, pkill --ful): the guards match whole option names;
+  - a command word given through a variable or a substitution (G=gh; $G pr comment, $(echo gh) pr
+    comment): the guards dispatch on the command word as written.
 
 Guard 1 reads message and body text only, never staged content. Out of its reach: cherry-pick and am,
 which replay a commit's existing message. Standard library only; Python 3.8 or later. The only process
-it starts is a local git call, run for a rebase, a pull with rebase, or a commit that reuses a message.
-That call never runs a program or writes a file because of the command's text or the repository's
-config: no pager, no signature check, no fsmonitor, no fetch of a missing object (no network), and a
-value from the command only after --end-of-options. A reused message named by a value that starts
-with - is refused as unreadable.
+it starts is a local git call, run for a rebase, a pull, or a commit that reuses a message. That call
+never runs a program or writes a file because of the command's text or the repository's config: no
+pager, no signature check, no fsmonitor, no fetch of a missing object (GIT_NO_LAZY_FETCH, and every
+transport git ships refused for a git that predates it), and a value from the command only after
+--end-of-options. A reused message named by a value that starts with - is refused as unreadable.
 """
 import json
 import os

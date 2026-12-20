@@ -1446,7 +1446,7 @@ def main():
         return internal_error("the hook input is not JSON (%s)" % exc)
     if not isinstance(data, dict):
         return internal_error("the hook input is not a JSON object")
-    if data.get("tool_name") != "Bash":
+    if data.get("tool_name") not in (None, "Bash"):
         return 0
     command = (data.get("tool_input") or {}).get("command")
     if not isinstance(command, str):

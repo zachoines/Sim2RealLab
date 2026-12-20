@@ -106,6 +106,14 @@ class TestInput(GuardCase):
     def test_other_tools_pass(self):
         self.assertEqual(run_guard("gh pr comment 5 --body x", tool="Edit")[0], 0)
 
+    def test_an_input_without_a_tool_name_counts_as_bash(self):
+        for name in ({}, {"tool_name": None}):
+            payload = dict(name, tool_input={"command": "gh pr comment 5 -b x"}, cwd="/")
+            rc, _, err = run_guard(None, raw=json.dumps(payload))
+            self.assertEqual(rc, 2, payload)
+            self.assertIn("guard 3 ", err)
+        self.assertEqual(run_guard(None, raw=json.dumps({"tool_input": {"command": "true"}, "cwd": "/"}))[0], 0)
+
     def test_empty_command_passes(self):
         self.passed("")
 

@@ -10,7 +10,7 @@ Unreadable input, or any error in this script, exits 2: the hook fails closed.
   2  a raw pytest that collects source/strafer_lab/test_sim/ outside the boot watchdog with a JUnit XML flag
   3  a GitHub comment, review or reply, and a pull-request body edited through gh pr edit
   4  pkill -f and pgrep -f
-  5  a rebase of a task/ branch, git pull --rebase included
+  5  a rebase of a task/ branch, git pull --rebase included, after any checkout or switch in the command
   6  (warns) an rm whose arguments hold an unquoted wildcard outside the session's scratch folder
 
 Guard 1 reads message and body text only, never staged content. Out of its reach: cherry-pick and am,
@@ -344,14 +344,16 @@ class State(object):
     """What the walk knows: the directory, the variables assigned so far (env holds a value only when it
     is known exactly; texts holds every assigned name's text for guard 1, None when unreadable), the
     files written so far (vfs), and the shared results. out["subs"] keeps the state each command
-    substitution was walked in, by the id of its tokens."""
+    substitution was walked in, by the id of its tokens; out["switches"] the branch switches so far, each
+    as (repository key, switch_target)."""
 
     def __init__(self, cwd, scratch, depth=0, remote=False, env=None, texts=None, vfs=None, out=None):
         self.cwd, self.scratch, self.depth, self.remote = cwd, scratch, depth, remote
         self.env = env if env is not None else {}
         self.texts = texts if texts is not None else {}
         self.vfs = vfs if vfs is not None else {}
-        self.out = out if out is not None else {"refuse": [], "warn": [], "error": None, "subs": {}}
+        self.out = out if out is not None else {"refuse": [], "warn": [], "error": None, "subs": {},
+                                                "switches": []}
 
     def child(self, cwd=None, remote=None):
         return State(self.cwd if cwd is None else cwd, self.scratch, self.depth + 1,
@@ -831,6 +833,10 @@ def guard_git(argv, words, cmd, state):
                  else file_or_stdin(v, cmd, state)
                  for n, v, k, skip in opts if v is not None and n in ("-m", "--message", "-F", "--file")]
         check_texts(texts, "git merge", state)
+    elif sub in ("checkout", "switch") and not state.remote:
+        target = switch_target(sub, argv[si + 1:], base)
+        if target:
+            state.out["switches"].append(((base, tuple(extra)), target))
     elif sub == "rebase" or (sub == "pull" and pull_rebases(argv[si + 1:])):
         guard_rebase(argv, si, base, extra, state)
 
@@ -847,11 +853,64 @@ def pull_rebases(args):
 
 # --------------------------------------------------------------------------------------------------- guard 5
 
+CURRENT = object()
+
+
+def switch_target(sub, args, base):
+    """The branches HEAD may be on after git checkout or switch: a name, "" for a detached HEAD, CURRENT
+    when it may stay where it is, None when the guard cannot tell; () when HEAD does not move."""
+    pos, track, i = [], False, 0
+    while i < len(args):
+        a = args[i]
+        if a == "--":
+            if args[i + 1:]:
+                return ()
+            break
+        if a in ("-b", "-B", "-c", "-C", "--create", "--force-create", "--orphan"):
+            return (args[i + 1],) if i + 1 < len(args) else (None,)
+        if a.startswith(("--create=", "--force-create=", "--orphan=")) or re.match(r"^-[bBcC].", a):
+            return (a.split("=", 1)[1] if a.startswith("--") else a[2:],)
+        if a in ("--detach", "-d"):
+            return ("",)
+        if a in ("-p", "--patch") or a.startswith("--pathspec-from-file"):
+            return ()
+        if a in ("-t", "--track") or a.startswith("--track="):
+            track = True
+        elif not a.startswith("-") or a == "-":
+            pos.append(a)
+        i += 1
+    if not pos or (sub == "checkout" and len(pos) > 1):
+        return ()
+    name = pos[0]
+    if name == "-" or name.startswith("@{"):
+        return (None,)
+    out = (name, name.split("/", 1)[1]) if track and "/" in name else (name,)
+    if sub == "checkout" and "--" not in args and base is not None and os.path.exists(os.path.join(base, name)):
+        out += (CURRENT,)
+    return out
+
+
+def current_branch(base, extra, state):
+    """The checked-out branch, or the branch a rebase in progress works on; "" for a detached HEAD; None
+    when git does not answer."""
+    rc, out = run_git(base, extra, ["symbolic-ref", "--short", "-q", "HEAD"])
+    if rc == 0:
+        return out.strip()
+    if rc != 1:
+        return None
+    for name in ("rebase-merge/head-name", "rebase-apply/head-name"):
+        prc, ppath = run_git(base, extra, ["rev-parse", "--git-path", name])
+        head = read_text(state, state.path(ppath.strip(), base)) if prc == 0 and ppath.strip() else ""
+        if head:
+            return head.strip()
+    return ""
+
+
 def guard_rebase(argv, si, base, extra, state):
     args = argv[si + 1:]
     if argv[si] == "rebase" and any(a in ("--abort", "--quit") for a in args):
         return
-    branch, explicit = None, False
+    branches = None
     if argv[si] == "rebase":
         pos, i = [], 0
         while i < len(args):
@@ -863,34 +922,38 @@ def guard_rebase(argv, si, base, extra, state):
                 pos.append(a)
             i += 1
         if len(pos) >= 2:
-            branch, explicit = pos[1], True
+            branches = (pos[1],)
     route = ("take main by merge (git merge origin/main), or re-branch off main; a rebase rewrites a branch "
              "others may hold")
-    if not explicit:
+    if branches is None:
         if state.remote:
             state.refuse(5, "rebase", "git %s on another host, whose branch the guard cannot read" % argv[si],
                          route + "; run it in a session on that host", HOME_RULE_REBASE)
             return
-        rc, out = run_git(base, extra, ["symbolic-ref", "--short", "-q", "HEAD"])
-        if rc == 0:
-            branch = out.strip()
-        elif rc == 1:
-            for name in ("rebase-merge/head-name", "rebase-apply/head-name"):
-                prc, ppath = run_git(base, extra, ["rev-parse", "--git-path", name])
-                head = read_text(state, state.path(ppath.strip(), base)) if prc == 0 and ppath.strip() else ""
-                if head:
-                    branch = head.strip()
-                    break
-            if branch is None:
+        branches, switches = (CURRENT,), state.out["switches"]
+        if switches:
+            if any(key != (base, tuple(extra)) for key, _ in switches):
+                state.refuse(5, "rebase", "git %s after a branch switch in another directory earlier in the "
+                             "command" % argv[si], route + "; or run the switch and the %s as separate commands"
+                             % argv[si], HOME_RULE_REBASE)
                 return
-        else:
-            state.refuse(5, "rebase", "git %s where the guard cannot read the branch" % argv[si],
-                         route + "; or run it where git -C <dir> symbolic-ref HEAD answers", HOME_RULE_REBASE)
+            branches = switches[-1][1]
+    for branch in branches:
+        if branch is None:
+            state.refuse(5, "rebase", "git %s after a git checkout or switch whose branch the guard cannot "
+                         "tell" % argv[si], route + "; or name the branch in the switch", HOME_RULE_REBASE)
             return
-    if branch.startswith("refs/heads/"):
-        branch = branch[len("refs/heads/"):]
-    if branch.startswith("task/"):
-        state.refuse(5, "rebase", "git %s on %s" % (argv[si], branch), route, HOME_RULE_REBASE)
+        if branch is CURRENT:
+            branch = current_branch(base, extra, state)
+            if branch is None:
+                state.refuse(5, "rebase", "git %s where the guard cannot read the branch" % argv[si],
+                             route + "; or run it where git -C <dir> symbolic-ref HEAD answers", HOME_RULE_REBASE)
+                return
+        if branch.startswith("refs/heads/"):
+            branch = branch[len("refs/heads/"):]
+        if branch.startswith("task/"):
+            state.refuse(5, "rebase", "git %s on %s" % (argv[si], branch), route, HOME_RULE_REBASE)
+            return
 
 
 # --------------------------------------------------------------------------------------------------- guard 3

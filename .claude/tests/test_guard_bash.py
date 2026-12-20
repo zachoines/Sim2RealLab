@@ -373,6 +373,9 @@ class TestGuard5Rebase(GuardCase):
             git(repo, "init", "-q")
             git(repo, "commit", "-q", "--allow-empty", "-m", "init")
             git(repo, "checkout", "-q", "-b", branch)
+        git(cls.scratch, "branch", "task/x")
+        with open(os.path.join(cls.task, "notes.txt"), "w") as fh:
+            fh.write("a file a checkout may name\n")
 
     @classmethod
     def tearDownClass(cls):
@@ -395,6 +398,22 @@ class TestGuard5Rebase(GuardCase):
         self.refused("git -C %s rebase main" % os.path.join(self.tmp, "missing"), 5, cwd=self.tmp)
         self.refused('git -C "$NO_SUCH_VARIABLE_HERE" rebase main', 5, cwd=self.tmp)
         self.refused("ssh kit-host 'cd repo && git rebase main'", 5)
+
+    def test_a_branch_switch_earlier_in_the_command_is_followed(self):
+        for command in ("git checkout -q task/x 2>/dev/null; git rebase main", "git switch task/x && git pull --rebase",
+                        "git switch -c task/new && git pull --rebase", "git checkout -b task/new main; git rebase main",
+                        "git checkout -t origin/task/x && git rebase origin/main",
+                        "git -C %s checkout task/x && cd %s && git rebase main" % (self.scratch, self.scratch)):
+            self.refused(command, 5, cwd=self.scratch)
+        self.passed("git switch main && git pull --rebase", cwd=self.task)
+        self.passed("git checkout --detach && git rebase main", cwd=self.task)
+        self.passed("git switch scratch && git rebase main", cwd=self.scratch)
+
+    def test_a_switch_the_guard_cannot_place_fails_closed(self):
+        self.refused("git checkout - && git rebase main", 5, cwd=self.scratch)
+        self.refused("git -C %s checkout main; git rebase main" % self.task, 5, cwd=self.scratch)
+        self.refused("git checkout notes.txt; git rebase main", 5, cwd=self.task)
+        self.refused("git checkout -- notes.txt && git rebase main", 5, cwd=self.task)
 
     def test_abort_quit_other_branches_and_merges_pass(self):
         self.passed("git rebase --abort", cwd=self.task)

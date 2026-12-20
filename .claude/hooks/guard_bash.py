@@ -968,18 +968,53 @@ def guard_git(argv, words, cmd, state):
         target = switch_target(sub, argv[si + 1:], base)
         if target:
             state.out["switches"].append(((base, tuple(extra)), target))
-    elif sub == "rebase" or (sub == "pull" and pull_rebases(argv[si + 1:])):
+    elif sub == "rebase":
         guard_rebase(argv, si, base, extra, state)
+    elif sub == "pull":
+        rebase = pull_rebases(argv, si)
+        if rebase is not False:
+            guard_rebase(argv, si, base, extra, state, by_config=rebase is None)
 
 
-def pull_rebases(args):
-    rebase = False
-    for a in args:
+REBASE_KEY = re.compile(r"^(?:pull|branch\..*)\.rebase$", re.I | re.S)
+FALSE_VALUES = ("false", "no", "off", "0", "")
+
+
+def pull_rebases(argv, si):
+    """True when git pull rebases by its options or a -c setting, False when they say it merges, None when
+    neither says and the config decides. A -c setting of any branch's rebase counts, and so does
+    --config-env's, whose value the guard does not see."""
+    rebase, i = None, 1
+    while i < si:
+        a = argv[i]
+        joined = a.startswith("--config-env=")
+        if a in ("-c", "--config-env") or joined:
+            setting = a.split("=", 1)[1] if joined else argv[i + 1] if i + 1 < si else ""
+            key, eq, value = setting.partition("=")
+            if REBASE_KEY.match(key):
+                on = a != "-c" or not eq or value.lower() not in FALSE_VALUES
+                rebase = bool(rebase) or on
+            i += 1 if joined else 2
+            continue
+        i += 1
+    for a in argv[si + 1:]:
         if a in ("-r", "--rebase") or (a.startswith("--rebase=") and a != "--rebase=false"):
             rebase = True
         elif a in ("--no-rebase", "--rebase=false"):
             rebase = False
     return rebase
+
+
+def config_rebases(base, extra, branch):
+    """Whether git pull on branch rebases by the config git reads there (branch.<branch>.rebase, then
+    pull.rebase): True, False, or None when git does not answer."""
+    for key in ("branch.%s.rebase" % branch, "pull.rebase"):
+        rc, out = run_git(base, extra, ["config", "--get", "--end-of-options", key])
+        if rc == 0:
+            return out.strip().lower() not in FALSE_VALUES
+        if rc != 1:
+            return None
+    return False
 
 
 # --------------------------------------------------------------------------------------------------- guard 5
@@ -1037,7 +1072,10 @@ def current_branch(base, extra, state):
     return ""
 
 
-def guard_rebase(argv, si, base, extra, state):
+def guard_rebase(argv, si, base, extra, state, by_config=False):
+    """Refuses a rebase of a task/ branch, and one whose branch the guard cannot tell. by_config is a git
+    pull whose options and -c settings say nothing, which rebases only when the config says so: it is
+    refused on a task/ branch the guard can name whose config it reads as a rebase, or cannot read."""
     args = argv[si + 1:]
     if argv[si] == "rebase" and any(a in ("--abort", "--quit") for a in args):
         return
@@ -1057,6 +1095,8 @@ def guard_rebase(argv, si, base, extra, state):
     route = ("take main by merge (git merge origin/main), or re-branch off main; a rebase rewrites a branch "
              "others may hold")
     if branches is None:
+        if state.remote and by_config:
+            return
         if state.remote:
             state.refuse(5, "rebase", "git %s on another host, whose branch the guard cannot read" % argv[si],
                          route + "; run it in a session on that host", HOME_RULE_REBASE)
@@ -1064,25 +1104,39 @@ def guard_rebase(argv, si, base, extra, state):
         branches, switches = (CURRENT,), state.out["switches"]
         if switches:
             if any(key != (base, tuple(extra)) for key, _ in switches):
+                if by_config:
+                    return
                 state.refuse(5, "rebase", "git %s after a branch switch in another directory earlier in the "
                              "command" % argv[si], route + "; or run the switch and the %s as separate commands"
                              % argv[si], HOME_RULE_REBASE)
                 return
             branches = switches[-1][1]
     for branch in branches:
+        if branch is None and by_config:
+            continue
         if branch is None:
             state.refuse(5, "rebase", "git %s after a git checkout or switch whose branch the guard cannot "
                          "tell" % argv[si], route + "; or name the branch in the switch", HOME_RULE_REBASE)
             return
         if branch is CURRENT:
             branch = current_branch(base, extra, state)
+            if branch is None and by_config:
+                continue
             if branch is None:
                 state.refuse(5, "rebase", "git %s where the guard cannot read the branch" % argv[si],
                              route + "; or run it where git -C <dir> symbolic-ref HEAD answers", HOME_RULE_REBASE)
                 return
         if branch.startswith("refs/heads/"):
             branch = branch[len("refs/heads/"):]
-        if branch.startswith("task/"):
+        if branch.startswith("task/") and by_config:
+            verdict = config_rebases(base, extra, branch)
+            if verdict is not False:
+                why = ("whose config sets it to rebase (branch.%s.rebase or pull.rebase)" % branch if verdict
+                       else "whose rebase config the guard cannot read")
+                state.refuse(5, "rebase", "git pull on %s, %s" % (branch, why), route + "; or pass --no-rebase",
+                             HOME_RULE_REBASE)
+                return
+        elif branch.startswith("task/"):
             state.refuse(5, "rebase", "git %s on %s" % (argv[si], branch), route, HOME_RULE_REBASE)
             return
 

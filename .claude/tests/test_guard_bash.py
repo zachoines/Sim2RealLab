@@ -25,14 +25,14 @@ ROBOT_FOOTER = "\U0001F916 " + "Generated with" + " [Claude Code](https://exampl
 CLAUDE_FOOTER = "Generated with" + " Claude Code"
 
 
-def run_guard(command, cwd=None, scratch=None, tool="Bash", raw=None, script=GUARD):
+def run_guard(command, cwd=None, scratch=None, tool="Bash", raw=None, script=GUARD, env=None):
     payload = {"tool_name": tool, "tool_input": {"command": command}, "cwd": cwd or ROOT,
                "hook_event_name": "PreToolUse"}
     if scratch:
         payload["scratchpad_dir"] = scratch
     data = raw if raw is not None else json.dumps(payload)
     p = subprocess.run([sys.executable, script], input=data.encode("utf-8"), stdout=subprocess.PIPE,
-                       stderr=subprocess.PIPE, cwd=cwd or ROOT, timeout=60)
+                       stderr=subprocess.PIPE, cwd=cwd or ROOT, env=env, timeout=60)
     return p.returncode, p.stdout.decode("utf-8"), p.stderr.decode("utf-8")
 
 
@@ -537,6 +537,15 @@ class TestGuard5Rebase(GuardCase):
         git(cls.scratch, "branch", "task/x")
         with open(os.path.join(cls.task, "notes.txt"), "w") as fh:
             fh.write("a file a checkout may name\n")
+        # Task branches whose own config makes a plain git pull rebase.
+        cls.cfg_pull, cls.cfg_branch = os.path.join(cls.tmp, "cfg-pull"), os.path.join(cls.tmp, "cfg-branch")
+        for repo, key, value in ((cls.cfg_pull, "pull.rebase", "true"),
+                                 (cls.cfg_branch, "branch.task/example-slug.rebase", "merges")):
+            os.mkdir(repo)
+            git(repo, "init", "-q")
+            git(repo, "commit", "-q", "--allow-empty", "-m", "init")
+            git(repo, "checkout", "-q", "-b", "task/example-slug")
+            git(repo, "config", key, value)
 
     @classmethod
     def tearDownClass(cls):
@@ -554,6 +563,26 @@ class TestGuard5Rebase(GuardCase):
         self.refused("git pull -r origin main", 5, cwd=self.task)
         self.refused("git pull --rebase=merges", 5, cwd=self.task)
         self.passed("git pull --no-rebase origin main", cwd=self.task)
+
+    def test_a_pull_that_rebases_by_config_on_a_task_branch_refused(self):
+        hermetic = dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
+        for command, cwd in (("git checkout task/x && git -c pull.rebase=true pull origin main", self.scratch),
+                             ("git -c pull.rebase=true pull origin main", self.task),
+                             ("git -c pull.rebase pull origin main", self.task),
+                             ("git -c branch.task/example-slug.rebase=interactive pull", self.task),
+                             ("git pull origin main", self.cfg_pull), ("git pull", self.cfg_branch),
+                             ("git -C %s pull" % self.cfg_pull, self.scratch)):
+            self.refused(command, 5, cwd=cwd, env=hermetic)
+        host_config = os.path.join(self.tmp, "host.gitconfig")
+        with open(host_config, "w") as fh:
+            fh.write("[pull]\n\trebase = true\n")
+        self.refused("git pull origin main", 5, cwd=self.task, env=dict(hermetic, GIT_CONFIG_GLOBAL=host_config))
+        for command, cwd in (("git pull origin main", self.task), ("git -c pull.rebase=false pull origin main", self.task),
+                             ("git pull --no-rebase origin main", self.cfg_pull),
+                             ("git -c pull.rebase=false pull", self.cfg_pull),
+                             ("git -c pull.rebase=true pull origin main", self.scratch),
+                             ('cd "$UNKNOWN_DIR" && git pull', self.task)):
+            self.passed(command, cwd=cwd, env=hermetic)
 
     def test_an_unreadable_branch_fails_closed(self):
         self.refused("git -C %s rebase main" % os.path.join(self.tmp, "missing"), 5, cwd=self.tmp)

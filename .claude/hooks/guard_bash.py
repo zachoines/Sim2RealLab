@@ -28,7 +28,7 @@ import sys
 
 MAX_DEPTH = 3
 GIT_TIMEOUT = 2
-READ_LIMIT = 1 << 20
+READ_LIMIT = 256 * 1024
 
 # The attribution forms are assembled from pieces so that this file, and the commits that carry it,
 # never hold them verbatim.
@@ -79,8 +79,6 @@ ENV_RUNNERS = {"conda": {"-n", "--name", "-p", "--prefix", "--cwd"}, "mamba": {"
                "--directory", "--package", "--env-file", "--extra", "--group"}, "poetry": set(), "pipenv": set()}
 SSH_VALUES = set("bcDEeFIiJLlmOoPpQRSWw")
 TEXT_FILTERS = {"cat", "tac", "head", "tail", "tr", "cut", "sort", "uniq", "fold", "fmt", "sed", "awk", "grep"}
-NETWORK_FS = {"nfs", "nfs4", "cifs", "smb3", "smbfs", "sshfs", "fuse.sshfs", "9p", "afs", "ceph", "glusterfs",
-              "fuse.glusterfs", "davfs", "fuse.rclone", "lustre"}
 
 
 # --------------------------------------------------------------------------------------------------- lexer
@@ -385,40 +383,22 @@ class State(object):
         return os.path.normpath(p)
 
 
-_MOUNTS = None
-
-
-def network_path(path):
-    global _MOUNTS
-    if _MOUNTS is None:
-        _MOUNTS = []
-        try:
-            with open("/proc/self/mounts") as fh:
-                for line in fh:
-                    f = line.split()
-                    if len(f) > 2 and f[2] in NETWORK_FS:
-                        _MOUNTS.append(re.sub(r"\\([0-7]{3})", lambda m: chr(int(m.group(1), 8)), f[1]))
-        except OSError:
-            pass
-    return any(path == m or path.startswith(m.rstrip("/") + "/") for m in _MOUNTS)
-
-
 def read_text(state, path):
     """A file's text for guard 1: the content written earlier in the same command, else the file on disk.
-    "" for a missing file; None when it cannot be read (an unknown writer, a network mount, an error)."""
+    "" for a missing file; None when it cannot be read (an unknown writer, over READ_LIMIT, an error). A
+    read that hangs ends at the hook's timeout, which blocks the command."""
     if path is None:
         return None
     if path in state.vfs:
         return state.vfs[path]
-    if network_path(path):
-        return None
     if not os.path.isfile(path):
         return ""
     try:
         with open(path, "rb") as fh:
-            return fh.read(READ_LIMIT).decode("utf-8", "replace")
+            data = fh.read(READ_LIMIT + 1)
     except OSError:
         return None
+    return None if len(data) > READ_LIMIT else data.decode("utf-8", "replace")
 
 
 # --------------------------------------------------------------------------------------------------- walking
@@ -640,7 +620,7 @@ def check_texts(texts, what, state):
     for label, text in texts:
         if text is None:
             state.refuse(1, "attribution", "%s reads %s, which the guard cannot read" % (what, label),
-                         "write the text to a file on local disk and pass that file", HOME_RULE_ATTRIBUTION)
+                         "write the text to a file and pass that file", HOME_RULE_ATTRIBUTION)
             continue
         found = attribution_in(text)
         if found:
@@ -726,7 +706,7 @@ GIT_SAFE = ["--no-pager", "-c", "log.showSignature=false", "-c", "core.fsmonitor
 def run_git(base, extra, args):
     """(returncode, stdout) of a local git call; (None, "") on a timeout or a failure to start. A value
     taken from the command goes after --end-of-options in args, so it is never read as an option."""
-    if base is None or network_path(base):
+    if base is None:
         return None, ""
     try:
         p = subprocess.run(["git"] + GIT_SAFE + ["-C", base] + extra + args, stdout=subprocess.PIPE,
@@ -929,7 +909,7 @@ def guard_gh_api(args, cmd, state):
         doc = "\n".join(t for _, t in texts if t)
         if any(t is None for _, t in texts):
             state.refuse(3, "github-comments", "gh api graphql with a document the guard cannot read",
-                         "pass the query with -f query='...' or from a file on local disk", HOME_RULE_COMMENTS)
+                         "pass the query with -f query='...' or from a file", HOME_RULE_COMMENTS)
         elif re.search(r"\bmutation\b", doc) and re.search(
                 r"\b(?:add|update|submit|delete|minimize)\w*(?:Comment|Review)\w*", doc):
             state.refuse(3, "github-comments", "a GraphQL mutation that writes a comment or review",
@@ -968,8 +948,6 @@ def collects_test_sim(path):
     parts = path.split("/")
     if "test_sim" in parts:
         return True
-    if network_path(path):
-        return False
     return any(os.path.isdir(os.path.join(path, rel))
                for rel in ("test_sim", "strafer_lab/test_sim", "source/strafer_lab/test_sim"))
 

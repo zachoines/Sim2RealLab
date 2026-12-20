@@ -145,6 +145,16 @@ class TestGuard1Attribution(GuardCase):
         self.passed("gh pr create --title t --body-file %s" % self.clean)
         self.passed("gh api -X PATCH repos/{owner}/{repo}/pulls/5 -F body=@%s" % self.clean)
 
+    def test_a_named_file_is_read_up_to_256_kib(self):
+        at_cap, over_cap = os.path.join(self.tmp, "at-cap.md"), os.path.join(self.tmp, "over-cap.md")
+        for path, size in ((at_cap, 256 * 1024), (over_cap, 256 * 1024 + 1)):
+            with open(path, "w") as fh:
+                fh.write("x" * size)
+        self.passed("gh pr create --title t --body-file %s" % at_cap)
+        self.passed("git commit -F %s" % at_cap)
+        self.assertIn("cannot read", self.refused("gh pr create --title t --body-file %s" % over_cap, 1))
+        self.refused("git commit -F %s" % over_cap, 1)
+
     def test_a_file_written_earlier_in_the_same_command(self):
         msg = os.path.join(self.tmp, "fresh.txt")
         self.refused("cat > %s <<'EOF'\nfix: y\n\n%s\nEOF\ngit commit -F %s" % (msg, CO_AUTHOR, msg), 1)

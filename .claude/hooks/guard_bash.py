@@ -352,9 +352,9 @@ def commands(tokens):
 class State(object):
     """What the walk knows: the directory and the pushd stack (dirs); the variables assigned so far (env
     holds a value only when it is known exactly; texts holds every assigned name's text for guard 1, None
-    when unreadable); the files written so far (vfs); and the shared results. out["subs"] keeps the state
-    each command substitution was walked in, by the id of its tokens; out["switches"] the branch switches
-    so far, each as (repository key, switch_target)."""
+    when unreadable); the files written so far (vfs); and the shared results. out["subs"] keeps each command
+    substitution's tokens and the state it was walked in, by the id of its tokens (holding the tokens keeps
+    that id from being reused); out["switches"] the branch switches so far, as (repository key, target)."""
 
     def __init__(self, cwd, scratch, depth=0, remote=False, env=None, texts=None, vfs=None, out=None, dirs=None):
         self.cwd, self.scratch, self.depth, self.remote = cwd, scratch, depth, remote
@@ -590,9 +590,10 @@ def producer_text(cmd, state):
 def sub_output(toks, state):
     """What a command substitution prints, where its last command's output follows from its arguments,
     files or stdin, or it is bash's $(< file); else None."""
-    child, cmds = state.out["subs"].get(id(toks)), commands(toks)
-    if child is None or not cmds:
+    walked, cmds = state.out["subs"].get(id(toks)), commands(toks)
+    if walked is None or walked[0] is not toks or not cmds:
         return None
+    child = walked[1]
     last = cmds[-1]
     if not last.words and [r.op for r in last.redirs] == ["<"]:
         text = read_text(child, child.path(last.redirs[0].target))
@@ -667,7 +668,7 @@ def analyze(cmd, state):
             state.out["error"] = "nested past depth %d" % MAX_DEPTH
         else:
             walk(sub, child)
-            state.out["subs"][id(sub)] = child
+            state.out["subs"][id(sub)] = (sub, child)
     words = list(cmd.words)
     while words:
         v = words[0].value

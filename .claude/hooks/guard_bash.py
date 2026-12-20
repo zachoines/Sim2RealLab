@@ -493,6 +493,9 @@ def strip_wrappers(argv, state, info, nested=True):
                         parse_and_walk(argv[k + 1], state.child())
                     return []
                 k += 1
+            if k < len(argv) and basename(argv[k]) == "kit_boot_watchdog.sh":
+                argv = argv[k:]
+                continue
             info["shell"] = True
             return argv
         if a0 == "eval":
@@ -1125,17 +1128,33 @@ PYTEST_VALUES = {"-k", "-m", "-p", "-o", "-c", "-W", "-n", "-r", "--rootdir", "-
                  "--reruns", "--durations-min", "--cache-clear-dir"}
 
 
+PYTHON = re.compile(r"^(?:python[0-9.]*|pypy[0-9.]*|isaaclab\.sh)$")
+
+
 def pytest_args(argv):
-    for k, a in enumerate(argv):
-        name = basename(a)
-        if k == 0 and name in ("pytest", "py.test", "pytest-3"):
-            return argv[1:]
-        if a == "-m" and k + 1 < len(argv) and argv[k + 1] == "pytest":
-            return argv[k + 2:]
-        if a == "-mpytest":
-            return argv[k + 1:]
-        if name in ("pytest", "py.test") and k > 0 and argv[k - 1] == "run":
-            return argv[k + 1:]
+    """pytest's arguments when the command runs pytest: as the command, as <tool> run pytest, or as -m pytest
+    given to a Python interpreter or the isaaclab.sh launcher (or a variable naming one); else None."""
+    name = basename(argv[0])
+    if name in ("pytest", "py.test", "pytest-3"):
+        return argv[1:]
+    if len(argv) > 2 and argv[1] == "run" and basename(argv[2]) in ("pytest", "py.test"):
+        return argv[3:]
+    if not (PYTHON.match(name) or argv[0].startswith("$")):
+        return None
+    i = 1
+    while i < len(argv) and argv[i].startswith("-") and not argv[i].startswith("--"):
+        a = argv[i]
+        for k, ch in enumerate(a[1:], 1):
+            if ch == "m":
+                module, rest = (a[k + 1:], argv[i + 1:]) if k + 1 < len(a) else (
+                    argv[i + 1] if i + 1 < len(argv) else "", argv[i + 2:])
+                return rest if module in ("pytest", "py.test") else None
+            if ch == "c":
+                return None
+            if ch in "WXQ":
+                i += 1 if k + 1 == len(a) else 0
+                break
+        i += 1
     return None
 
 
@@ -1185,10 +1204,23 @@ def guard_pytest(argv, state, info):
 
 # --------------------------------------------------------------------------------------------------- guards 4, 6
 
+KILL_VALUES = set("uUgGPstFdOrq")  # pkill's and pgrep's short options that take a value
+
+
 def guard_kill(argv, state):
-    for a in argv[1:]:
-        if a == "--full" or (a.startswith("-") and not a.startswith("--") and "f" in a[1:]
-                             and re.match(r"^-[A-Za-z0-9]+$", a)):
+    i = 1
+    while i < len(argv):
+        a, full = argv[i], argv[i] == "--full"
+        if a.startswith("-") and not a.startswith("--"):
+            for k, ch in enumerate(a[1:], 1):
+                if ch == "f":
+                    full = True
+                    break
+                if ch in KILL_VALUES:
+                    i += 1 if k + 1 == len(a) else 0
+                    break
+        i += 1
+        if full:
             state.refuse(4, "pattern-kill", "%s with -f matches every command line holding the pattern, the "
                          "invoking shell's own included" % basename(argv[0]),
                          "kill <pid> recorded at launch; kill -INT -- -<pgid> for the watchdog's child process "

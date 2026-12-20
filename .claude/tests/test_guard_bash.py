@@ -305,6 +305,20 @@ class TestGuard2TestSim(GuardCase):
         self.refused("popd && pytest -q", 2)
         self.passed('cd "$WT" && python -m pytest source/strafer_lab/tests -q')
 
+    def test_only_a_pytest_run_counts(self):
+        for command in ("git commit -m pytest", "git stash push -m pytest", "echo -m pytest",
+                        "python3 tools/check_transient_refs.py -m pytest"):
+            self.passed(command)
+        self.refused("python3 -X dev -m pytest source/strafer_lab/test_sim/env", 2)
+        self.refused("python3 -Bm pytest source/strafer_lab/test_sim/env", 2)
+        self.refused("uv run pytest source/strafer_lab/test_sim/env", 2)
+
+    def test_the_watchdog_run_by_a_shell_counts(self):
+        self.passed("bash tools/kit_boot_watchdog.sh --log x.log -- python -m pytest source/strafer_lab/test_sim/env "
+                    "--junit-xml=x.xml")
+        self.refused("bash tools/kit_boot_watchdog.sh --log x.log -- python -m pytest source/strafer_lab/test_sim/env",
+                     2)
+
     def test_runner_and_kit_free_suites_pass(self):
         self.passed("$ISAACLAB -p source/strafer_lab/run_tests.py env")
         self.passed("python -m pytest source/strafer_lab/tests/")
@@ -375,6 +389,13 @@ class TestGuard4PatternKill(GuardCase):
         for command in ("kill -INT 12345", "kill -INT -- -4242", "pgrep -x python3", "ps -o pgid= --ppid 77",
                         "ps aux | awk -v p=\"$P\" 'index($0,p) && !/awk/'", "pkill -x python3"):
             self.passed(command)
+
+    def test_an_option_value_is_not_read_as_flags(self):
+        for command in ("pkill -ufoo bar", "pkill -u foo bar", "pgrep -Fbuild/foo.pid", "pgrep -d, -x foo",
+                        "pkill -SIGTERM -x foo"):
+            self.passed(command)
+        for command in ("pkill -fu foo bar", "pkill -u foo -f bar", "pgrep -u foo -lf bar"):
+            self.refused(command, 4)
 
 
 class TestGuard5Rebase(GuardCase):

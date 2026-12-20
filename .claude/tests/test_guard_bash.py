@@ -6,6 +6,7 @@ guard 6 exits 0 with an additionalContext warning on stdout.
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -379,6 +380,32 @@ class TestNoFalsePositives(GuardCase):
     def test_corpus_passes(self):
         for command in self.CORPUS:
             self.passed(command)
+
+
+class TestPackageCommandsPass(GuardCase):
+    """Every command block the package teaches passes the guard, with its <placeholders> filled in. A block
+    whose first line is '# in Sim2RealLab-...' runs in that repository, on main: it runs in a scratch one."""
+
+    def blocks(self):
+        out = subprocess.run(["git", "-C", ROOT, "ls-files", "CLAUDE.md", ".claude"], stdout=subprocess.PIPE,
+                             check=True).stdout.decode().split()
+        for rel in (p for p in out if p.endswith(".md")):
+            with open(os.path.join(ROOT, rel), encoding="utf-8") as fh:
+                text = fh.read()
+            for m in re.finditer(r"(?m)^\s*```(?:bash|sh)?\s*\n(.*?)^\s*```\s*$", text, re.S):
+                yield rel, re.sub(r"<[^<>\s]+>", "x", m.group(1))
+
+    def test_blocks_pass(self):
+        other = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, other)
+        git(other, "init", "-q")
+        count = 0
+        for rel, block in self.blocks():
+            count += 1
+            cwd = other if re.match(r"\s*#\s*in\s+Sim2RealLab-", block) else ROOT
+            rc, out, err = run_guard(block, cwd=cwd)
+            self.assertEqual((rc, out), (0, ""), "%s: a command block the guard stops:\n%s\n%s" % (rel, block, err))
+        self.assertGreater(count, 0)
 
 
 class TestPackageTextsPassGuard1(GuardCase):

@@ -80,7 +80,8 @@ Not titles: process verbs (escalate, adjudicate, re-validate, hand
 back), verdicts with no change named ("X stands permanently"),
 epic/arm tokens, dates.
 
-**Body.** Five sections, all present (a one-line section is fine):
+**Body.** Five sections, all present (a one-line section is fine), and
+one line between Evidence and Scope:
 
 - `## Summary` — the defect or gap, the change, the mechanism. Present
   tense, third person, self-contained.
@@ -89,6 +90,10 @@ epic/arm tokens, dates.
   welcome (`## Test plan` remains an accepted name for code PRs).
   Measurement dates are fine; work sessions are not characters in the
   story. Digests and other repositories' commits stay in References.
+- `Skills used: <skill>, <skill>` — one line on its own after Evidence:
+  the skills and registered tools of the Claude Code package
+  (`.claude/skills/`) that the work invoked, or `Skills used: none`. It is
+  not a References line; the task repository's skill ledger reads it.
 - `## Scope` — what is deliberately untouched, defaults changed,
   rollback lever, known residuals.
 - `## Docs` — the guides and context modules the change touched

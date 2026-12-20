@@ -1,0 +1,58 @@
+---
+name: merge-pr
+description: Merge a main-repository pull request on the maintainer's go — comments resolved, base on main, main taken by merge and never by rebase, the gates rerun, a check that the merge brought only main's changes, an explicit push, and gh pr merge --merge.
+when_to_use: Only when invoked as /merge-pr <n> by the maintainer, or by a launch prompt that starts with /merge-pr <n>, after the maintainer's go for that pull request.
+disable-model-invocation: true
+---
+# Merge a PR
+
+**Area:** `any`. **Component:** none. **Relevance trigger:** condition: the work has a main-repository PR.
+
+Runs only as a typed `/merge-pr <n>`, or a launch prompt that starts with it, and counts as used only when
+invoked. Task-repository PRs are merged by the maintainer unless the go names them.
+
+## 0. Preconditions (stop if one is missing)
+
+1. The maintainer's go names this PR.
+2. Every inline comment is read and answered in the body or the code (read only; never a reply):
+
+```bash
+gh pr view <n> --json state,baseRefName,headRefName,headRefOid,mergeable
+gh pr view <n> --comments
+gh api --method GET repos/{owner}/{repo}/pulls/<n>/comments --paginate
+```
+
+3. The task-repository PR that ships the brief is open, and each body names the other.
+4. An independent code review of the final head ran, and its findings are fixed or answered in the body.
+
+## 1. Base on main, main by merge
+
+```bash
+gh api -X PATCH repos/{owner}/{repo}/pulls/<n> -f base=main      # only if the base is not main
+git -C <worktree> fetch origin
+git -C <worktree> diff $(git -C <worktree> merge-base origin/main HEAD) HEAD > <before.diff>
+git -C <worktree> merge origin/main                               # never a rebase of a task/ branch
+git -C <worktree> diff origin/main HEAD > <after.diff>
+cmp <before.diff> <after.diff>                                    # the PR's own change is unchanged
+```
+
+A difference means the merge changed the PR's diff (a conflict resolved, or main touched the same lines):
+name each hunk in the body before going on.
+
+## 2. The gates again, on the merged head
+
+- The suites and checks the PR's Evidence names, rerun: at least `make test-claude`, `CUDA_VISIBLE_DEVICES=
+  make test-lab-pure` for sim-area work, and `make docs-check TASKS_CLONE=<path> ARTIFACTS_CLONE=<path>`.
+- Composition goldens, contracts and shared values the PR touched still hold.
+- Quote each count from the run's output.
+
+## 3. Push, read back, merge
+
+```bash
+git -C <worktree> push origin task/<slug>
+gh pr view <n> --json baseRefName,headRefOid,mergeable          # base main, head = the pushed commit
+gh pr merge <n> --merge                                          # a merge commit; never squash or rebase
+gh pr view <n> --json state,mergeCommit
+```
+
+No body or subject flags on the merge: the default merge message carries no attribution.

@@ -18,15 +18,16 @@ stalled boot is obvious and cheap to re-run.
 
 # Run test cases
 ```bash
-# One command per host — auto-dispatches (DGX -> test-dgx, Jetson -> test-jetson)
+# One command per host — auto-dispatches (Isaac Lab found -> test-sim, colcon found -> test-jetson)
 make test
 
-# DGX e2e: autonomy + vlm + lab. SKIP_KIT=1 swaps the ~40-min Kit suite for
-# the fast pure-Python lab half.
-make test-dgx
-SKIP_KIT=1 make test-dgx
+# Sim host: env-check + docs-check + test-claude + autonomy + vlm + lab, more
+# than the Kit suites. SKIP_KIT=1 swaps the ~40-min Kit suite for the fast
+# pure-Python lab half.
+make test-sim
+SKIP_KIT=1 make test-sim
 
-# Jetson e2e: autonomy + ros + driver
+# Jetson: env-check + docs-check + test-claude + autonomy + ros + driver
 make test-jetson
 
 # Individual suites
@@ -271,7 +272,7 @@ $ISAACLAB -p source/strafer_lab/scripts/play_strafer_navigation.py \
 ## Bench inference latency on an exported artifact
 Reports median / p95 / p99 over 1000 iterations on a synthetic obs.
 ```bash
-# DGX (CPU EP) -- regression check on the export toolchain.
+# Sim host (CPU EP) -- regression check on the export toolchain.
 python source/strafer_lab/scripts/benchmark_policy.py --model models/strafer_nocam_v0.pt --iters 1000
 
 # Jetson (TRT EP preferred, then CUDA, then CPU fallback) -- run after rsync.
@@ -286,24 +287,25 @@ python3 source/strafer_lab/scripts/benchmark_policy.py \
 
 # Full-stack sim-in-the-loop autonomy
 
-End-to-end orchestration: DGX runs the VLM + planner + Isaac Sim
-bridge, Jetson runs the autonomy stack, the operator
+End-to-end orchestration: the services host runs the VLM + planner, the
+sim host the Isaac Sim bridge (one machine may fill both roles), the Jetson
+runs the autonomy stack, the operator
 workstation connects Foxglove Studio over an SSH tunnel for live
 visual debugging.
 
-## DGX shell A — VLM grounding service
+## Services host shell A — VLM grounding service
 ```bash
 source env_setup.sh
 make serve-vlm
 ```
 
-## DGX shell B — LLM planner service
+## Services host shell B — LLM planner service
 ```bash
 source env_setup.sh
 make serve-planner
 ```
 
-## DGX shell C — Isaac Sim bridge
+## Sim host shell C — Isaac Sim bridge
 ```bash
 source env_setup.sh
 make sim-bridge          # headless (daily-driver, ~85 ms/loop faster)
@@ -434,7 +436,7 @@ $STRAFER_INFINIGEN_PYTHON /tmp/sim_bridge_bench/bench.py
 
 ## Watch the sim from another machine — Isaac Sim livestream
 
-With a display on the DGX, `make sim-bridge-gui` opens the viewport, and
+With a display on the sim host, `make sim-bridge-gui` opens the viewport, and
 `play_strafer_navigation.py --viz kit` does the same against a checkpoint. Everything below
 is for a headless boot viewed from elsewhere.
 
@@ -443,7 +445,7 @@ an SSH tunnel. The RTSP server ships in the Isaac Sim extension cache but the Is
 apps do not load it, so it has to be enabled and selected.
 
 ```bash
-# on the DGX — any AppLauncher script takes these
+# on the sim host — any AppLauncher script takes these
 tools/kit_boot_watchdog.sh --label gui -- \
   "$ISAACLAB" -p <script> --livestream 2 \
   "--kit_args=--enable omni.kit.livestream.rtsp \
@@ -452,7 +454,7 @@ tools/kit_boot_watchdog.sh --label gui -- \
 
 ```bash
 # on the viewing machine
-ssh -L 47998:localhost:47998 <dgx>
+ssh -L 47998:localhost:47998 <sim-host>
 ffplay -rtsp_transport tcp rtsp://localhost:47998/stream
 vlc --rtsp-tcp rtsp://localhost:47998/stream
 ```

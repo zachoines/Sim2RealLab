@@ -1,7 +1,7 @@
 # Repo topology
 
 The end-to-end stack runs on the robot and on one or more off-robot hosts on
-the same LAN, sharing one git repository. The robot and the bridge host must
+the same LAN, sharing one git repository. The robot host and the sim host must
 agree on `ROS_DOMAIN_ID` and `RMW_IMPLEMENTATION` to discover each other's ROS
 topics.
 
@@ -9,21 +9,21 @@ topics.
 
 | Role | Platform | What runs here |
 |------|----------|----------------|
-| **Simulation and training** | Linux, aarch64 or x86_64, with an NVIDIA GPU | Isaac Sim, ROS 2 sim bridge, RL training |
-| **Services** | Linux aarch64 with an NVIDIA GPU and a system CUDA 13 (the `.venv_vlm` recipe), reachable from the robot over the LAN | VLM service, LLM planner |
-| **Robot** | Jetson Orin NX 16 GB | RTAB-Map, Nav2, executor (`strafer-executor`), goal-projection service, on-robot ROS bringup |
+| **Sim host** | Linux, aarch64 or x86_64, with an NVIDIA GPU | Isaac Sim, ROS 2 sim bridge, RL training |
+| **Services host** | Linux aarch64 with an NVIDIA GPU and a system CUDA 13 (the `.venv_vlm` recipe), reachable from the robot over the LAN | VLM service, LLM planner |
+| **Robot host** | Jetson Orin NX 16 GB | RTAB-Map, Nav2, executor (`strafer-executor`), goal-projection service, on-robot ROS bringup |
 
 One host may hold more than one role. Addresses are set per installation, not
 here: the executor reaches the services at `VLM_URL` and `PLANNER_URL`.
 
-ROS 2 distro: **Humble** on the robot and the bridge host.
+ROS 2 distro: **Humble** on the robot host and the sim host.
 DDS: `rmw_cyclonedds_cpp` (cross-host discovery; FastDDS shared-memory
 default doesn't span machines).
-ROS domain ID: **42** (any value works as long as the robot and the
-bridge host agree).
+ROS domain ID: **42** (any value works as long as the robot host and the
+sim host agree).
 
 **The sim-bridge camera streams cross a bandwidth-constrained link between the
-bridge host and the robot, and that link is a design constraint rather than a
+sim host and the robot host, and that link is a design constraint rather than a
 detail.** DDS data on it is carried **unicast per subscribing process**, so a
 camera topic's wire cost multiplies with the number of remote subscribers
 instead of being shared — adding a remote subscriber to a camera topic spends
@@ -60,8 +60,8 @@ else refers to it by role.
 | `.venv_vlm` | venv | 3.12 | The VLM + LLM-planner services and their test suites | CUDA torch 2.11 (`+cu128`, with the NVRTC swap), transformers 5.x, `strafer_vlm`, `strafer_autonomy` |
 | `env_infinigen` | conda | 3.11 | Infinigen procedural scene generation only | source-built `bpy==4.2.0`, Infinigen 1.19.x (editable, `--no-deps`) |
 
-Each simulation and training host carries the Isaac Lab env, and the services
-host `.venv_vlm`; `env_infinigen` is needed only where scenes are generated.
+Each sim host carries the Isaac Lab env, and the services host
+`.venv_vlm`; `env_infinigen` is needed only where scenes are generated.
 
 **Why separate — each split is forced, not incidental:**
 
@@ -109,12 +109,12 @@ Sim2RealLab/
 │   ├── strafer_lab/         # Isaac Sim envs, RL policies, ROS 2 sim bridge
 │   ├── strafer_autonomy/    # planner + executor + clients (Python-only)
 │   ├── strafer_ros/         # all ROS 2 packages: bringup, slam, nav, perception, msgs
-│   ├── strafer_vlm/         # VLM service (DGX-side HTTP)
+│   ├── strafer_vlm/         # VLM service (HTTP, on the services host)
 │   └── strafer_shared/      # cross-host shared constants + utilities
 ├── docs/                    # design + task briefs + perf doc + cheatsheet
 ├── env_setup.sh             # source me first
 ├── .env / .env.example      # operator-tuned host paths
-├── Makefile                 # targets: test-dgx, sim-bridge, sim-bridge-gui, serve-vlm, serve-planner
+├── Makefile                 # targets: test-sim, sim-bridge, sim-bridge-gui, serve-vlm, serve-planner
 └── logs/                    # rsl_rl runs, scene-gen output, etc. (gitignored)
 ```
 

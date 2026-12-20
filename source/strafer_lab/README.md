@@ -444,7 +444,7 @@ python -c "import strafer_lab; import gymnasium as gym; \
   print([e for e in gym.envs.registry if 'Strafer' in e])"
 ```
 
-### Train a PPO policy (DGX / Linux)
+### Train a PPO policy (sim host, Linux)
 
 ```bash
 cd ~/Workspace/Sim2RealLab
@@ -553,7 +553,7 @@ prep chain lives under `scripts/retired/` for reference only.
 ```bash
 source env_setup.sh
 
-# Manual / Nav2 mode: DGX publishes simulated sensors, Jetson drives via Nav2
+# Manual / Nav2 mode: the sim host publishes simulated sensors, the Jetson drives via Nav2
 isaaclab -p source/strafer_lab/scripts/run_sim_in_the_loop.py
 
 # LeRobot v3 dataset capture (harness submits missions to the Jetson;
@@ -610,7 +610,7 @@ $ISAACLAB -p source/strafer_lab/run_tests.py noise_models depth_noise imu sensor
 
 Available suites: `terminations`, `events`, `commands`, `observations`, `curriculums`, `rewards`, `sensors`, `actions`, `env`, `noise_models`, `depth_noise`, `imu`, `obs_dump`, `camera_jitter`, `command_markers`.
 
-Full run takes ~30-45 min on DGX Spark (noise_models alone is ~15 min). The wrapper runs suites that need process isolation (`depth_noise`, `rewards`, `imu`) in separate subprocesses because Isaac Sim's `SimulationContext` is a singleton.
+Full run takes ~30-45 min on an aarch64 sim host (noise_models alone is ~15 min). The wrapper runs suites that need process isolation (`depth_noise`, `rewards`, `imu`) in separate subprocesses because Isaac Sim's `SimulationContext` is a singleton.
 
 Plain-Python tool tests run from `.venv_vlm` via the namespace stub:
 

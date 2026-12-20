@@ -287,7 +287,7 @@ carry the same mount.
 > on `0.0.0.0:7447`. It uses `restart: "no"` deliberately so it does not
 > auto-resurrect that exposure across reboots — start it only when you need
 > remote access. **Zenoh is a remote-workstation convenience, NOT the
-> DGX↔robot sim transport**: the A/B experiments run wired-LAN CycloneDDS; nobody
+> sim host↔robot host transport**: the A/B experiments run wired-LAN CycloneDDS; nobody
 > bridges 461 KB depth over WiFi TCP mid-experiment.
 
 ## Sim-in-the-loop (no hardware, no GPU)
@@ -299,7 +299,7 @@ Nav2 → goal_projection → executor → foxglove) in one `strafer-cpu` contain
 consuming the Isaac Sim bridge over CycloneDDS. Backend is `nav2`, so no GPU.
 The sim lane's `sim.env` names the GPU image only as a pointer — there is **no
 sim GPU service** (a DEPTH policy on the CPU image would run ~84 ms vs the 33 ms
-budget); the DGX↔robot A/B sessions don't need it.
+budget); the sim host↔robot host A/B sessions don't need it.
 
 ## Notes
 - `nvidia-ctk --set-as-default` changes the host's **default** docker runtime

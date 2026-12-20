@@ -29,7 +29,8 @@ and defeats the point of small, independently-mergable PRs.
 
 ## Workflow per task
 
-1. Pick a brief whose `**Owner:**` matches your lane.
+1. Pick a brief by its `**Area:**`, the work areas of
+   [`ownership-boundaries.md`](ownership-boundaries.md).
 2. `git checkout main && git pull`.
 3. `git checkout -b task/<brief-slug>` matching the brief's `**Branch:**`.
 4. Work the brief. Commit per the rules in

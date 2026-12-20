@@ -59,10 +59,13 @@ specific bug, or behavior that would surprise a reader.
   during full bringup + TRT build`). Keep the *functional* fact the code
   depends on (a payload size, a drop mechanism, a kernel clamp); the
   story of which node starved on which day goes to the brief.
-- Specific workstation hardware. `DGX` is banned in source/config/test;
-  `Jetson` is fine — it is the platform `strafer_ros` targets and the one
-  meaningful hardware distinction. Sensor / chassis part names (`D555`,
-  RoboClaw) are facts about the code and are fine.
+- Specific off-robot hardware: a host's name or address, or an off-robot
+  machine's product name. Name the host's role instead: the sim host, the
+  services host, the robot host. Docs follow the same rule and name a product
+  only as the platform class Isaac Sim supports. `Jetson` is fine — it is the
+  platform `strafer_ros` targets and the one meaningful hardware
+  distinction. Sensor / chassis part names (`D555`, RoboClaw) are facts
+  about the code and are fine.
 
 **Why:** comments rot. Architecture prose that names absent files,
 knobs, or briefs goes stale silently and misleads the next reader.
@@ -102,7 +105,7 @@ kind of rot.
 strings, and test titles must not reference transient project
 artifacts.** Banned phrasing:
 
-- `Task N`, `DGX Task N`, `Jetson Task N`, `post-Task-N`.
+- `Task N`, alone or after a host's name (`Jetson Task N`), and `post-Task-N`.
 - `Phase 15`, `phase_15`, `PHASE_15_*.md`, install validation
   phases (`Phase A1`, `Phase B4`, ...).
 - `Phase 1` / `Phase 2` used to label workstream splits.
@@ -226,7 +229,7 @@ briefs, READMEs).
 
 ## Script and tool placement
 
-Workstation/DGX-side, non-test Python belongs to a **package**, never to a
+Off-robot, non-test Python belongs to a **package**, never to a
 top-level dir. There is no `Scripts/` (capital-S) for Python. Decide a
 file's home with two questions:
 
@@ -281,7 +284,7 @@ cross-cutting summary, that section is canonical.
 The stamp at the top of the moved brief:
 
 ```
-**Status:** Shipped <YYYY-MM-DD> in `<ship-commit>` (<host>).
+**Status:** Shipped <YYYY-MM-DD> in `<ship-commit>` (<area>).
 **PR:** <github-pr-url>
 **Follow-ups:** [`<follow-up.md>`](../../active/<epic>/<follow-up.md>) — short hook.
 ```
@@ -290,7 +293,9 @@ The stamp at the top of the moved brief:
 lands the substantive change), not the merge commit — the merge
 commit doesn't exist at PR-creation time, and stamping it was the
 recurring "backfill the SHA after merge" step that kept getting
-forgotten. `<host>` is `DGX`, `Jetson`, or `Either`. `<follow-up.md>`
+forgotten. `<area>` is the brief's `**Area:**`: one work area, or two
+joined by ` + `, the primary first
+([`ownership-boundaries.md`](ownership-boundaries.md)). `<follow-up.md>`
 is optional. The `**PR:**` line is mandatory for work that landed via
 the [task → branch → PR convention](branching-and-prs.md); omit it
 only for briefs whose work pre-dates that convention. Historical

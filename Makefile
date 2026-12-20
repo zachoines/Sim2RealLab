@@ -14,7 +14,7 @@ CONDA_ROOT ?= $(HOME)/miniconda3
 CONDA_ENV ?= env_isaaclab3
 
 .PHONY: build test test-unit test-driver test-ros test-autonomy test-vlm test-sim test-dgx test-jetson test-lab test-lab-pure \
-        test-claude lint lint-fix format format-check clean kill \
+        test-claude claude-guard-install lint lint-fix format format-check clean kill \
         launch launch-nav launch-autonomy launch-sim images up teleop submit submit-deploy down clean-map \
         env-sync env-check docs-check \
         install-tools udev serve-vlm serve-planner check-nvrtc help \
@@ -89,6 +89,31 @@ test-driver: ## strafer_driver unit tests — native ROS if present, else in str
 
 test-claude: ## The Claude Code package's tests: the Bash guard, the package limits and the component map (stdlib only, no Kit)
 	@python3 -m unittest discover -s .claude/tests -p 'test_*.py'
+
+# The copy of the Bash guard that a host's user settings call, for sessions that start outside a checkout.
+# It is taken from GUARD_REF, checked as the hook runs it, and renamed into place, so a running session
+# never reads a partial or unchecked file. User settings are not touched.
+GUARD_REF ?= origin/main
+
+claude-guard-install: ## Install the Bash guard at GUARD_REF (default origin/main) as ~/.claude/hooks/guard_bash.py: checked first, then renamed into place; edits no settings
+	@dest="$(HOME)/.claude/hooks/guard_bash.py"; \
+	mkdir -p "$$(dirname "$$dest")" || exit 1; \
+	tmp="$$(mktemp "$$dest.XXXXXX")" || exit 1; \
+	trap 'rm -f "$$tmp"' EXIT; \
+	git show "$(GUARD_REF):.claude/hooks/guard_bash.py" > "$$tmp" || { \
+		echo "[claude-guard-install] cannot read .claude/hooks/guard_bash.py at $(GUARD_REF)"; exit 1; }; \
+	hook() { printf '{"tool_name":"Bash","tool_input":{"command":"%s"}}' "$$2" | \
+		sh -c 'python3 "$$1" || exit 2' sh "$$1" >/dev/null 2>&1; echo $$?; }; \
+	[ "$$(hook "$$tmp" true)" = 0 ] || { echo "[claude-guard-install] the guard does not let 'true' run"; exit 1; }; \
+	[ "$$(hook "$$tmp" 'gh pr comment 1 --body x')" = 2 ] || { \
+		echo "[claude-guard-install] the guard does not refuse gh pr comment"; exit 1; }; \
+	[ "$$(hook "$$tmp.missing" true)" = 2 ] || { \
+		echo "[claude-guard-install] the hook command does not block when the script is missing"; exit 1; }; \
+	chmod 644 "$$tmp" && mv -f "$$tmp" "$$dest" || exit 1; \
+	trap - EXIT; \
+	echo "[claude-guard-install] checked: true -> 0, gh pr comment -> 2, missing script -> 2"; \
+	echo "[claude-guard-install] installed from $(GUARD_REF) at $$(git rev-parse --short "$(GUARD_REF)")"; \
+	sha256sum "$$dest"
 
 test-sim: ## Sim-area umbrella — env-check + docs-check + test-claude + autonomy + vlm + lab, each in its env; more than the Kit suites under test_sim/. SKIP_KIT=1 swaps the heavy Kit suite for the fast pure-Python lab half.
 	@rc=0; \

@@ -16,8 +16,7 @@ This test catches:
 No simulation needed — purely inspects config dataclass attributes.
 
 Usage:
-    cd source/strafer_lab
-    isaaclab -p -m pytest test_sim/env/test_obs_contract.py -v
+    $ISAACLAB -p source/strafer_lab/run_tests.py env
 """
 
 import math

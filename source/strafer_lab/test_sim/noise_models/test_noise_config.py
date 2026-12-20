@@ -10,8 +10,7 @@ These tests validate general noise model behavior:
 - Noise is unbiased (zero mean)
 
 Usage:
-    cd source/strafer_lab
-    isaaclab -p -m pytest test_sim/noise_models/test_noise_config.py -v
+    $ISAACLAB -p source/strafer_lab/run_tests.py noise_models
 """
 
 import numpy as np

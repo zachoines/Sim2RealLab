@@ -13,8 +13,7 @@ These tests verify:
 3. The function does not crash and updates PhysX material properties.
 
 Usage:
-    cd source/strafer_lab
-    isaaclab -p -m pytest test_sim/actions/test_events.py -v
+    $ISAACLAB -p source/strafer_lab/run_tests.py actions
 
 NOTE: Uses the shared ``action_env`` fixture from ``test_sim/actions/conftest.py``.
 """

@@ -1,0 +1,457 @@
+"""The Bash guard, black-box: each case is a hook payload on the script's stdin, read back by exit code.
+
+Kit-free and standard library only (make test-claude). Exit 2 is a refusal and 0 lets the command run;
+guard 6 exits 0 with an additionalContext warning on stdout.
+"""
+import hashlib
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+GUARD = os.path.join(ROOT, ".claude", "hooks", "guard_bash.py")
+
+# The attribution forms, assembled so that this file does not carry them verbatim either.
+CO_AUTHOR = "Co-" + "Authored-By: Someone <someone@example.com>"
+SESSION_TRAILER = "Claude" + "-Session: https://example.com/x"
+SESSION_URL = "https://claude" + ".ai/code/" + "session_" + "0123abcd"
+ROBOT_FOOTER = "\U0001F916 " + "Generated with" + " [Claude Code](https://example.com)"
+CLAUDE_FOOTER = "Generated with" + " Claude Code"
+
+
+def run_guard(command, cwd=None, scratch=None, tool="Bash", raw=None, script=GUARD):
+    payload = {"tool_name": tool, "tool_input": {"command": command}, "cwd": cwd or ROOT,
+               "hook_event_name": "PreToolUse"}
+    if scratch:
+        payload["scratchpad_dir"] = scratch
+    data = raw if raw is not None else json.dumps(payload)
+    p = subprocess.run([sys.executable, script], input=data.encode("utf-8"), stdout=subprocess.PIPE,
+                       stderr=subprocess.PIPE, cwd=cwd or ROOT, timeout=60)
+    return p.returncode, p.stdout.decode("utf-8"), p.stderr.decode("utf-8")
+
+
+def git(repo, *args):
+    subprocess.run(["git", "-C", repo, "-c", "user.name=Test", "-c", "user.email=test@example.com",
+                    "-c", "init.defaultBranch=main", "-c", "commit.gpgsign=false"] + list(args),
+                   check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+class GuardCase(unittest.TestCase):
+    maxDiff = None
+
+    def refused(self, command, guard, **kw):
+        rc, out, err = run_guard(command, **kw)
+        self.assertEqual(rc, 2, "not refused: %r\nstderr: %s" % (command, err))
+        self.assertIn("guard %d " % guard, err, command)
+        self.assertIn("Use instead:", err, command)
+        self.assertIn("Rule:", err, command)
+        return err
+
+    def passed(self, command, **kw):
+        rc, out, err = run_guard(command, **kw)
+        self.assertEqual(rc, 0, "refused: %r\nstderr: %s" % (command, err))
+        self.assertEqual(out, "", "warned: %r\n%s" % (command, out))
+
+
+class TestInput(GuardCase):
+    def test_unreadable_json_fails_closed(self):
+        rc, _, err = run_guard(None, raw="{not json")
+        self.assertEqual(rc, 2)
+        self.assertIn("guard internal error", err)
+
+    def test_json_that_is_not_an_object_fails_closed(self):
+        self.assertEqual(run_guard(None, raw="[1, 2]")[0], 2)
+
+    def test_a_command_that_is_not_a_string_fails_closed(self):
+        self.assertEqual(run_guard(None, raw=json.dumps({"tool_name": "Bash", "tool_input": {}}))[0], 2)
+
+    def test_other_tools_pass(self):
+        self.assertEqual(run_guard("gh pr comment 5 --body x", tool="Edit")[0], 0)
+
+    def test_empty_command_passes(self):
+        self.passed("")
+
+
+class TestGuard1Attribution(GuardCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.mkdtemp()
+        cls.clean = os.path.join(cls.tmp, "clean.md")
+        cls.dirty = os.path.join(cls.tmp, "dirty.md")
+        with open(cls.clean, "w") as fh:
+            fh.write("## Summary\nThe change.\n")
+        with open(cls.dirty, "w") as fh:
+            fh.write("## Summary\nThe change.\n\n%s\n" % ROBOT_FOOTER)
+        cls.repo = os.path.join(cls.tmp, "repo")
+        os.mkdir(cls.repo)
+        git(cls.repo, "init", "-q")
+        git(cls.repo, "commit", "-q", "--allow-empty", "-m", "fix: x\n\n" + CO_AUTHOR)
+        git(cls.repo, "tag", "dirty")
+        git(cls.repo, "commit", "-q", "--allow-empty", "-m", "fix: y")
+        git(cls.repo, "tag", "clean")
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.tmp)
+
+    def test_co_author_trailer_refused_and_the_same_message_without_it_passed(self):
+        self.refused('git commit -m "fix(x): y" -m "%s"' % CO_AUTHOR, 1)
+        self.passed('git commit -m "fix(x): y"')
+
+    def test_heredoc_messages(self):
+        self.refused("git commit -F - <<'EOF'\nfix(x): y\n\n%s\nEOF" % CO_AUTHOR, 1)
+        self.refused("git commit -m \"$(cat <<'EOF'\nfix(x): it's y\n\n%s\nEOF\n)\"" % CO_AUTHOR, 1)
+        self.passed("git commit -F - <<'EOF'\nfix(x): don't drop the frame (it's the anchor)\nEOF")
+
+    def test_lower_case_and_session_forms(self):
+        self.refused('git commit -m "fix: y" -m "%s"' % CO_AUTHOR.lower(), 1)
+        self.refused('git commit -m "fix: y" -m "%s"' % SESSION_TRAILER, 1)
+        self.refused('gh pr create --title t --body "x %s"' % SESSION_URL, 1)
+
+    def test_footers(self):
+        self.refused('gh pr create --title t --body "%s"' % ROBOT_FOOTER, 1)
+        self.refused('git commit -m "fix: y" -m "%s"' % CLAUDE_FOOTER, 1)
+        self.passed('git commit -m "build: files generated with gen_env.py"')
+
+    def test_message_and_body_files(self):
+        self.refused("gh pr create --title t --body-file %s" % self.dirty, 1)
+        self.refused("gh api -X PATCH repos/{owner}/{repo}/pulls/5 -F body=@%s" % self.dirty, 1)
+        self.refused("git commit -F %s" % self.dirty, 1)
+        self.refused("git commit --file=%s" % self.dirty, 1)
+        self.passed("gh pr create --title t --body-file %s" % self.clean)
+        self.passed("gh api -X PATCH repos/{owner}/{repo}/pulls/5 -F body=@%s" % self.clean)
+
+    def test_a_file_written_earlier_in_the_same_command(self):
+        msg = os.path.join(self.tmp, "fresh.txt")
+        self.refused("cat > %s <<'EOF'\nfix: y\n\n%s\nEOF\ngit commit -F %s" % (msg, CO_AUTHOR, msg), 1)
+        self.passed("cat > %s <<'EOF'\nfix: y\nEOF\ngit commit -F %s" % (msg, msg))
+
+    def test_trailer_option_and_reused_messages(self):
+        self.refused('git commit -m "fix: y" --trailer "%s"' % CO_AUTHOR, 1)
+        self.refused("git commit --amend -C dirty", 1, cwd=self.repo)
+        self.refused("git commit --amend --reuse-message=dirty", 1, cwd=self.repo)
+        self.passed("git commit --amend -C clean", cwd=self.repo)
+        self.refused("git commit --amend -C no-such-commit", 1, cwd=self.repo)
+
+    def test_merge_messages(self):
+        self.refused('git merge origin/main -m "Merge main" -m "%s"' % CO_AUTHOR, 1)
+        self.refused('gh pr merge 5 --merge --body "%s"' % ROBOT_FOOTER, 1)
+        self.refused('gh pr merge 5 --merge -b "%s"' % ROBOT_FOOTER, 1)
+        self.refused('gh pr merge 5 --merge -t "x %s"' % SESSION_URL, 1)
+        self.refused("gh pr merge 5 --merge --body-file %s" % self.dirty, 1)
+        self.passed("gh pr merge 5 --merge")
+        self.passed("git merge origin/main")
+
+    def test_a_body_from_stdin_the_guard_cannot_read(self):
+        self.refused("./make_body.sh | gh api -X PATCH repos/{owner}/{repo}/pulls/5 -F body=@-", 1)
+        self.refused("./make_body.sh | gh pr create --title t --body-file -", 1)
+        self.passed("cat %s | gh api -X PATCH repos/{owner}/{repo}/pulls/5 -F body=@-" % self.clean)
+        self.refused("cat %s | gh api -X PATCH repos/{owner}/{repo}/pulls/5 -F body=@-" % self.dirty, 1)
+
+    def test_reads_and_searches_pass(self):
+        self.passed('git log --grep "%s"' % CO_AUTHOR)
+        self.passed('grep -rn "Generated with" .')
+        self.passed('gh pr view 5 --json body -q .body | grep -c "%s"' % SESSION_TRAILER)
+
+
+class TestGuard2TestSim(GuardCase):
+    def test_raw_pytest_over_test_sim_refused(self):
+        err = self.refused("python -m pytest source/strafer_lab/test_sim/env", 2)
+        for reason in ("relaunches a stalled boot", "carb shared-memory pair", "exits 0", "JUnit XML"):
+            self.assertIn(reason, err)
+        self.refused("$ISAACLAB -p -m pytest source/strafer_lab/test_sim/noise_models -q", 2)
+        self.refused("cd source/strafer_lab && pytest test_sim/actions", 2)
+        self.refused("systemd-run --user -- python -m pytest source/strafer_lab/test_sim/env", 2)
+        self.refused("python -m pytest source/strafer_lab/test_sim/env/test_obs_contract.py::test_x -v", 2)
+        self.refused("ssh kit-host 'cd repo && python -m pytest source/strafer_lab/test_sim/env'", 2)
+
+    def test_watchdog_and_junit_flag_are_both_needed(self):
+        self.refused("tools/kit_boot_watchdog.sh --log run.log -- python -m pytest source/strafer_lab/test_sim/env", 2)
+        self.refused("python -m pytest source/strafer_lab/test_sim/env --junit-xml=x.xml", 2)
+        self.passed("tools/kit_boot_watchdog.sh --log run.log -- python -m pytest "
+                    "source/strafer_lab/test_sim/env --junit-xml=x.xml")
+        self.passed("tools/kit_boot_watchdog.sh --log run.log -- python -m pytest "
+                    "source/strafer_lab/test_sim/env --junitxml x.xml")
+
+    def test_an_ancestor_of_test_sim_collects_it(self):
+        self.refused("python -m pytest source/strafer_lab", 2)
+        self.refused("python -m pytest source/strafer_lab --ignore=source/strafer_lab/test_sim", 2)
+        self.refused("pytest -q", 2, cwd=ROOT)
+        self.refused("pytest -k contract", 2, cwd=os.path.join(ROOT, "source", "strafer_lab"))
+        self.refused("cd source && python -m pytest -x", 2)
+
+    def test_runner_and_kit_free_suites_pass(self):
+        self.passed("$ISAACLAB -p source/strafer_lab/run_tests.py env")
+        self.passed("python -m pytest source/strafer_lab/tests/")
+        self.passed("pytest -q", cwd=os.path.join(ROOT, "source", "strafer_lab", "tests"))
+        self.passed("make test-lab")
+        self.passed("make test-lab-pure")
+        self.passed("ls source/strafer_lab/test_sim/ && grep -rn AppLauncher source/strafer_lab/test_sim/")
+        self.passed("python -m pytest --version")
+
+
+class TestGuard3Comments(GuardCase):
+    def test_comment_and_review_commands_refused(self):
+        for command in ("gh pr comment 5 --body x", "gh pr review 5 --approve", "gh issue comment 3 -b x",
+                        "gh -R o/r pr comment 5 -b x", "gh pr comment 5 -R o/r -b x", "cd d && gh pr comment 5 -b x",
+                        'bash -c "gh pr comment 5 -b x"', "GH_TOKEN=x gh pr comment 5 -b x",
+                        "echo $(gh pr comment 5 -b x)", "echo 5 | xargs gh pr comment -b x"):
+            self.refused(command, 3)
+
+    def test_close_and_reopen_with_a_comment_refused(self):
+        for command in ("gh pr close 5 -c bye", "gh pr close 5 --comment bye", "gh issue close 3 --comment=x",
+                        "gh pr reopen 5 -c x", "gh issue reopen 3 -c x"):
+            self.refused(command, 3)
+        self.passed("gh pr close 5")
+
+    def test_api_writes_to_comment_and_review_endpoints_refused(self):
+        for command in ("gh api repos/{owner}/{repo}/issues/5/comments -f body=x",
+                        "gh api -X POST repos/{owner}/{repo}/pulls/5/reviews",
+                        "gh api repos/{owner}/{repo}/pulls/5/comments/9/replies -f body=x",
+                        "gh api repos/{owner}/{repo}/pulls/5/comments -f per_page=100",
+                        "gh api --method PATCH repos/{owner}/{repo}/issues/comments/9 -f body=x",
+                        "gh api graphql -f query='mutation { addComment(input: {subjectId: \"x\"}) { clientMutationId } }'",
+                        "gh api graphql -f query='mutation { addPullRequestReview(input: {}) { clientMutationId } }'",
+                        "gh api graphql -f query='mutation { submitPullRequestReview(input: {}) { clientMutationId } }'"):
+            self.refused(command, 3)
+
+    def test_pr_edit_with_a_body_refused_with_the_patch_route(self):
+        err = self.refused("gh pr edit 5 --body-file f.md", 3)
+        self.assertIn("gh api -X PATCH repos/{owner}/{repo}/pulls/<n> -F body=@<file>", err)
+        self.refused("gh pr edit 5 --body x", 3)
+        self.passed("gh pr edit 5 --add-label docs")
+
+    def test_reads_pass(self):
+        for command in ("gh api repos/{owner}/{repo}/pulls/5/comments",
+                        "gh api --method GET repos/{owner}/{repo}/pulls/5/comments -f per_page=100",
+                        "gh api -X GET repos/{owner}/{repo}/pulls/5/reviews --paginate",
+                        "gh pr view 5 --comments", "gh pr view 5",
+                        "gh api graphql -f query='query { viewer { login } }'",
+                        "gh api -X PATCH repos/{owner}/{repo}/pulls/5 -F body=@nonexistent-clean.md"):
+            self.passed(command)
+
+
+class TestGuard4PatternKill(GuardCase):
+    def test_full_command_line_matching_refused(self):
+        for command in ("pkill -f run_sim", "pgrep -f kit", "pgrep -af isaac", "pkill --full x", "sudo pkill -f x",
+                        "pkill -9 -f x", "timeout 5 pgrep -lf x"):
+            err = self.refused(command, 4)
+            for form in ("kill <pid>", "process groups", "awk index()", "make down"):
+                self.assertIn(form, err)
+
+    def test_pid_and_group_forms_pass(self):
+        for command in ("kill -INT 12345", "kill -INT -- -4242", "pgrep -x python3", "ps -o pgid= --ppid 77",
+                        "ps aux | awk -v p=\"$P\" 'index($0,p) && !/awk/'", "pkill -x python3"):
+            self.passed(command)
+
+
+class TestGuard5Rebase(GuardCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.mkdtemp()
+        cls.task = os.path.join(cls.tmp, "task-repo")
+        cls.scratch = os.path.join(cls.tmp, "scratch-repo")
+        for repo, branch in ((cls.task, "task/example-slug"), (cls.scratch, "scratch")):
+            os.mkdir(repo)
+            git(repo, "init", "-q")
+            git(repo, "commit", "-q", "--allow-empty", "-m", "init")
+            git(repo, "checkout", "-q", "-b", branch)
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.tmp)
+
+    def test_rebase_on_a_task_branch_refused(self):
+        self.refused("git rebase origin/main", 5, cwd=self.task)
+        self.refused("git -C %s rebase main" % self.task, 5, cwd=self.tmp)
+        self.refused("cd %s && git rebase main" % self.task, 5, cwd=self.tmp)
+        self.refused("git rebase main task/example-slug", 5, cwd=self.scratch)
+        self.refused("git rebase --onto main main~1 task/other", 5, cwd=self.scratch)
+
+    def test_pull_with_rebase_on_a_task_branch_refused(self):
+        self.refused("git pull --rebase", 5, cwd=self.task)
+        self.refused("git pull -r origin main", 5, cwd=self.task)
+        self.refused("git pull --rebase=merges", 5, cwd=self.task)
+        self.passed("git pull --no-rebase origin main", cwd=self.task)
+
+    def test_an_unreadable_branch_fails_closed(self):
+        self.refused("git -C %s rebase main" % os.path.join(self.tmp, "missing"), 5, cwd=self.tmp)
+        self.refused('git -C "$NO_SUCH_VARIABLE_HERE" rebase main', 5, cwd=self.tmp)
+        self.refused("ssh kit-host 'cd repo && git rebase main'", 5)
+
+    def test_abort_quit_other_branches_and_merges_pass(self):
+        self.passed("git rebase --abort", cwd=self.task)
+        self.passed("git rebase --quit", cwd=self.task)
+        self.passed("git rebase main", cwd=self.scratch)
+        self.passed("git merge origin/main", cwd=self.task)
+
+
+class TestGuard6GlobRm(GuardCase):
+    def warned(self, command, **kw):
+        rc, out, err = run_guard(command, **kw)
+        self.assertEqual(rc, 0, err)
+        doc = json.loads(out)
+        self.assertEqual(list(doc), ["hookSpecificOutput"])
+        spec = doc["hookSpecificOutput"]
+        self.assertEqual(spec["hookEventName"], "PreToolUse")
+        self.assertNotIn("permissionDecision", spec)
+        self.assertIn("guard 6", spec["additionalContext"])
+        self.assertIn("Delete by exact name, in your own folder", spec["additionalContext"])
+
+    def test_unquoted_wildcards_warn(self):
+        for command in ("rm -f *.txt", "rm -rf build/*", "rm out_?.log", "cd x && rm -f *.json",
+                        'rm -rf "$DIR"/*'):
+            self.warned(command)
+
+    def test_exact_names_and_quoted_wildcards_are_silent(self):
+        self.passed("rm -f a.txt b.txt")
+        self.passed('rm -rf "dir with * quoted"')
+
+    def test_the_session_scratch_folder_is_exempt(self):
+        scratch = tempfile.mkdtemp()
+        try:
+            self.passed("rm -f %s/*.txt" % scratch, scratch=scratch)
+            self.passed("cd %s && rm -rf out/*" % scratch, scratch=scratch)
+            self.warned("rm -f %s/*.txt" % scratch, scratch=scratch + "-other")
+        finally:
+            shutil.rmtree(scratch)
+
+
+class TestNoFalsePositives(GuardCase):
+    """Commands the package's skills and everyday work run; every one must pass silently."""
+
+    CORPUS = (
+        "git status --porcelain",
+        "git worktree add ../wt/example-slug -b task/example-slug origin/main",
+        "git worktree remove ../wt/example-slug",
+        "git clone --local . ../scratch/clone && git -C ../scratch/clone remote set-url --push origin /nonexistent",
+        "git fetch origin && git merge origin/main",
+        "git push -u origin task/example-slug",
+        "git commit -F - <<'EOF'\nfix(strafer_lab): keep the last frame (it's the anchor)\n\n"
+        "The cursor's \"end\" clamp holds; see the test's 'tail' case.\nEOF",
+        "git commit -m \"$(cat <<'EOF'\ndocs: say what it's for\n\nBody with 'quotes' and (parens).\nEOF\n)\"",
+        "python3 -c \"import sys; print(sys.version.split()[0], 'ok')\"",
+        "python -P -c 'import strafer_lab, sys; print(strafer_lab.__file__)'",
+        "for f in a b c; do\n  echo \"$f\"\ndone",
+        "gh pr create --base main --head task/example-slug --title \"Fix x\" --body-file body.md",
+        "gh api -X PATCH repos/{owner}/{repo}/pulls/12 -F body=@body.md",
+        "gh api -X PATCH repos/{owner}/{repo}/pulls/12 -f \"title=$(tr -d '\\n' < title.txt)\"",
+        "gh pr view 12 --json body -q .body | grep -c 'one-line phrase'",
+        "gh api --method GET repos/{owner}/{repo}/pulls/12/comments --paginate",
+        "gh pr view 12 --comments",
+        "gh pr merge 12 --merge",
+        "gh api -X PATCH repos/{owner}/{repo}/pulls/12 -f base=main",
+        "gh pr checks 12",
+        "systemd-run --user --unit=kit-suite -p WorkingDirectory=$PWD -- "
+        "$ISAACLAB -p source/strafer_lab/run_tests.py noise_models",
+        "make docs-check TASKS_CLONE=../Sim2RealLab-Tasks ARTIFACTS_CLONE=../Sim2RealLab-Artifacts",
+        "make test-claude",
+        "CUDA_VISIBLE_DEVICES= make test-lab-pure",
+        "$ISAACLAB -p source/strafer_lab/run_tests.py env",
+        "nvidia-smi --query-gpu=memory.used --format=csv && free -h",
+        "ps -o pgid= --ppid 4242",
+        "kill -INT -- -4242",
+        "journalctl --user -u kit-suite --no-pager | tail -50",
+        "ls /dev/shm | grep -c carb",
+        "python3 -m pytest source/strafer_lab/tests/ -q",
+        "source env_setup.sh && $STRAFER_ISAACLAB_PYTHON -m pytest source/strafer_lab/tests/navigation -q",
+        "tools/kit_boot_watchdog.sh --log logs/env.log -- $ISAACLAB -p -m pytest "
+        "source/strafer_lab/test_sim/env --junit-xml=source/strafer_lab/test_results_env.xml",
+        "grep -rn \"Generated with\" docs/",
+        "git log --oneline -20 && git diff --cached --stat",
+        "rm -f build/out.json",
+        "python3 tools/check_transient_refs.py --list | tail -12",
+        "docker compose -f source/strafer_ros/deploy/docker-compose.yml config --services",
+        "awk -v p=\"$PAT\" 'index($0,p) && !/awk/' <(ps -eo pid,args)",
+        "git rebase --abort",
+        "cd source/strafer_lab && python -m pytest tests/navigation -q",
+        "echo \"it's a \\\"quoted\\\" (paren) test\" | wc -c",
+        "git -C ../Sim2RealLab-Tasks show refs/remotes/origin/main:README.md | head",
+        "ros2 param get /d555/camera depth_module.emitter_enabled",
+        "git show HEAD --stat",
+        "make down",
+    )
+
+    def test_corpus_passes(self):
+        for command in self.CORPUS:
+            self.passed(command)
+
+
+class TestPackageTextsPassGuard1(GuardCase):
+    """A commit or PR body that quotes the package's own text never trips guard 1."""
+
+    def texts(self):
+        out = subprocess.run(["git", "-C", ROOT, "ls-files", "CLAUDE.md", ".claude", ".github"],
+                             stdout=subprocess.PIPE, check=True).stdout.decode().split()
+        return [p for p in out if p.endswith(".md")]
+
+    def test_package_markdown_as_a_message_and_a_body(self):
+        for rel in self.texts():
+            path = os.path.join(ROOT, rel)
+            with open(path, encoding="utf-8") as fh:
+                text = fh.read()
+            self.passed("git commit -F - <<'GUARD_TEST_END'\ndocs: quote\n\n%s\nGUARD_TEST_END" % text)
+            self.passed("gh pr create --title t --body-file %s" % path)
+
+    def test_this_branchs_commit_texts(self):
+        for message in (
+                "build(make): add test-claude; rename the test-dgx umbrella to test-sim\n\n"
+                "The Claude Code package gets its own Kit-free suite.",
+                "feat(claude): add the Bash guard and its test\n\nGuard 1 refuses an attribution trailer, a "
+                "session trailer or link, or a generated-with footer in a commit message or PR body."):
+            self.passed("git commit -F - <<'EOF'\n%s\nEOF" % message)
+
+
+class TestInstallTarget(unittest.TestCase):
+    """make claude-guard-install checks the copy before it lands and edits no settings."""
+
+    def make(self, repo, home, ref):
+        env = {k: v for k, v in os.environ.items() if k not in ("MAKEFLAGS", "MAKELEVEL", "MFLAGS")}
+        env["HOME"] = home
+        return subprocess.run(["make", "--no-print-directory", "-f", os.path.join(ROOT, "Makefile"), "-C", repo,
+                               "claude-guard-install", "GUARD_REF=" + ref], stdout=subprocess.PIPE,
+                              stderr=subprocess.STDOUT, env=env, timeout=120)
+
+    def test_install_checks_then_renames_into_place(self):
+        tmp = tempfile.mkdtemp()
+        try:
+            repo, home = os.path.join(tmp, "repo"), os.path.join(tmp, "home")
+            os.makedirs(os.path.join(repo, ".claude", "hooks"))
+            os.mkdir(home)
+            shutil.copy(GUARD, os.path.join(repo, ".claude", "hooks", "guard_bash.py"))
+            git(repo, "init", "-q")
+            git(repo, "add", ".")
+            git(repo, "commit", "-q", "-m", "guard")
+            git(repo, "tag", "good")
+            with open(os.path.join(repo, ".claude", "hooks", "guard_bash.py"), "w") as fh:
+                fh.write("import sys\nsys.exit(0)\n")
+            git(repo, "commit", "-q", "-am", "a guard that lets everything through")
+            git(repo, "tag", "lax")
+
+            dest = os.path.join(home, ".claude", "hooks", "guard_bash.py")
+            p = self.make(repo, home, "good")
+            out = p.stdout.decode()
+            self.assertEqual(p.returncode, 0, out)
+            with open(dest, "rb") as fh:
+                installed = fh.read()
+            with open(GUARD, "rb") as fh:
+                self.assertEqual(installed, fh.read())
+            self.assertIn(hashlib.sha256(installed).hexdigest(), out)
+            self.assertIn("missing script -> 2", out)
+
+            p = self.make(repo, home, "lax")
+            self.assertNotEqual(p.returncode, 0, p.stdout.decode())
+            with open(dest, "rb") as fh:
+                self.assertEqual(fh.read(), installed, "a copy that failed its check replaced the installed one")
+            self.assertEqual(sorted(os.listdir(os.path.dirname(dest))), ["guard_bash.py"])
+            self.assertEqual(sorted(os.listdir(os.path.join(home, ".claude"))), ["hooks"])
+        finally:
+            shutil.rmtree(tmp)
+
+
+if __name__ == "__main__":
+    unittest.main()

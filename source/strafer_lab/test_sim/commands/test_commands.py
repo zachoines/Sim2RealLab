@@ -13,8 +13,7 @@ Tests cover:
 * Minimum distance constraint enforcement.
 
 Usage:
-    cd source/strafer_lab
-    isaaclab -p -m pytest test_sim/commands/test_commands.py -v
+    $ISAACLAB -p source/strafer_lab/run_tests.py commands
 """
 
 import math

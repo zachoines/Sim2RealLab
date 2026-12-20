@@ -12,8 +12,7 @@ Functions under test (``strafer_lab.tasks.navigation.mdp.events``):
 * ``randomize_d555_mount_offset``  — D555 mounting angle randomization.
 
 Usage:
-    cd source/strafer_lab
-    isaaclab -p -m pytest test_sim/events/test_events.py -v
+    $ISAACLAB -p source/strafer_lab/run_tests.py events
 """
 
 import math

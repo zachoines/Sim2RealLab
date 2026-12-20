@@ -12,8 +12,7 @@ Statistical approach:
 - Displacement: One-sample t-test that robot moved significantly in expected direction
 
 Usage:
-    cd source/strafer_lab
-    isaaclab -p -m pytest test_sim/actions/test_kinematics.py -v
+    $ISAACLAB -p source/strafer_lab/run_tests.py actions
 """
 
 import pytest

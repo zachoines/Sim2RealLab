@@ -22,9 +22,10 @@ rides a branch of the same name in the task repository.
 ## Branch-off point
 
 Always `main`. Don't branch off another in-flight task branch — if
-your work depends on Task A, wait for A's PR to merge and rebase or
-re-branch off main. Branching off branches creates merge tangles and
-defeats the point of small, independently-mergable PRs.
+your work depends on Task A, wait for A's PR to merge, then re-branch
+off main or take main by merge (`git merge origin/main`). A `task/`
+branch is never rebased. Branching off branches creates merge tangles
+and defeats the point of small, independently-mergable PRs.
 
 ## Workflow per task
 

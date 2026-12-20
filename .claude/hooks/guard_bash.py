@@ -1,0 +1,1089 @@
+#!/usr/bin/env python3
+"""PreToolUse guard for the Bash tool: refuses the commands this project's standing rules forbid.
+
+Claude Code passes the hook's JSON on stdin. Exit 0 lets the command run; exit 2 refuses it, and the
+message on stderr reaches Claude as the reason. Guard 6 only warns: it exits 0 and prints an
+``additionalContext`` for Claude, which arrives with the tool result, after the command has run.
+Unreadable input, or any error in this script, exits 2: the hook fails closed.
+
+  1  attribution text in a commit message, a merge message or a pull-request title or body
+  2  a raw pytest that collects source/strafer_lab/test_sim/ outside the boot watchdog with a JUnit XML flag
+  3  a GitHub comment, review or reply, and a pull-request body edited through gh pr edit
+  4  pkill -f and pgrep -f
+  5  a rebase of a task/ branch, git pull --rebase included
+  6  (warns) an rm whose arguments hold an unquoted wildcard outside the session's scratch folder
+
+Guard 1 reads message and body text only, never staged content. Out of its reach: cherry-pick and am,
+which replay a commit's existing message. Standard library only; Python 3.8 or later. The only process
+it starts is a local git call, run for a rebase, a pull with rebase, or a commit that reuses a message.
+"""
+import json
+import os
+import re
+import subprocess
+import sys
+
+MAX_DEPTH = 3
+GIT_TIMEOUT = 2
+READ_LIMIT = 1 << 20
+
+# The attribution forms are assembled from pieces so that this file, and the commits that carry it,
+# never hold them verbatim.
+_CO = "co" + "-authored" + "-by"
+_SESSION = "claude" + "-session"
+_URL = "claude" + "." + "ai" + "/code/" + "session" + "_"
+_ROBOT = "\U0001F916"
+ATTRIBUTION = (
+    ("a co-author trailer", re.compile(r"\b" + _CO + r"\s*:", re.I)),
+    ("a session trailer", re.compile(r"\b" + _SESSION + r"\s*:", re.I)),
+    ("a session URL", re.compile(re.escape(_URL), re.I)),
+    ("a generated-with footer", re.compile(_ROBOT + r"\s*generated\s+with", re.I)),
+    ("a generated-with footer", re.compile(r"generated\s+with\s+\[?\s*" + "claude", re.I)),
+)
+
+HOME_RULE_ATTRIBUTION = "docs/context/conventions.md (Commit messages), docs/context/branching-and-prs.md (Register rules)"
+HOME_RULE_TEST_SIM = ".claude/rules/test-sim.md"
+HOME_RULE_COMMENTS = "CLAUDE.md (Hard rules); skill pr-body"
+HOME_RULE_KILL = "CLAUDE.md (Hard rules); skill kit-launch"
+HOME_RULE_REBASE = "docs/context/branching-and-prs.md"
+HOME_RULE_RM = "CLAUDE.md (Hard rules)"
+
+SHELLS = {"bash", "sh", "zsh", "dash", "ksh"}
+SKIP_LEADING = {"then", "do", "else", "elif", "if", "while", "until", "!", "{", "time"}
+NOT_COMMANDS = {"for", "case", "select", "function", "fi", "done", "esac", "}", "in", "[[", "]]"}
+WRAPPER_VALUES = {
+    "sudo": {"-u", "-g", "-C", "-D", "-h", "-p", "-r", "-t", "-U", "-T", "--user", "--group", "--chdir",
+             "--host", "--prompt", "--role", "--type", "--other-user", "--close-from", "--command-timeout"},
+    "doas": {"-u", "-C"},
+    "env": {"-u", "-C", "-S", "--unset", "--chdir", "--split-string"},
+    "nice": {"-n", "--adjustment"},
+    "ionice": {"-c", "-n", "-p", "-P", "-u", "--class", "--classdata"},
+    "nohup": set(), "setsid": set(), "exec": {"-a"}, "time": {"-f", "-o", "--format", "--output"},
+    "command": set(), "stdbuf": {"-i", "-o", "-e", "--input", "--output", "--error"},
+    "timeout": {"-s", "-k", "--signal", "--kill-after"},
+    "xargs": {"-I", "-n", "-P", "-L", "-d", "-E", "-s", "-a", "--max-args", "--max-procs", "--max-lines",
+              "--delimiter", "--eof", "--max-chars", "--arg-file"},
+    "flock": {"-w", "-E", "--timeout", "--conflict-exit-code"},
+    "systemd-run": {"-u", "--unit", "-p", "--property", "-E", "--setenv", "--description", "--slice", "-M",
+                    "--machine", "-H", "--host", "--working-directory", "--uid", "--gid", "--nice",
+                    "--on-active", "--on-boot", "--on-startup", "--on-unit-active", "--on-unit-inactive",
+                    "--on-calendar", "--timer-property", "--path-property", "--socket-property",
+                    "--service-type"},
+    "kit_boot_watchdog.sh": {"--attempts", "--stall-window", "--boot-window", "--poll", "--log", "--label"},
+}
+ENV_RUNNERS = {"conda": {"-n", "--name", "-p", "--prefix", "--cwd"}, "mamba": {"-n", "--name", "-p", "--prefix"},
+               "micromamba": {"-n", "--name", "-p", "--prefix"}, "uv": {"--with", "--python", "--project",
+               "--directory", "--package", "--env-file", "--extra", "--group"}, "poetry": set(), "pipenv": set()}
+SSH_VALUES = set("bcDEeFIiJLlmOoPpQRSWw")
+TEXT_FILTERS = {"cat", "tac", "head", "tail", "tr", "cut", "sort", "uniq", "fold", "fmt", "sed", "awk", "grep"}
+NETWORK_FS = {"nfs", "nfs4", "cifs", "smb3", "smbfs", "sshfs", "fuse.sshfs", "9p", "afs", "ceph", "glusterfs",
+              "fuse.glusterfs", "davfs", "fuse.rclone", "lustre"}
+
+
+# --------------------------------------------------------------------------------------------------- lexer
+
+class Word(object):
+    __slots__ = ("parts", "glob", "subs", "var", "fd")
+
+    def __init__(self):
+        self.parts, self.glob, self.subs, self.var, self.fd = [], False, [], False, False
+
+    @property
+    def value(self):
+        return "".join(self.parts)
+
+
+class Redir(object):
+    __slots__ = ("op", "target", "body")
+
+    def __init__(self, op, target=None, body=None):
+        self.op, self.target, self.body = op, target, body
+
+
+class Lexer(object):
+    """Splits shell text into words, operators and redirections. Heredoc bodies attach to their
+    redirection; command substitutions are lexed recursively and kept as raw text in their word."""
+
+    REDIR = re.compile(r"&>>|&>|<<<|<<-|<<|<>|<&|>>|>&|>\||<|>")
+    OP = re.compile(r"&&|\|\||;;&?|;&|\|&|[;&|()]")
+
+    def __init__(self, src):
+        self.s, self.n, self.error = src, len(src), None
+
+    def run(self, i=0, term=None):
+        s, n, toks, pending = self.s, self.n, [], []
+        while i < n:
+            c = s[i]
+            if c == "\n":
+                toks.append(("op", "\n"))
+                i += 1
+                if pending:
+                    i = self._bodies(i, pending)
+                    pending = []
+                continue
+            if c in " \t\r":
+                i += 1
+                continue
+            if c == "\\" and s.startswith("\\\n", i):
+                i += 2
+                continue
+            if c == "#":
+                j = s.find("\n", i)
+                i = n if j < 0 else j
+                continue
+            if term == ")" and c == ")":
+                return toks, i + 1
+            if c in "<>" and s.startswith("(", i + 1):
+                w = Word()
+                sub, j = self.run(i + 2, ")")
+                w.parts.append(s[i:j])
+                w.subs.append(sub)
+                toks.append(("w", w))
+                i = j
+                continue
+            m = self.REDIR.match(s, i)
+            if m:
+                i = m.end()
+                while i < n and s[i] in " \t":
+                    i += 1
+                target, i = self.word(i)
+                if m.group() in ("<<", "<<-"):
+                    r = Redir(m.group(), target.value)
+                    pending.append((target.value, m.group() == "<<-", r))
+                elif m.group() == "<<<":
+                    r = Redir("<<<", None, target.value)
+                else:
+                    r = Redir(m.group(), target.value)
+                toks.append(("r", r))
+                continue
+            m = self.OP.match(s, i)
+            if m:
+                toks.append(("op", m.group()))
+                i = m.end()
+                continue
+            w, i = self.word(i)
+            if w.fd and i < n and s[i] in "<>":
+                continue
+            toks.append(("w", w))
+        if term == ")":
+            self.error = self.error or "unterminated $( or ("
+        return toks, n
+
+    def _bodies(self, i, pending):
+        s, n = self.s, self.n
+        for delim, strip, redir in pending:
+            lines = []
+            while i < n:
+                j = s.find("\n", i)
+                line = s[i:j if j >= 0 else n]
+                i = j + 1 if j >= 0 else n
+                if (line.lstrip("\t") if strip else line) == delim:
+                    break
+                lines.append(line)
+            redir.body = "\n".join(lines)
+        return i
+
+    def word(self, i):
+        s, n, w, start, quoted, digits = self.s, self.n, Word(), i, False, True
+        while i < n:
+            c = s[i]
+            if c in " \t\r\n;&|()<>":
+                break
+            digits = digits and c.isdigit()
+            if c == "\\":
+                if s.startswith("\\\n", i):
+                    i += 2
+                    continue
+                w.parts.append(s[i + 1:i + 2])
+                i, quoted = i + 2, True
+            elif c == "'":
+                j = s.find("'", i + 1)
+                if j < 0:
+                    self.error = "unterminated quote"
+                    j = n
+                w.parts.append(s[i + 1:j])
+                i, quoted = j + 1, True
+            elif c == '"':
+                i, quoted = self._dquote(i + 1, w), True
+            elif c == "$":
+                i = self._dollar(i, w)
+            elif c == "`":
+                i = self._backtick(i, w)
+            else:
+                if c in "*?[":
+                    w.glob = True
+                w.parts.append(c)
+                i += 1
+        w.fd = digits and not quoted and i > start
+        return w, i
+
+    def _dquote(self, i, w):
+        s, n = self.s, self.n
+        while i < n:
+            c = s[i]
+            if c == '"':
+                return i + 1
+            if c == "\\" and i + 1 < n and s[i + 1] in '"\\$`\n':
+                if s[i + 1] != "\n":
+                    w.parts.append(s[i + 1])
+                i += 2
+            elif c == "$":
+                i = self._dollar(i, w)
+            elif c == "`":
+                i = self._backtick(i, w)
+            else:
+                w.parts.append(c)
+                i += 1
+        self.error = "unterminated quote"
+        return n
+
+    def _dollar(self, i, w):
+        s, n = self.s, self.n
+        if s.startswith("$((", i):
+            depth, j = 2, i + 3
+            while j < n and depth:
+                depth += {"(": 1, ")": -1}.get(s[j], 0)
+                j += 1
+            w.parts.append(s[i:j])
+            return j
+        if s.startswith("$(", i):
+            sub, j = self.run(i + 2, ")")
+            w.parts.append(s[i:j])
+            w.subs.append(sub)
+            return j
+        if s.startswith("${", i):
+            depth, j = 1, i + 2
+            while j < n and depth:
+                depth += {"{": 1, "}": -1}.get(s[j], 0)
+                j += 1
+            w.parts.append(s[i:j])
+            w.var = True
+            return j
+        if s.startswith("$'", i):
+            j = i + 2
+            while j < n and s[j] != "'":
+                j += 2 if s[j] == "\\" else 1
+            w.parts.append(s[i + 2:min(j, n)])
+            return j + 1
+        m = re.compile(r"\$(?:[A-Za-z_][A-Za-z0-9_]*|[0-9@*#?$!-])").match(s, i)
+        if m:
+            w.parts.append(m.group())
+            w.var = True
+            return m.end()
+        w.parts.append("$")
+        return i + 1
+
+    def _backtick(self, i, w):
+        s, n, j = self.s, self.n, i + 1
+        while j < n and s[j] != "`":
+            j += 2 if s[j] == "\\" else 1
+        if j >= n:
+            self.error = "unterminated backtick"
+        inner = s[i + 1:min(j, n)].replace("\\`", "`")
+        sub = Lexer(inner)
+        toks, _ = sub.run()
+        self.error = self.error or sub.error
+        w.parts.append(s[i:min(j + 1, n)])
+        w.subs.append(toks)
+        return j + 1
+
+
+class Command(object):
+    __slots__ = ("words", "redirs", "prev")
+
+    def __init__(self):
+        self.words, self.redirs, self.prev = [], [], []
+
+
+def commands(tokens):
+    out, cur, pipeline = [], Command(), []
+    for kind, val in tokens + [("op", ";")]:
+        if kind == "w":
+            cur.words.append(val)
+        elif kind == "r":
+            cur.redirs.append(val)
+        else:
+            if cur.words or cur.redirs:
+                cur.prev = list(pipeline)
+                out.append(cur)
+                pipeline = pipeline + [cur] if val in ("|", "|&") else []
+            elif val not in ("|", "|&"):
+                pipeline = []
+            cur = Command()
+    return out
+
+
+# --------------------------------------------------------------------------------------------------- state
+
+class State(object):
+    def __init__(self, cwd, scratch, depth=0, remote=False, env=None, vfs=None, out=None):
+        self.cwd, self.scratch, self.depth, self.remote = cwd, scratch, depth, remote
+        self.env = env if env is not None else {}
+        self.vfs = vfs if vfs is not None else {}
+        self.out = out if out is not None else {"refuse": [], "warn": [], "error": None}
+
+    def child(self, cwd=None, remote=None):
+        return State(self.cwd if cwd is None else cwd, self.scratch, self.depth + 1,
+                     self.remote if remote is None else remote, dict(self.env), self.vfs, self.out)
+
+    def refuse(self, guard, rule, what, route, home):
+        msg = "guard %d (%s): %s. Use instead: %s. Rule: %s" % (guard, rule, what, route, home)
+        if msg not in self.out["refuse"]:
+            self.out["refuse"].append(msg)
+
+    def expand(self, text):
+        """The word with $NAME, ${NAME} and a leading ~ expanded, or None if a variable is unknown."""
+        if text is None:
+            return None
+        unknown = []
+
+        def sub(m):
+            name = m.group(1) or m.group(2)
+            if name in self.env:
+                return self.env[name]
+            if name in os.environ:
+                return os.environ[name]
+            unknown.append(name)
+            return ""
+        out = re.sub(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)", sub, text)
+        if unknown or "$" in out or "`" in out:
+            return None
+        if out == "~" or out.startswith("~/"):
+            out = os.path.expanduser("~") + out[1:]
+        return out
+
+    def path(self, text, base=None):
+        base = self.cwd if base is None else base
+        p = self.expand(text)
+        if p is None or self.remote:
+            return None
+        if not os.path.isabs(p):
+            if base is None:
+                return None
+            p = os.path.join(base, p)
+        return os.path.normpath(p)
+
+
+_MOUNTS = None
+
+
+def network_path(path):
+    global _MOUNTS
+    if _MOUNTS is None:
+        _MOUNTS = []
+        try:
+            with open("/proc/self/mounts") as fh:
+                for line in fh:
+                    f = line.split()
+                    if len(f) > 2 and f[2] in NETWORK_FS:
+                        _MOUNTS.append(re.sub(r"\\([0-7]{3})", lambda m: chr(int(m.group(1), 8)), f[1]))
+        except OSError:
+            pass
+    return any(path == m or path.startswith(m.rstrip("/") + "/") for m in _MOUNTS)
+
+
+def read_text(state, path):
+    """A file's text for guard 1: the content written earlier in the same command, else the file on disk.
+    "" for a missing file; None when it cannot be read (an unknown writer, a network mount, an error)."""
+    if path is None:
+        return None
+    if path in state.vfs:
+        return state.vfs[path]
+    if network_path(path):
+        return None
+    if not os.path.isfile(path):
+        return ""
+    try:
+        with open(path, "rb") as fh:
+            return fh.read(READ_LIMIT).decode("utf-8", "replace")
+    except OSError:
+        return None
+
+
+# --------------------------------------------------------------------------------------------------- walking
+
+def walk(tokens, state):
+    for cmd in commands(tokens):
+        analyze(cmd, state)
+
+
+def parse_and_walk(text, state):
+    if state.depth > MAX_DEPTH:
+        state.out["error"] = "nested past depth %d" % MAX_DEPTH
+        return
+    lex = Lexer(text)
+    toks, _ = lex.run()
+    if lex.error:
+        state.out["error"] = lex.error
+    walk(toks, state)
+
+
+def is_assign(value):
+    return re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", value) is not None
+
+
+def basename(value):
+    return value.rstrip("/").rsplit("/", 1)[-1]
+
+
+def strip_wrappers(argv, state, info, nested=True):
+    """Drop leading wrappers (sudo, env, timeout, systemd-run, the boot watchdog, ...). A wrapper that
+    runs a shell string (bash -c, eval, ssh, flock -c) has that string walked as its own command, unless
+    nested is False, and returns []."""
+    while argv:
+        a0 = basename(argv[0])
+        if is_assign(argv[0]):
+            argv = argv[1:]
+            continue
+        if a0 in SHELLS:
+            k = 1
+            while k < len(argv) and argv[k].startswith(("-", "+")):
+                a = argv[k]
+                if a in ("-o", "+o", "-O", "+O"):
+                    k += 2
+                    continue
+                if not a.startswith("--") and "c" in a[1:]:
+                    if nested and k + 1 < len(argv):
+                        parse_and_walk(argv[k + 1], state.child())
+                    return []
+                k += 1
+            info["shell"] = True
+            return argv
+        if a0 == "eval":
+            if nested:
+                parse_and_walk(" ".join(argv[1:]), state.child())
+            return []
+        if a0 == "ssh":
+            i = 1
+            while i < len(argv) and argv[i].startswith("-"):
+                i += 2 if len(argv[i]) == 2 and argv[i][1] in SSH_VALUES else 1
+            if i + 1 < len(argv):
+                if nested:
+                    parse_and_walk(" ".join(argv[i + 1:]), state.child(remote=True))
+                return []
+            info["ssh"] = True
+            return argv
+        if a0 in ENV_RUNNERS and len(argv) > 1 and argv[1] == "run":
+            argv, values = argv[2:], ENV_RUNNERS[a0]
+            while argv and argv[0].startswith("-"):
+                argv = argv[2:] if argv[0] in values else argv[1:]
+            continue
+        if a0 not in WRAPPER_VALUES:
+            return argv
+        if a0 == "kit_boot_watchdog.sh":
+            info["watchdog"] = True
+        values, i = WRAPPER_VALUES[a0], 1
+        if a0 == "command" and any(a in ("-v", "-V") for a in argv[1:3]):
+            return []
+        if a0 == "flock":
+            for k, a in enumerate(argv):
+                if a in ("-c", "--command") and k + 1 < len(argv):
+                    if nested:
+                        parse_and_walk(argv[k + 1], state.child())
+                    return []
+        while i < len(argv):
+            a = argv[i]
+            if a == "--":
+                i += 1
+                break
+            if a0 == "env" and is_assign(a):
+                i += 1
+            elif a.startswith("-") and a != "-":
+                i += 2 if a in values else 1
+            else:
+                break
+        if a0 in ("timeout", "flock") and i < len(argv):
+            i += 1
+        argv = argv[i:]
+    return argv
+
+
+def stdin_text(cmd, state):
+    """What the command reads on stdin, where the guard can see it; None when it cannot."""
+    for r in reversed(cmd.redirs):
+        if r.op in ("<<", "<<-", "<<<"):
+            return r.body or ""
+        if r.op == "<":
+            return read_text(state, state.path(r.target))
+    if cmd.prev:
+        texts = [producer_text(p, state) for p in cmd.prev]
+        return None if any(t is None for t in texts) else "\n".join(texts)
+    return ""
+
+
+def producer_text(cmd, state):
+    """The text a command writes, where it follows from its arguments, files or stdin; else None."""
+    argv = strip_wrappers([w.value for w in cmd.words], state, {}, nested=False)
+    if not argv:
+        return None
+    a0 = basename(argv[0])
+    if a0 in ("echo", "printf"):
+        return " ".join(argv[1:])
+    if a0 == "tee":
+        return stdin_text(cmd, state)
+    if a0 in TEXT_FILTERS:
+        files = [a for a in argv[1:] if not a.startswith("-")]
+        texts = [read_text(state, state.path(a)) for a in files]
+        found = [t for t in texts if t]
+        if found:
+            return "\n".join(found)
+        return stdin_text(cmd, state)
+    return None
+
+
+def record_writes(cmd, state, argv):
+    for r in cmd.redirs:
+        if r.op in (">", ">>", ">|", "&>", "&>>"):
+            p = state.path(r.target)
+            if p is not None:
+                text = producer_text(cmd, state)
+                old = state.vfs.get(p, "") if r.op.endswith(">>") else ""
+                state.vfs[p] = None if text is None or old is None else old + text
+    if argv and basename(argv[0]) == "tee":
+        text = stdin_text(cmd, state)
+        for a in argv[1:]:
+            p = state.path(a) if not a.startswith("-") else None
+            if p is not None:
+                state.vfs[p] = text
+
+
+def analyze(cmd, state):
+    for w in cmd.words:
+        for sub in w.subs:
+            child = state.child()
+            if child.depth > MAX_DEPTH:
+                state.out["error"] = "nested past depth %d" % MAX_DEPTH
+            else:
+                walk(sub, child)
+    words = list(cmd.words)
+    while words and words[0].value in SKIP_LEADING:
+        words = words[1:]
+    if not words or words[0].value in NOT_COMMANDS:
+        return
+    values = [w.value for w in words]
+    if all(is_assign(v) for v in values):
+        for v in values:
+            k, _, val = v.partition("=")
+            exp = state.expand(val)
+            if exp is not None:
+                state.env[k] = exp
+            else:
+                state.env.pop(k, None)
+        return
+    if values[0] == "export":
+        for v in values[1:]:
+            if is_assign(v):
+                k, _, val = v.partition("=")
+                exp = state.expand(val)
+                if exp is not None:
+                    state.env[k] = exp
+        return
+    info = {}
+    argv = strip_wrappers(values, state, info)
+    globs = [w.glob for w in words][len(values) - len(argv):]
+    if info.get("shell") or info.get("ssh"):
+        for r in cmd.redirs:
+            if r.op in ("<<", "<<-", "<<<") and r.body:
+                parse_and_walk(r.body, state.child(remote=True if info.get("ssh") else None))
+    a0 = basename(argv[0]) if argv else None
+    if a0 in ("cd", "pushd"):
+        target = argv[1] if len(argv) > 1 else "~"
+        state.cwd = None if target == "-" else state.path(target)
+        return
+    if a0 == "popd":
+        state.cwd = None
+        return
+    if a0 == "git":
+        guard_git(argv, cmd, state)
+    elif a0 == "gh":
+        guard_gh(argv, cmd, state)
+    elif a0 in ("pkill", "pgrep"):
+        guard_kill(argv, state)
+    elif a0 == "rm":
+        guard_rm(argv, globs, state)
+    if argv:
+        guard_pytest(argv, state, info)
+    record_writes(cmd, state, argv)
+
+
+# --------------------------------------------------------------------------------------------------- guard 1
+
+def attribution_in(text):
+    for name, rx in ATTRIBUTION:
+        if text and rx.search(text):
+            return name
+    return None
+
+
+def check_texts(texts, what, state):
+    """texts: (label, text-or-None) pairs; a None text could not be read."""
+    for label, text in texts:
+        if text is None:
+            state.refuse(1, "attribution", "%s reads %s, which the guard cannot read" % (what, label),
+                         "write the text to a file on local disk and pass that file", HOME_RULE_ATTRIBUTION)
+            continue
+        found = attribution_in(text)
+        if found:
+            state.refuse(1, "attribution", "%s carries %s in %s" % (what, found, label),
+                         "the same text without it (Claude Code's own trailer and footer are hidden by "
+                         ".claude/settings.json's attribution keys)", HOME_RULE_ATTRIBUTION)
+
+
+def sub_text(word_value, state):
+    """A message argument's text, plus the files its $(...) reads when the guard can see them."""
+    texts = [word_value]
+    for m in re.finditer(r"<\s*([^\s)<>|;&]+)", word_value):
+        t = read_text(state, state.path(m.group(1).strip("'\"")))
+        if t:
+            texts.append(t)
+    return "\n".join(texts)
+
+
+def file_or_stdin(arg, cmd, state):
+    if arg == "-":
+        return "stdin", stdin_text(cmd, state)
+    return arg, read_text(state, state.path(arg))
+
+
+def short_values(argv, start, value_opts, long_values):
+    """(option, value) pairs of a git-style argument list, short clusters (-am msg) included."""
+    out, i = [], start
+    while i < len(argv):
+        a = argv[i]
+        if a == "--":
+            break
+        if a.startswith("--"):
+            name, eq, val = a.partition("=")
+            if name in long_values:
+                if eq:
+                    out.append((name, val))
+                elif i + 1 < len(argv):
+                    out.append((name, argv[i + 1]))
+                    i += 1
+            else:
+                out.append((name, None))
+        elif a.startswith("-") and len(a) > 1:
+            for k, ch in enumerate(a[1:], 1):
+                if ch in value_opts:
+                    if k + 1 < len(a):
+                        out.append(("-" + ch, a[k + 1:]))
+                    elif i + 1 < len(argv):
+                        out.append(("-" + ch, argv[i + 1]))
+                        i += 1
+                    break
+                out.append(("-" + ch, None))
+        i += 1
+    return out
+
+
+def git_dir_and_sub(argv, state):
+    """The directory git runs in (after -C), its extra global options, and the subcommand's index."""
+    base, extra, i = state.cwd, [], 1
+    while i < len(argv):
+        a = argv[i]
+        if a == "-C" and i + 1 < len(argv):
+            base = state.path(argv[i + 1], base)
+            i += 2
+        elif a in ("-c", "--git-dir", "--work-tree", "--namespace", "--config-env") and i + 1 < len(argv):
+            if a in ("--git-dir", "--work-tree"):
+                extra += [a + "=" + (state.path(argv[i + 1], base) or argv[i + 1])]
+            i += 2
+        elif a.startswith("--git-dir=") or a.startswith("--work-tree="):
+            k, _, v = a.partition("=")
+            extra.append(k + "=" + (state.path(v, base) or v))
+            i += 1
+        elif a.startswith("-"):
+            i += 1
+        else:
+            return base, extra, i
+    return base, extra, None
+
+
+def run_git(base, extra, args):
+    """(returncode, stdout) of a local git call; (None, "") on a timeout or a failure to start."""
+    if base is None or network_path(base):
+        return None, ""
+    try:
+        p = subprocess.run(["git", "-C", base] + extra + args, stdout=subprocess.PIPE,
+                           stderr=subprocess.DEVNULL, timeout=GIT_TIMEOUT)
+        return p.returncode, p.stdout.decode("utf-8", "replace")
+    except (OSError, subprocess.SubprocessError):
+        return None, ""
+
+
+def guard_git(argv, cmd, state):
+    base, extra, si = git_dir_and_sub(argv, state)
+    if si is None:
+        return
+    sub = argv[si]
+    if sub == "commit":
+        opts = short_values(argv, si + 1, "mFcCt", {"--message", "--file", "--trailer", "--reuse-message",
+                                                     "--reedit-message", "--template", "--author",
+                                                     "--date", "--fixup", "--squash", "--cleanup"})
+        texts = []
+        for name, val in opts:
+            if val is None:
+                continue
+            if name in ("-m", "--message"):
+                texts.append(("its message", sub_text(val, state)))
+            elif name in ("-F", "--file"):
+                texts.append(file_or_stdin(val, cmd, state))
+            elif name == "--trailer":
+                texts.append(("a --trailer", val))
+            elif name in ("-c", "-C", "--reuse-message", "--reedit-message"):
+                rc, out = (None, "") if state.remote else run_git(base, extra, ["log", "-1", "--format=%B", val])
+                texts.append(("the message of %s" % val, out if rc == 0 else None))
+        check_texts(texts, "git commit", state)
+    elif sub == "merge":
+        opts = short_values(argv, si + 1, "mFsX", {"--message", "--file", "--strategy", "--strategy-option"})
+        texts = [("its message", sub_text(v, state)) if n in ("-m", "--message") else file_or_stdin(v, cmd, state)
+                 for n, v in opts if v is not None and n in ("-m", "--message", "-F", "--file")]
+        check_texts(texts, "git merge", state)
+    elif sub == "rebase" or (sub == "pull" and pull_rebases(argv[si + 1:])):
+        guard_rebase(argv, si, base, extra, state)
+
+
+def pull_rebases(args):
+    rebase = False
+    for a in args:
+        if a in ("-r", "--rebase") or (a.startswith("--rebase=") and a != "--rebase=false"):
+            rebase = True
+        elif a in ("--no-rebase", "--rebase=false"):
+            rebase = False
+    return rebase
+
+
+# --------------------------------------------------------------------------------------------------- guard 5
+
+def guard_rebase(argv, si, base, extra, state):
+    args = argv[si + 1:]
+    if argv[si] == "rebase" and any(a in ("--abort", "--quit") for a in args):
+        return
+    branch, explicit = None, False
+    if argv[si] == "rebase":
+        pos, i = [], 0
+        while i < len(args):
+            a = args[i]
+            if a in ("--onto", "-s", "--strategy", "-X", "--strategy-option", "-x", "--exec"):
+                i += 2
+                continue
+            if not a.startswith("-"):
+                pos.append(a)
+            i += 1
+        if len(pos) >= 2:
+            branch, explicit = pos[1], True
+    route = ("take main by merge (git merge origin/main), or re-branch off main; a rebase rewrites a branch "
+             "others may hold")
+    if not explicit:
+        if state.remote:
+            state.refuse(5, "rebase", "git %s on another host, whose branch the guard cannot read" % argv[si],
+                         route + "; run it in a session on that host", HOME_RULE_REBASE)
+            return
+        rc, out = run_git(base, extra, ["symbolic-ref", "--short", "-q", "HEAD"])
+        if rc == 0:
+            branch = out.strip()
+        elif rc == 1:
+            for name in ("rebase-merge/head-name", "rebase-apply/head-name"):
+                prc, ppath = run_git(base, extra, ["rev-parse", "--git-path", name])
+                head = read_text(state, state.path(ppath.strip(), base)) if prc == 0 and ppath.strip() else ""
+                if head:
+                    branch = head.strip()
+                    break
+            if branch is None:
+                return
+        else:
+            state.refuse(5, "rebase", "git %s where the guard cannot read the branch" % argv[si],
+                         route + "; or run it where git -C <dir> symbolic-ref HEAD answers", HOME_RULE_REBASE)
+            return
+    if branch.startswith("refs/heads/"):
+        branch = branch[len("refs/heads/"):]
+    if branch.startswith("task/"):
+        state.refuse(5, "rebase", "git %s on %s" % (argv[si], branch), route, HOME_RULE_REBASE)
+
+
+# --------------------------------------------------------------------------------------------------- guard 3
+
+def gh_positionals(argv):
+    pos, i = [], 1
+    while i < len(argv) and len(pos) < 2:
+        a = argv[i]
+        if a in ("-R", "--repo", "--hostname"):
+            i += 2
+            continue
+        if not a.startswith("-"):
+            pos.append(a)
+        i += 1
+    return pos, i
+
+
+def guard_gh(argv, cmd, state):
+    pos, after = gh_positionals(argv)
+    if not pos:
+        return
+    args = argv[after:] if len(pos) == 2 else argv[2:]
+    group, verb = pos[0], (pos[1] if len(pos) > 1 else None)
+    route_comment = ("answer review threads in the PR body (skill pr-body) and leave GitHub comments, replies "
+                     "and reviews to the maintainer; read threads with gh pr view <n> --comments or a GET")
+    if (group, verb) in (("pr", "comment"), ("pr", "review"), ("issue", "comment")):
+        state.refuse(3, "github-comments", "gh %s %s posts as the maintainer" % (group, verb), route_comment,
+                     HOME_RULE_COMMENTS)
+    elif group in ("pr", "issue") and verb in ("close", "reopen") and any(
+            a in ("-c", "--comment") or a.startswith("--comment=") for a in args):
+        state.refuse(3, "github-comments", "gh %s %s --comment posts a comment as the maintainer" % (group, verb),
+                     "gh %s %s <n> without --comment" % (group, verb), HOME_RULE_COMMENTS)
+    elif group == "pr" and verb == "edit" and any(
+            a in ("-b", "--body", "-F", "--body-file") or a.startswith(("--body=", "--body-file=")) for a in args):
+        state.refuse(3, "github-comments", "gh pr edit with a body does not change the body here",
+                     "gh api -X PATCH repos/{owner}/{repo}/pulls/<n> -F body=@<file>, then read it back with "
+                     "gh pr view <n> --json body", HOME_RULE_COMMENTS)
+    elif group == "pr" and verb in ("create", "merge"):
+        values = short_values(args, 0, "btF", {"--body", "--title", "--subject", "--body-file"})
+        texts = []
+        for name, val in values:
+            if val is None:
+                continue
+            if name in ("-F", "--body-file"):
+                texts.append(file_or_stdin(val, cmd, state))
+            elif name in ("-b", "--body", "-t", "--title", "--subject"):
+                texts.append((name.lstrip("-"), sub_text(val, state)))
+        check_texts(texts, "gh pr %s" % verb, state)
+    elif group == "api":
+        guard_gh_api(argv[argv.index("api") + 1:], cmd, state)
+
+
+def guard_gh_api(args, cmd, state):
+    method, fields, inputs, endpoint, i = None, [], [], None, 0
+    while i < len(args):
+        a = args[i]
+        nxt = args[i + 1] if i + 1 < len(args) else None
+        if a in ("-X", "--method"):
+            method, i = (nxt or "").upper(), i + 2
+            continue
+        if a.startswith("--method="):
+            method = a.split("=", 1)[1].upper()
+        elif a.startswith("-X") and len(a) > 2:
+            method = a[2:].upper()
+        elif a in ("-f", "--raw-field", "-F", "--field"):
+            if nxt is not None:
+                fields.append((a in ("-F", "--field"), nxt))
+            i += 2
+            continue
+        elif a.startswith(("--raw-field=", "--field=")):
+            fields.append((a.startswith("--field="), a.split("=", 1)[1]))
+        elif a.startswith(("-f", "-F")) and len(a) > 2:
+            fields.append((a.startswith("-F"), a[2:]))
+        elif a == "--input":
+            if nxt is not None:
+                inputs.append(nxt)
+            i += 2
+            continue
+        elif a in ("-H", "--header", "-q", "--jq", "-t", "--template", "--hostname", "--cache", "-p", "--preview"):
+            i += 2
+            continue
+        elif not a.startswith("-") and endpoint is None:
+            endpoint = a
+        i += 1
+    if method is None:
+        method = "POST" if fields or inputs else "GET"
+    if method == "GET" or endpoint is None:
+        return
+    texts = []
+    for typed, f in fields:
+        key, _, val = f.partition("=")
+        if typed and val.startswith("@"):
+            texts.append(file_or_stdin(val[1:], cmd, state) if val != "@-" else ("stdin", stdin_text(cmd, state)))
+        else:
+            texts.append((key, sub_text(val, state)))
+    texts += [file_or_stdin(f, cmd, state) for f in inputs]
+    segments = endpoint.split("?", 1)[0].strip("/").split("/")
+    route = ("answer review threads in the PR body (skill pr-body); a GET reads them: gh api --method GET "
+             "<endpoint>")
+    if endpoint.strip("/") == "graphql":
+        doc = "\n".join(t for _, t in texts if t)
+        if any(t is None for _, t in texts):
+            state.refuse(3, "github-comments", "gh api graphql with a document the guard cannot read",
+                         "pass the query with -f query='...' or from a file on local disk", HOME_RULE_COMMENTS)
+        elif re.search(r"\bmutation\b", doc) and re.search(
+                r"\b(?:add|update|submit|delete|minimize)\w*(?:Comment|Review)\w*", doc):
+            state.refuse(3, "github-comments", "a GraphQL mutation that writes a comment or review",
+                         route, HOME_RULE_COMMENTS)
+    elif {"comments", "reviews", "replies"} & set(segments):
+        state.refuse(3, "github-comments", "gh api %s %s writes a comment, review or reply as the maintainer"
+                     % (method, endpoint), route, HOME_RULE_COMMENTS)
+    check_texts(texts, "gh api %s %s" % (method, endpoint), state)
+
+
+# --------------------------------------------------------------------------------------------------- guard 2
+
+PYTEST_VALUES = {"-k", "-m", "-p", "-o", "-c", "-W", "-n", "-r", "--rootdir", "--junit-xml", "--junitxml",
+                 "--log-file", "--basetemp", "--deselect", "--ignore", "--ignore-glob", "--confcutdir", "--tb",
+                 "--maxfail", "--durations", "--cov", "--cov-report", "--timeout", "--log-level",
+                 "--override-ini", "--import-mode", "--capture", "--color", "--junit-prefix", "--log-cli-level",
+                 "--dist", "--log-format", "--log-date-format", "--log-file-level", "--html", "--count",
+                 "--reruns", "--durations-min", "--cache-clear-dir"}
+
+
+def pytest_args(argv):
+    for k, a in enumerate(argv):
+        name = basename(a)
+        if k == 0 and name in ("pytest", "py.test", "pytest-3"):
+            return argv[1:]
+        if a == "-m" and k + 1 < len(argv) and argv[k + 1] == "pytest":
+            return argv[k + 2:]
+        if a == "-mpytest":
+            return argv[k + 1:]
+        if name in ("pytest", "py.test") and k > 0 and argv[k - 1] == "run":
+            return argv[k + 1:]
+    return None
+
+
+def collects_test_sim(path):
+    parts = path.split("/")
+    if "test_sim" in parts:
+        return True
+    if network_path(path):
+        return False
+    return any(os.path.isdir(os.path.join(path, rel))
+               for rel in ("test_sim", "strafer_lab/test_sim", "source/strafer_lab/test_sim"))
+
+
+def guard_pytest(argv, state, info):
+    args = pytest_args(argv)
+    if args is None or any(a in ("--version", "-V", "--help", "-h") for a in args):
+        return
+    # pytest loads the conftest.py of each test* folder under an argument at startup, --ignore or not,
+    # so an ancestor of test_sim/ boots Kit even when test_sim/ itself is ignored.
+    paths, junit, i = [], False, 0
+    while i < len(args):
+        a = args[i]
+        if a.startswith(("--junit-xml", "--junitxml")):
+            junit = True
+        if a in PYTEST_VALUES:
+            i += 2
+            continue
+        if not a.startswith("-"):
+            paths.append(a.split("::", 1)[0])
+        i += 1
+    collect = [p for p in paths if "test_sim" in p.split("/")]
+    for p in paths if paths else ["."]:
+        full = state.path(p)
+        if full is not None and collects_test_sim(full):
+            collect.append(p if paths else "the current directory, %s" % full)
+    if not collect or (info.get("watchdog") and junit):
+        return
+    state.refuse(2, "test-sim", "a pytest that collects source/strafer_lab/test_sim/ (%s) outside "
+                 "tools/kit_boot_watchdog.sh with --junit-xml: the conftest boots Kit, and outside the watchdog "
+                 "nothing relaunches a stalled boot; a failing raw run leaves a carb shared-memory pair in "
+                 "/dev/shm; a session that never finishes still exits 0, so the gate is the JUnit XML"
+                 % ", ".join(sorted(set(collect))),
+                 "$ISAACLAB -p source/strafer_lab/run_tests.py <suite>, or tools/kit_boot_watchdog.sh --log <log> "
+                 "-- <python> -m pytest <path> --junit-xml=<xml>, then read the XML; Kit-free tests: "
+                 "make test-lab-pure", HOME_RULE_TEST_SIM)
+
+
+# --------------------------------------------------------------------------------------------------- guards 4, 6
+
+def guard_kill(argv, state):
+    for a in argv[1:]:
+        if a == "--full" or (a.startswith("-") and not a.startswith("--") and "f" in a[1:]
+                             and re.match(r"^-[A-Za-z0-9]+$", a)):
+            state.refuse(4, "pattern-kill", "%s with -f matches every command line holding the pattern, the "
+                         "invoking shell's own included" % basename(argv[0]),
+                         "kill <pid> recorded at launch; kill -INT -- -<pgid> for the watchdog's child process "
+                         "groups (ps -o pgid= --ppid <pid>); or a pattern built at run time and matched with "
+                         "awk index(); the robot stack stops with make down or make kill", HOME_RULE_KILL)
+            return
+
+
+def guard_rm(argv, globs, state):
+    flagged = []
+    for a, g in zip(argv[1:], globs[1:]):
+        if not g or a.startswith("-"):
+            continue
+        p = state.path(a)
+        scratch = state.scratch and os.path.normpath(state.scratch)
+        if p is not None and scratch and (p == scratch or p.startswith(scratch.rstrip("/") + "/")):
+            continue
+        flagged.append(a)
+    if flagged:
+        msg = ("guard 6 (delete-by-name): rm with a wildcard (%s) outside this session's scratch folder. The "
+               "command has already run; check that it removed only your own files. Delete by exact name, in "
+               "your own folder. Rule: %s" % (", ".join(flagged), HOME_RULE_RM))
+        if msg not in state.out["warn"]:
+            state.out["warn"].append(msg)
+
+
+# --------------------------------------------------------------------------------------------------- fallback
+
+FALLBACK = (
+    (re.compile(r"\b(?:pkill|pgrep)\b[^\n;&|]*\s(?:--full|-[A-Za-z0-9]*f[A-Za-z0-9]*)\b"),
+     (4, "pattern-kill", "pkill or pgrep with -f", "kill <pid>, or the watchdog's process groups", HOME_RULE_KILL)),
+    (re.compile(r"\bgh\b[^\n;&|]*\b(?:pr|issue)\s+comment\b|\bgh\b[^\n;&|]*\bpr\s+review\b"),
+     (3, "github-comments", "a GitHub comment or review", "the PR body", HOME_RULE_COMMENTS)),
+    (re.compile(r"\bgit\b[^\n;&|]*\brebase\b(?![^\n;&|]*--(?:abort|quit))|\bgit\b[^\n;&|]*\bpull\b[^\n;&|]*"
+                r"(?:\s-r\b|--rebase)"),
+     (5, "rebase", "a rebase whose branch the guard cannot read", "git merge origin/main", HOME_RULE_REBASE)),
+)
+
+
+def fallback(text, state):
+    """The command did not lex cleanly: refuse on what a conservative search of the raw text finds."""
+    for rx, (n, rule, what, route, home) in FALLBACK:
+        if rx.search(text):
+            state.refuse(n, rule, what + " in a command the guard could not parse (%s)" % state.out["error"],
+                         route, home)
+    if re.search(r"\bpytest\b", text) and "test_sim" in text and not (
+            "kit_boot_watchdog.sh" in text and re.search(r"--junit-?xml", text)):
+        state.refuse(2, "test-sim", "a pytest naming test_sim in a command the guard could not parse",
+                     "$ISAACLAB -p source/strafer_lab/run_tests.py <suite>", HOME_RULE_TEST_SIM)
+    if re.search(r"\bgit\b[^\n]*\bcommit\b|\bgh\b[^\n]*\b(?:pr|api)\b", text) and attribution_in(text):
+        state.refuse(1, "attribution", "attribution text in a command the guard could not parse",
+                     "the same text without it", HOME_RULE_ATTRIBUTION)
+
+
+# --------------------------------------------------------------------------------------------------- main
+
+def check(command, cwd=None, scratch=None):
+    """(refusals, warnings) for one Bash command string."""
+    state = State(os.path.normpath(cwd) if cwd else None, scratch)
+    parse_and_walk(command, state)
+    if state.out["error"]:
+        fallback(command, state)
+    return state.out["refuse"], state.out["warn"]
+
+
+def main():
+    try:
+        data = json.loads(sys.stdin.read())
+    except ValueError as exc:
+        sys.stderr.write("guard internal error: the hook input is not JSON (%s); refused, as the hook fails "
+                         "closed\n" % exc)
+        return 2
+    if not isinstance(data, dict):
+        sys.stderr.write("guard internal error: the hook input is not a JSON object; refused\n")
+        return 2
+    if data.get("tool_name") != "Bash":
+        return 0
+    command = (data.get("tool_input") or {}).get("command")
+    if not isinstance(command, str):
+        sys.stderr.write("guard internal error: tool_input.command is not a string; refused\n")
+        return 2
+    refusals, warnings = check(command, data.get("cwd") or os.getcwd(), data.get("scratchpad_dir"))
+    if refusals:
+        sys.stderr.write("\n".join(refusals) + "\n")
+        return 2
+    if warnings:
+        sys.stdout.write(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse",
+                                                             "additionalContext": "\n".join(warnings)}}))
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except SystemExit:
+        raise
+    except BaseException as exc:
+        sys.stderr.write("guard internal error: %s: %s; refused, as the hook fails closed\n"
+                         % (type(exc).__name__, exc))
+        sys.exit(2)

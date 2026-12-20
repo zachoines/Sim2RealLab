@@ -31,8 +31,7 @@ See also:
     test_holes.py - Hole noise component
 
 Usage:
-    cd source/strafer_lab
-    isaaclab -p -m pytest test_sim/sensors/depth_noise/test_frame_drops.py -v -s
+    $ISAACLAB -p source/strafer_lab/run_tests.py depth_noise
 """
 
 import torch

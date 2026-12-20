@@ -5,7 +5,7 @@ Loads a ``.pt`` (TorchScript) or ``.onnx`` (ONNX Runtime) file produced by
 ``source/strafer_lab/scripts/export_policy.py`` and prints median, p95, and p99 inference
 latency on a synthetic observation vector. The Jetson side runs this after
 ``rsync``-ing the artifact to verify deployment-time latency budgets; the
-DGX side uses it as a regression check on the export toolchain.
+sim host uses it as a regression check on the export toolchain.
 
 The execution-provider preference is configurable so the same script can
 report TensorRT-EP, CUDA-EP, and CPU-EP latencies on the Jetson::

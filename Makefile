@@ -38,12 +38,12 @@ build: ## Build all ROS2 packages with colcon
 # defined further down.
 
 # Interpreter for the autonomy tests. Host-agnostic default (`python`); the
-# DGX umbrella overrides it to .venv_vlm, which carries strafer_autonomy.
+# test-sim umbrella overrides it to .venv_vlm, which carries strafer_autonomy.
 AUTONOMY_PY ?= python
 
 test-autonomy: ## Planner/executor unit tests — host-agnostic (needs strafer_autonomy + pytest in the chosen interpreter)
 	@# Host-agnostic: runs in $(AUTONOMY_PY) (the active `python` by default;
-	@# the DGX umbrella pins it to .venv_vlm). On the DGX, conda `base` has
+	@# the test-sim umbrella pins it to .venv_vlm). A plain conda `base` has
 	@# neither pytest nor strafer_autonomy, so fail with guidance rather than
 	@# a cryptic "No module named pytest". PYTHONPATH cleared so the vendored
 	@# ROS 2 (3.11) site-packages env_setup.sh adds can't leak launch_testing
@@ -63,7 +63,7 @@ test-autonomy: ## Planner/executor unit tests — host-agnostic (needs strafer_a
 		tools/run_ros_tests.sh autonomy $(PYTEST_ARGS); \
 	fi
 
-test-vlm: ## VLM service tests — DGX-only (uses .venv_vlm)
+test-vlm: ## VLM service tests — needs .venv_vlm, the services host's env
 	@if [ ! -x "$(VENV_VLM)/bin/python" ]; then \
 		echo "ERROR: $(VENV_VLM) not found — bootstrap it first (see source/strafer_vlm/README.md)."; \
 		exit 1; \
@@ -222,7 +222,7 @@ images: ## Build the strafer-cpu + strafer-gpu container images (stamps the buil
 	@echo "[images] old tag stays resolvable and a stale stack runs unannounced — check the"
 	@echo "[images] labels above before trusting a rebuild."
 
-launch-sim: ## Sim-in-the-loop in a container (consumes the DGX bridge; foxglove :8765). Config: deploy/compose/sim.env.
+launch-sim: ## Sim-in-the-loop in a container (consumes the sim host's bridge; foxglove :8765). Config: deploy/compose/sim.env.
 	$(SIM_COMPOSE) up
 
 viewer: ## Foxglove viewer (foxglove_bridge :8765) on the running deploy stack (real-robot OR sim-bridge). Connect ws://<robot-ip>:8765.
@@ -287,7 +287,7 @@ udev: ## Install udev rules for RoboClaw symlinks (requires sudo)
 	sudo udevadm trigger
 	@echo "Verify with: ls -la /dev/roboclaw*"
 
-# ---------- DGX Spark Services ----------
+# ---------- Services host: planner and VLM ----------
 
 serve-vlm: check-nvrtc ## Start VLM grounding service on port 8100
 	$(VENV_VLM)/bin/uvicorn strafer_vlm.service.app:create_app \
@@ -404,7 +404,7 @@ check-nvrtc: ## Verify NVRTC symlinks point to system CUDA 13.0
 		exit 1; \
 	fi
 
-# ---------- DGX Spark Sim-in-the-loop ----------
+# ---------- Sim host: sim-in-the-loop bridge ----------
 
 sim-bridge: ## Launch Isaac Sim + ROS 2 bridge (headless)
 	@source env_setup.sh && \

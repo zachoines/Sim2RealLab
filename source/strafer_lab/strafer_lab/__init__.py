@@ -15,7 +15,7 @@ pull in ``omni.*`` Kit extensions that only exist once
 that call ``from strafer_lab.tasks import ...`` MUST launch Isaac Sim first.
 
 Conversely, the :mod:`strafer_lab.tools` subpackage is pure Python and is
-consumed by the DGX batch-processing scripts (scene metadata extraction,
+consumed by the batch-processing scripts (scene metadata extraction,
 description pipeline, dataset export, fine-tune data prep) which never
 launch Isaac Sim. To keep those scripts importable from a plain Python env
 that has no Kit runtime, we defer the Kit-dependent imports and swallow

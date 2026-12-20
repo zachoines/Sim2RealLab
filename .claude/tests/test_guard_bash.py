@@ -11,6 +11,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -283,6 +284,14 @@ class TestGuard1Attribution(GuardCase):
         self.refused("./make_body.sh | gh pr create --title t --body-file -", 1)
         self.passed("cat %s | gh api -X PATCH repos/{owner}/{repo}/pulls/5 -F body=@-" % self.clean)
         self.refused("cat %s | gh api -X PATCH repos/{owner}/{repo}/pulls/5 -F body=@-" % self.dirty, 1)
+
+    def test_a_pipeline_element_reads_only_the_one_before_it(self):
+        pipeline = " | ".join(["cat dirty.md"] + ["cat"] * 28)
+        start = time.time()
+        self.passed(pipeline + " > out.txt", cwd=self.tmp)
+        self.assertLess(time.time() - start, 1.0, "a 30-element pipeline took the guard a second or more")
+        self.refused(pipeline + " | git commit -F -", 1, cwd=self.tmp)
+        self.passed('echo "%s" | cat clean.md | git commit -F -' % CO_AUTHOR, cwd=self.tmp)
 
     def test_reads_and_searches_pass(self):
         self.passed('git log --grep "%s"' % CO_AUTHOR)

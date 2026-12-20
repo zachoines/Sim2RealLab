@@ -334,17 +334,17 @@ class Lexer(object):
 
 
 class Command(object):
-    """A simple command. prev holds the commands piped into it; piped is set for every element of a
-    pipeline of two or more, each of which bash runs in a subshell."""
+    """A simple command. prev is the command piped into it, whose output is its stdin, or None; piped is
+    set for every element of a pipeline of two or more, each of which bash runs in a subshell."""
     __slots__ = ("words", "redirs", "prev", "piped")
 
     def __init__(self):
-        self.words, self.redirs, self.prev, self.piped = [], [], [], False
+        self.words, self.redirs, self.prev, self.piped = [], [], None, False
 
 
 def units(tokens):
     """The simple commands of a token list in order, with "(" and ")" where a subshell opens and closes."""
-    out, cur, pipeline = [], Command(), []
+    out, cur, last = [], Command(), None
     for kind, val in tokens + [("op", ";")]:
         if kind == "w":
             cur.words.append(val)
@@ -352,11 +352,11 @@ def units(tokens):
             cur.redirs.append(val)
         else:
             if cur.words or cur.redirs:
-                cur.prev, cur.piped = list(pipeline), bool(pipeline) or val in ("|", "|&")
+                cur.prev, cur.piped = last, last is not None or val in ("|", "|&")
                 out.append(cur)
-                pipeline = pipeline + [cur] if val in ("|", "|&") else []
+                last = cur if val in ("|", "|&") else None
             elif val not in ("|", "|&"):
-                pipeline = []
+                last = None
             if val in ("(", ")"):
                 out.append(val)
             cur = Command()
@@ -598,9 +598,8 @@ def stdin_text(cmd, state):
             return word_text(r.word, state)[1] if r.word is not None else r.body or ""
         if r.op == "<":
             return read_text(state, state.path(r.target))
-    if cmd.prev:
-        texts = [producer_text(p, state) for p in cmd.prev]
-        return None if any(t is None for t in texts) else "\n".join(texts)
+    if cmd.prev is not None:
+        return producer_text(cmd.prev, state)
     return ""
 
 
@@ -627,7 +626,7 @@ def producer_text(cmd, state):
         found = [t for t in texts if t]
         if found:
             return "\n".join(found)
-        if files and not cmd.prev and not any(r.op in ("<", "<<", "<<-", "<<<") for r in cmd.redirs):
+        if files and cmd.prev is None and not any(r.op in ("<", "<<", "<<-", "<<<") for r in cmd.redirs):
             return None
         return stdin_text(cmd, state)
     return None

@@ -1303,22 +1303,27 @@ def check(command, cwd=None, scratch=None):
     return state.out["refuse"], state.out["warn"]
 
 
+def internal_error(what):
+    """Refuses, as the hook fails closed, and says how to repair a guard that refuses every Bash call."""
+    sys.stderr.write("guard internal error: %s; refused, as the hook fails closed. If every Bash call is refused "
+                     "this way, repair %s with the file tools, which this hook does not cover (from the reviewed "
+                     "fix's .claude/hooks/guard_bash.py); once Bash runs again, reinstall the user-settings copy "
+                     "with make claude-guard-install GUARD_REF=<fix head>\n" % (what, os.path.abspath(__file__)))
+    return 2
+
+
 def main():
     try:
         data = json.loads(sys.stdin.read())
     except ValueError as exc:
-        sys.stderr.write("guard internal error: the hook input is not JSON (%s); refused, as the hook fails "
-                         "closed\n" % exc)
-        return 2
+        return internal_error("the hook input is not JSON (%s)" % exc)
     if not isinstance(data, dict):
-        sys.stderr.write("guard internal error: the hook input is not a JSON object; refused\n")
-        return 2
+        return internal_error("the hook input is not a JSON object")
     if data.get("tool_name") != "Bash":
         return 0
     command = (data.get("tool_input") or {}).get("command")
     if not isinstance(command, str):
-        sys.stderr.write("guard internal error: tool_input.command is not a string; refused\n")
-        return 2
+        return internal_error("tool_input.command is not a string")
     refusals, warnings = check(command, data.get("cwd") or os.getcwd(), data.get("scratchpad_dir"))
     if refusals:
         sys.stderr.write("\n".join(refusals) + "\n")
@@ -1335,6 +1340,4 @@ if __name__ == "__main__":
     except SystemExit:
         raise
     except BaseException as exc:
-        sys.stderr.write("guard internal error: %s: %s; refused, as the hook fails closed\n"
-                         % (type(exc).__name__, exc))
-        sys.exit(2)
+        sys.exit(internal_error("%s: %s" % (type(exc).__name__, exc)))

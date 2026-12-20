@@ -83,6 +83,15 @@ class TestInput(GuardCase):
         self.assertEqual(rc, 2)
         self.assertIn("guard internal error", err)
 
+    def test_an_internal_error_names_the_repair_route(self):
+        for raw, cause in (("{not json", "not JSON"),
+                           (json.dumps({"tool_name": "Bash", "tool_input": {"command": "true"}, "cwd": 5}),
+                            "TypeError")):
+            rc, _, err = run_guard(None, raw=raw)
+            self.assertEqual(rc, 2)
+            for text in (cause, "with the file tools", GUARD, "make claude-guard-install GUARD_REF="):
+                self.assertIn(text, err)
+
     def test_json_that_is_not_an_object_fails_closed(self):
         self.assertEqual(run_guard(None, raw="[1, 2]")[0], 2)
 

@@ -78,6 +78,9 @@ Each rule, then where it lives or what enforces it.
   _TRANSPORT=kernel` reads all).
 - **The robot host only through its Make targets**, by the session that holds it (persona
   `jetson-operator`).
+- **A guard that refuses every Bash call** is repaired in `.claude/hooks/guard_bash.py` with the file tools,
+  which the Bash hook does not cover; once Bash runs again, `make claude-guard-install GUARD_REF=<fix head>`
+  reinstalls the user-settings copy.
 
 ## Reporting in a session
 

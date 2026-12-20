@@ -203,7 +203,8 @@ accurate.
 - [`deploy-env-config.md`](deploy-env-config.md) — how a value reaches a
   node in the containerized deploy: the one-key-one-home partition
   between canon-owned `env_file` mirrors and host `${VAR:-default}`
-  levers, the per-lane canon files and how they layer, the measured
+  levers, the deploy configurations and how their canon files layer, the
+  motor-safety clause of a run against the bridge, the measured
   compose behaviours the rule rests on, and the `check_env_sync`
   invariants that enforce it. (Deploy config — not the Isaac Lab env-cfg
   composition above, despite the similar name.)

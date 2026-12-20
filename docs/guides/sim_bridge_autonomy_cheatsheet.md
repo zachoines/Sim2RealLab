@@ -131,7 +131,7 @@ make submit-deploy CMD="go to the chair"
   the old code under the tag ([deploy README](../../source/strafer_ros/deploy/README.md)).
 - **Where the policy config comes from:** canon `strafer_bringup/config/env_sim_bridge.env`, which
   reaches `inference` only; edit it, `make env-sync`, force-recreate. Not `compose/sim.env`: that is
-  the standalone sim lane's. See [`deploy-env-config`](../context/deploy-env-config.md#lanes).
+  `docker-compose.sim.yml`'s. See [`deploy-env-config`](../context/deploy-env-config.md#deploy-configurations).
 - The executor's hybrid backend, sim time and planner and VLM URLs come only from the **untracked**
   `docker-compose.override.autonomy-local.yml` in the deploy dir; without sim time its
   [goal budget][budget] runs on wall time. Expect `hybrid_nav2_strafer`, `true`:

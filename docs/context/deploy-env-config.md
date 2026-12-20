@@ -1,7 +1,7 @@
 # Deploy env config: one key, one home
 
 How a value reaches a node in the containerized deploy. This module covers the
-`strafer_ros/deploy` compose lanes only; the Isaac Lab navigation env-cfg
+`strafer_ros/deploy` deploy configurations only; the Isaac Lab navigation env-cfg
 composition is a different subject, in
 [`env-composition-contract.md`](env-composition-contract.md).
 
@@ -27,25 +27,41 @@ Applying either needs the container **recreated** —
 `up -d --force-recreate <service>`. `docker compose restart` reuses the old
 container environment and applies nothing.
 
-## Lanes
+## Deploy configurations
 
-One canon file per lane; [`gen_env.py`](../../source/strafer_ros/deploy/tests/gen_env.py)'s
-`LANES` table generates the mirrors and is the list of them.
+A deploy configuration is a compose configuration of the robot stack's
+containers, named by its compose files under `source/strafer_ros/deploy/`.
+Each has one canon file; [`gen_env.py`](../../source/strafer_ros/deploy/tests/gen_env.py)'s
+`LANES` table generates the mirrors and is the list of them (the table and the
+env files keep their names, which each host's deploy reads).
 
-| Canon | Generated mirror | Lane |
-|---|---|---|
-| [`env_autonomy.env`](../../source/strafer_ros/strafer_bringup/config/env_autonomy.env) | `compose/autonomy.env` | real-robot autonomy + inference |
-| [`env_sim_in_the_loop.env`](../../source/strafer_ros/strafer_bringup/config/env_sim_in_the_loop.env) | `compose/sim.env` | standalone sim lane (`docker-compose.sim.yml`) |
-| [`env_sim_bridge.env`](../../source/strafer_ros/strafer_bringup/config/env_sim_bridge.env) | `compose/sim_bridge.env` | sim-bridge lane (`docker-compose.override.sim-bridge.yml`) |
+| Compose files | Canon | Generated mirror | Runs |
+|---|---|---|---|
+| `docker-compose.yml` | [`env_autonomy.env`](../../source/strafer_ros/strafer_bringup/config/env_autonomy.env) | `compose/autonomy.env` | the on-robot deploy: base, perception, SLAM, navigation and autonomy (`make up`); the compose profiles `policy`, `remote`, `viewer` and `teleop` add services |
+| `docker-compose.sim.yml` | [`env_sim_in_the_loop.env`](../../source/strafer_ros/strafer_bringup/config/env_sim_in_the_loop.env) | `compose/sim.env` | the hardware-free robot stack in one container, fed by the bridge (`make launch-sim`) |
+| `docker-compose.yml` + `docker-compose.override.sim-bridge.yml` | [`env_sim_bridge.env`](../../source/strafer_ros/strafer_bringup/config/env_sim_bridge.env) | `compose/sim_bridge.env` | the robot stack against the bridge: the compose profile `sim-bridge` and only the services named on the `up` line |
 
-A lane file **layers over** a base one rather than replacing it: an overlay's
-`env_file` appends to the base list, and the last file wins for a duplicate key.
-The sim-bridge lane's `inference` service therefore loads
-`[autonomy.env, sim_bridge.env]` and takes the sim-rate values on top of the
-canonical ones. It is the only service that loads `sim_bridge.env`: the executor
-(`autonomy`) loads `autonomy.env` alone, so on this lane its hybrid backend and
-sim time come from an untracked host-local overlay. The same key may appear in
-several mirrors — that is the layering mechanism, not a partition violation.
+**A run against the bridge never starts the motor driver.** In
+[`docker-compose.yml`](../../source/strafer_ros/deploy/docker-compose.yml),
+`base` (container `strafer_base`, the RoboClaw motor driver) and `perception`
+(the D555 camera driver) carry no compose profile, so they start under any
+profile, and
+[`docker-compose.override.sim-bridge.yml`](../../source/strafer_ros/deploy/docker-compose.override.sim-bridge.yml)
+changes only `inference`, `slam` and `navigation`. The compose files alone
+therefore still start both drivers. A sim-bridge run leaves them out by naming
+its services on the `up` line (the
+[runbook](../guides/sim_bridge_autonomy_cheatsheet.md)), and a host paired with
+the bridge never runs `strafer_base`.
+
+A configuration's env file **layers over** a base one rather than replacing it:
+an overlay's `env_file` appends to the base list, and the last file wins for a
+duplicate key. The sim-bridge configuration's `inference` service therefore
+loads `[autonomy.env, sim_bridge.env]` and takes the sim-rate values on top of
+the canonical ones. It is the only service that loads `sim_bridge.env`: the
+executor (`autonomy`) loads `autonomy.env` alone, so in this configuration its
+hybrid backend and sim time come from an untracked host-local overlay. The
+same key may appear in several mirrors — that is the layering mechanism, not a
+partition violation.
 
 The mirrors are **generated**; hand-editing one fails `make env-check`, which
 regenerates in-memory and byte-diffs.
@@ -56,8 +72,8 @@ Three compose behaviours, measured:
 
 | Behaviour | Consequence |
 |---|---|
-| An overlay's `env_file` **appends** to the base list | lane mirrors compose |
-| For a duplicate key the **last file wins** | a lane mirror layers over canon |
+| An overlay's `env_file` **appends** to the base list | a configuration's mirrors compose |
+| For a duplicate key the **last file wins** | a configuration's mirror layers over canon |
 | A service `environment:` key **beats** `env_file:` | a literal there shadows canon silently |
 
 A bare `environment: - VAR` with no value was tested and **rejected**: it gives
@@ -69,9 +85,9 @@ so the key vanishes from the container entirely. No key can be both
 
 | Kind | Where | Why |
 |---|---|---|
-| DDS: `RMW_IMPLEMENTATION`, `CYCLONEDDS_URI`, `ROS_DOMAIN_ID` | the `x-dds-env` anchor in `docker-compose{,.sim}.yml`, as literals | the canonical URI is self-locating `$(...)` shell that `env_file` cannot express; the container path lives in exactly one place per lane |
+| DDS: `RMW_IMPLEMENTATION`, `CYCLONEDDS_URI`, `ROS_DOMAIN_ID` | the `x-dds-env` anchor in `docker-compose{,.sim}.yml`, as literals | the canonical URI is self-locating `$(...)` shell that `env_file` cannot express; the container path lives in exactly one place per deploy configuration |
 | Deploy-time host paths and tags: `STRAFER_MODELS_DIR`, `ZENOH_TAG`, `STRAFER_GIT_REVISION` | `deploy/.env` | never node config — bind sources, image tags, build stamps |
-| Deploy-only service URLs: `VLM_URL`, `PLANNER_URL` | appended to a mirror by a declared per-lane overlay in `gen_env.py` | no canonical counterpart |
+| Deploy-only service URLs: `VLM_URL`, `PLANNER_URL` | appended to a mirror by a declared per-configuration overlay in `gen_env.py` | no canonical counterpart |
 
 ## The route the partition does not cover
 
@@ -94,9 +110,9 @@ the measured behaviours above so the invariant travels with its rationale.
 | partition | a key appears in both a mirror and a service `environment:` |
 | container-env passthrough | a declared container-read key is unmapped by its service |
 | DDS URI consistency | the anchors disagree with each other or with the bind-mount target |
-| deploy-only keys | a lane's declared generator-overlay key is missing from its mirror, or present in canon |
-| REAL-HARDWARE GUARD | a sim-only freshness widening reaches the autonomy lane |
-| sim-only mirror scope | an always-on lane loads `compose/sim_bridge.env` |
+| deploy-only keys | a configuration's declared generator-overlay key is missing from its mirror, or present in canon |
+| REAL-HARDWARE GUARD | a sim-only freshness widening reaches `env_autonomy.env` or its mirror, the on-robot deploy's |
+| sim-only mirror scope | a service of `docker-compose.yml` or `docker-compose.sim.yml` loads `compose/sim_bridge.env`, which belongs to the sim-bridge override alone |
 
 Untracked per-machine overlays (`docker-compose.override.*.yml` that are not
 committed) are outside the check by construction — it cannot see them. One
@@ -104,7 +120,7 @@ applied later in the `-f` chain can hard-pin a lever and shadow the host env.
 
 ## Changing a value
 
-1. Node config → edit the lane's canon file, `make env-sync`, force-recreate.
+1. Node config → edit the configuration's canon file, `make env-sync`, force-recreate.
 2. Per-run or per-host → export it, or set it in `deploy/.env`, force-recreate.
 3. New key that needs both → it cannot have both; pick the side that matches
    who owns the value, and `make env-check` will hold you to it.
@@ -118,5 +134,5 @@ docker exec <container> printenv <KEY>                 # actual
 
 Operator-facing procedure lives in
 [`deploy/README.md`](../../source/strafer_ros/deploy/README.md); the
-sim-bridge lane's runbook is
+sim-bridge configuration's runbook is
 [`docs/guides/sim_bridge_autonomy_cheatsheet.md`](../guides/sim_bridge_autonomy_cheatsheet.md).

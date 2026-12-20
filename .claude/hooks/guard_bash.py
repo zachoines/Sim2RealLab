@@ -52,13 +52,13 @@ HOME_RULE_REBASE = "docs/context/branching-and-prs.md"
 HOME_RULE_RM = "CLAUDE.md (Hard rules)"
 
 SHELLS = {"bash", "sh", "zsh", "dash", "ksh"}
-SKIP_LEADING = {"then", "do", "else", "elif", "if", "while", "until", "!", "{", "time"}
-NOT_COMMANDS = {"for", "case", "select", "function", "fi", "done", "esac", "}", "in", "[[", "]]"}
+SKIP_LEADING = {"then", "do", "else", "elif", "if", "while", "until", "!", "{", "coproc"}
+NOT_COMMANDS = {"for", "case", "select", "fi", "done", "esac", "}", "in", "[[", "]]"}
 WRAPPER_VALUES = {
     "sudo": {"-u", "-g", "-C", "-D", "-h", "-p", "-r", "-t", "-U", "-T", "--user", "--group", "--chdir",
              "--host", "--prompt", "--role", "--type", "--other-user", "--close-from", "--command-timeout"},
     "doas": {"-u", "-C"},
-    "env": {"-u", "-C", "-S", "--unset", "--chdir", "--split-string"},
+    "env": {"-u", "-C", "--unset", "--chdir"},
     "nice": {"-n", "--adjustment"},
     "ionice": {"-c", "-n", "-p", "-P", "-u", "--class", "--classdata"},
     "nohup": set(), "setsid": set(), "exec": {"-a"}, "time": {"-f", "-o", "--format", "--output"},
@@ -535,6 +535,13 @@ def strip_wrappers(argv, state, info, nested=True):
             if a == "--":
                 i += 1
                 break
+            if a0 == "env" and (a in ("-S", "--split-string") or a.startswith(("-S", "--split-string="))):
+                split = a in ("-S", "--split-string")
+                text = (argv[i + 1] if i + 1 < len(argv) else "") if split else a[2:] if a[1] == "S" else \
+                    a.split("=", 1)[1]
+                if nested:
+                    parse_and_walk(" ".join([text] + argv[i + (2 if split else 1):]), state.child())
+                return []
             if a0 == "env" and is_assign(a):
                 i += 1
             elif a.startswith("-") and a != "-":
@@ -662,8 +669,18 @@ def analyze(cmd, state):
             walk(sub, child)
             state.out["subs"][id(sub)] = child
     words = list(cmd.words)
-    while words and words[0].value in SKIP_LEADING:
-        words = words[1:]
+    while words:
+        v = words[0].value
+        if v == "function" or (v == "coproc" and len(words) > 2 and words[2].value == "{"):
+            words = words[2:]
+        elif v == "time":
+            words = words[1:]
+            while words and words[0].value in ("-p", "--"):
+                words = words[1:]
+        elif v in SKIP_LEADING:
+            words = words[1:]
+        else:
+            break
     if not words or words[0].value in NOT_COMMANDS:
         return
     values = [w.value for w in words]

@@ -337,6 +337,16 @@ class TestGuard3Comments(GuardCase):
                         "echo $(gh pr comment 5 -b x)", "echo 5 | xargs gh pr comment -b x"):
             self.refused(command, 3)
 
+    def test_keywords_and_wrappers_hide_no_command(self):
+        for command in ("time -p gh pr comment 5 -b x", "time { gh pr comment 5 -b x; }",
+                        "function f { gh pr comment 5 -b x; }; f", "function f() { gh pr comment 5 -b x; }",
+                        "env -S 'gh pr comment 5 -b x'", "env --split-string='gh pr comment' 5 -b x",
+                        "coproc gh pr comment 5 -b x", "coproc C { gh pr comment 5 -b x; }"):
+            self.refused(command, 3)
+        for command in ("time make test-claude", "time -p ls", "function f { echo hi; }; f", "env -S 'echo hi'",
+                        "coproc C { sleep 1; }"):
+            self.passed(command)
+
     def test_substitutions_bash_would_run_are_walked(self):
         self.refused('cat <<< "$(gh pr comment 5 -b x)"', 3)
         self.refused('echo hi > "$(gh pr comment 5 -b x)"', 3)

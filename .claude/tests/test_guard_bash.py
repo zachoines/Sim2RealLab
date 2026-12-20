@@ -145,6 +145,26 @@ class TestGuard1Attribution(GuardCase):
         self.passed("gh pr create --title t --body-file %s" % self.clean)
         self.passed("gh api -X PATCH repos/{owner}/{repo}/pulls/5 -F body=@%s" % self.clean)
 
+    def test_substitutions_and_variables_in_a_message_or_body(self):
+        self.refused('gh pr create --title t --body "$(cat %s)"' % self.dirty, 1)
+        self.refused('git commit -m "$(cat %s)"' % self.dirty, 1)
+        self.refused('MSG="fix: y\n\n%s"; git commit -m "$MSG"' % CO_AUTHOR, 1)
+        self.refused("BODY=$(cat <<'EOF'\n## Summary\n\n%s\nEOF\n)\ngh pr create --title t --body \"$BODY\""
+                     % ROBOT_FOOTER, 1)
+        self.refused('git commit -m "$(< %s)"' % self.dirty, 1)
+        self.refused('gh pr merge 5 --merge --subject="$(head -3 %s)"' % self.dirty, 1)
+        self.passed('gh pr create --title t --body "$(cat %s)"' % self.clean)
+        self.passed('MSG="fix: y"; git commit -m "$MSG"')
+        self.passed("BODY=$(cat <<'EOF'\n## Summary\nEOF\n)\ngh pr create --title t --body \"$BODY\"")
+
+    def test_a_message_or_body_that_is_all_unresolved_is_unreadable(self):
+        for command in ('git commit -m "$(./make_message.sh)"', 'git commit -m "$UNSET_MESSAGE"',
+                        'gh pr create --title t --body "$BODY_FROM_ELSEWHERE"',
+                        'gh api -X PATCH repos/{owner}/{repo}/pulls/5 -f body="$(./make_body.sh)"'):
+            self.assertIn("cannot read", self.refused(command, 1), command)
+        self.passed('git commit -m "fix: bump to $(./version.sh)"')
+        self.passed('gh api -X POST repos/{owner}/{repo}/dispatches -f ref="$(git rev-parse HEAD)"')
+
     def test_a_named_file_is_read_up_to_256_kib(self):
         at_cap, over_cap = os.path.join(self.tmp, "at-cap.md"), os.path.join(self.tmp, "over-cap.md")
         for path, size in ((at_cap, 256 * 1024), (over_cap, 256 * 1024 + 1)):

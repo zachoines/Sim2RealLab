@@ -84,14 +84,22 @@ TEXT_FILTERS = {"cat", "tac", "head", "tail", "tr", "cut", "sort", "uniq", "fold
 # --------------------------------------------------------------------------------------------------- lexer
 
 class Word(object):
-    __slots__ = ("parts", "glob", "subs", "var", "fd", "quoted")
+    """A shell word, as pieces (raw text, kind, payload). Kind None is literal text; "sub" a command
+    substitution, whose payload is its tokens; "var" a plain $NAME or ${NAME}, whose payload is the name;
+    "other" any other expansion, which the guard does not resolve."""
+    __slots__ = ("pieces", "glob", "subs", "fd", "quoted")
 
     def __init__(self):
-        self.parts, self.glob, self.subs, self.var, self.fd, self.quoted = [], False, [], False, False, False
+        self.pieces, self.glob, self.subs, self.fd, self.quoted = [], False, [], False, False
+
+    def add(self, raw, kind=None, payload=None):
+        self.pieces.append((raw, kind, payload))
+        if kind == "sub":
+            self.subs.append(payload)
 
     @property
     def value(self):
-        return "".join(self.parts)
+        return "".join(p[0] for p in self.pieces)
 
 
 class Redir(object):
@@ -137,7 +145,7 @@ class Lexer(object):
             if c in "<>" and s.startswith("(", i + 1):
                 w = Word()
                 sub, j = self.run(i + 2, ")")
-                w.parts.append(s[i:j])
+                w.add(s[i:j], "other")
                 w.subs.append(sub)
                 toks.append(("w", w))
                 i = j
@@ -212,14 +220,14 @@ class Lexer(object):
                 if s.startswith("\\\n", i):
                     i += 2
                     continue
-                w.parts.append(s[i + 1:i + 2])
+                w.add(s[i + 1:i + 2])
                 i, quoted = i + 2, True
             elif c == "'":
                 j = s.find("'", i + 1)
                 if j < 0:
                     self.error = "unterminated quote"
                     j = n
-                w.parts.append(s[i + 1:j])
+                w.add(s[i + 1:j])
                 i, quoted = j + 1, True
             elif c == '"':
                 i, quoted = self._dquote(i + 1, w), True
@@ -230,7 +238,7 @@ class Lexer(object):
             else:
                 if c in "*?[":
                     w.glob = True
-                w.parts.append(c)
+                w.add(c)
                 i += 1
         w.fd = digits and not quoted and i > start
         w.quoted = quoted
@@ -244,14 +252,14 @@ class Lexer(object):
                 return i + 1
             if c == "\\" and i + 1 < n and s[i + 1] in '"\\$`\n':
                 if s[i + 1] != "\n":
-                    w.parts.append(s[i + 1])
+                    w.add(s[i + 1])
                 i += 2
             elif c == "$":
                 i = self._dollar(i, w)
             elif c == "`":
                 i = self._backtick(i, w)
             else:
-                w.parts.append(c)
+                w.add(c)
                 i += 1
         self.error = "unterminated quote"
         return n
@@ -263,33 +271,32 @@ class Lexer(object):
             while j < n and depth:
                 depth += {"(": 1, ")": -1}.get(s[j], 0)
                 j += 1
-            w.parts.append(s[i:j])
+            w.add(s[i:j], "other")
             return j
         if s.startswith("$(", i):
             sub, j = self.run(i + 2, ")")
-            w.parts.append(s[i:j])
-            w.subs.append(sub)
+            w.add(s[i:j], "sub", sub)
             return j
         if s.startswith("${", i):
             depth, j = 1, i + 2
             while j < n and depth:
                 depth += {"{": 1, "}": -1}.get(s[j], 0)
                 j += 1
-            w.parts.append(s[i:j])
-            w.var = True
+            m = re.match(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}$", s[i:j])
+            w.add(s[i:j], "var" if m else "other", m and m.group(1))
             return j
         if s.startswith("$'", i):
             j = i + 2
             while j < n and s[j] != "'":
                 j += 2 if s[j] == "\\" else 1
-            w.parts.append(s[i + 2:min(j, n)])
+            w.add(s[i + 2:min(j, n)])
             return j + 1
         m = re.compile(r"\$(?:[A-Za-z_][A-Za-z0-9_]*|[0-9@*#?$!-])").match(s, i)
         if m:
-            w.parts.append(m.group())
-            w.var = True
+            name = m.group()[1:]
+            w.add(m.group(), "other" if name[0] in "0123456789@*#?$!-" else "var", name)
             return m.end()
-        w.parts.append("$")
+        w.add("$")
         return i + 1
 
     def _backtick(self, i, w):
@@ -302,8 +309,7 @@ class Lexer(object):
         sub = Lexer(inner)
         toks, _ = sub.run()
         self.error = self.error or sub.error
-        w.parts.append(s[i:min(j + 1, n)])
-        w.subs.append(toks)
+        w.add(s[i:min(j + 1, n)], "sub", toks)
         return j + 1
 
 
@@ -335,15 +341,22 @@ def commands(tokens):
 # --------------------------------------------------------------------------------------------------- state
 
 class State(object):
-    def __init__(self, cwd, scratch, depth=0, remote=False, env=None, vfs=None, out=None):
+    """What the walk knows: the directory, the variables assigned so far (env holds a value only when it
+    is known exactly; texts holds every assigned name's text for guard 1, None when unreadable), the
+    files written so far (vfs), and the shared results. out["subs"] keeps the state each command
+    substitution was walked in, by the id of its tokens."""
+
+    def __init__(self, cwd, scratch, depth=0, remote=False, env=None, texts=None, vfs=None, out=None):
         self.cwd, self.scratch, self.depth, self.remote = cwd, scratch, depth, remote
         self.env = env if env is not None else {}
+        self.texts = texts if texts is not None else {}
         self.vfs = vfs if vfs is not None else {}
-        self.out = out if out is not None else {"refuse": [], "warn": [], "error": None}
+        self.out = out if out is not None else {"refuse": [], "warn": [], "error": None, "subs": {}}
 
     def child(self, cwd=None, remote=None):
         return State(self.cwd if cwd is None else cwd, self.scratch, self.depth + 1,
-                     self.remote if remote is None else remote, dict(self.env), self.vfs, self.out)
+                     self.remote if remote is None else remote, dict(self.env), dict(self.texts), self.vfs,
+                     self.out)
 
     def refuse(self, guard, rule, what, route, home):
         msg = "guard %d (%s): %s. Use instead: %s. Rule: %s" % (guard, rule, what, route, home)
@@ -360,7 +373,7 @@ class State(object):
             name = m.group(1) or m.group(2)
             if name in self.env:
                 return self.env[name]
-            if name in os.environ:
+            if name in os.environ and name not in self.texts:
                 return os.environ[name]
             unknown.append(name)
             return ""
@@ -532,6 +545,63 @@ def producer_text(cmd, state):
     return None
 
 
+def sub_output(toks, state):
+    """What a command substitution prints, where its last command's output follows from its arguments,
+    files or stdin, or it is bash's $(< file); else None."""
+    child, cmds = state.out["subs"].get(id(toks)), commands(toks)
+    if child is None or not cmds:
+        return None
+    last = cmds[-1]
+    if not last.words and [r.op for r in last.redirs] == ["<"]:
+        text = read_text(child, child.path(last.redirs[0].target))
+    else:
+        text = producer_text(last, child)
+    return None if text is None else text.rstrip("\n")
+
+
+def word_text(word, state, skip=0):
+    """(scan, exact) of a word from its skip-th character on, with the substitutions and variables the
+    guard can follow resolved. scan keeps an unresolved piece's raw text, and is None when the word holds
+    nothing but unresolved pieces; exact is None when any piece is unresolved."""
+    scan, exact, known, unresolved = [], [], False, False
+    for raw, kind, payload in word.pieces:
+        if skip and kind is None:
+            raw, skip = raw[skip:], max(0, skip - len(raw))
+            if not raw:
+                continue
+        skip = 0
+        if kind is None:
+            text, value = raw, raw
+        elif kind == "sub":
+            text = value = sub_output(payload, state)
+        elif kind == "var" and payload in state.texts:
+            text, value = state.texts[payload], state.env.get(payload)
+        elif kind == "var":
+            text = value = os.environ.get(payload)
+        else:
+            text = value = None
+        if text is None:
+            unresolved = True
+            scan.append(raw)
+        else:
+            known = known or kind is not None or bool(raw.strip())
+            scan.append(text)
+        if exact is not None:
+            exact = None if value is None else exact + [value]
+    return ("".join(scan) if known or not unresolved else None), (None if exact is None else "".join(exact))
+
+
+def assign(word, state):
+    """NAME=value: its text for guard 1, and its value for paths when it is known exactly."""
+    name = word.value.partition("=")[0]
+    scan, exact = word_text(word, state, len(name) + 1)
+    state.texts[name] = scan
+    if exact is None:
+        state.env.pop(name, None)
+    else:
+        state.env[name] = os.path.expanduser("~") + exact[1:] if exact == "~" or exact.startswith("~/") else exact
+
+
 def record_writes(cmd, state, argv):
     for r in cmd.redirs:
         if r.op in (">", ">>", ">|", "&>", "&>>"):
@@ -555,6 +625,7 @@ def analyze(cmd, state):
             state.out["error"] = "nested past depth %d" % MAX_DEPTH
         else:
             walk(sub, child)
+            state.out["subs"][id(sub)] = child
     words = list(cmd.words)
     while words and words[0].value in SKIP_LEADING:
         words = words[1:]
@@ -562,25 +633,17 @@ def analyze(cmd, state):
         return
     values = [w.value for w in words]
     if all(is_assign(v) for v in values):
-        for v in values:
-            k, _, val = v.partition("=")
-            exp = state.expand(val)
-            if exp is not None:
-                state.env[k] = exp
-            else:
-                state.env.pop(k, None)
+        for w in words:
+            assign(w, state)
         return
     if values[0] == "export":
-        for v in values[1:]:
-            if is_assign(v):
-                k, _, val = v.partition("=")
-                exp = state.expand(val)
-                if exp is not None:
-                    state.env[k] = exp
+        for w in words[1:]:
+            if is_assign(w.value):
+                assign(w, state)
         return
     info = {}
     argv = strip_wrappers(values, state, info)
-    globs = [w.glob for w in words][len(values) - len(argv):]
+    argw = words[len(values) - len(argv):]
     if info.get("shell") or info.get("ssh"):
         for r in cmd.redirs:
             if r.op in ("<<", "<<-", "<<<") and r.body:
@@ -594,13 +657,13 @@ def analyze(cmd, state):
         state.cwd = None
         return
     if a0 == "git":
-        guard_git(argv, cmd, state)
+        guard_git(argv, argw, cmd, state)
     elif a0 == "gh":
-        guard_gh(argv, cmd, state)
+        guard_gh(argv, argw, cmd, state)
     elif a0 in ("pkill", "pgrep"):
         guard_kill(argv, state)
     elif a0 == "rm":
-        guard_rm(argv, globs, state)
+        guard_rm(argv, [w.glob for w in argw], state)
     if argv:
         guard_pytest(argv, state, info)
     record_writes(cmd, state, argv)
@@ -629,16 +692,6 @@ def check_texts(texts, what, state):
                          ".claude/settings.json's attribution keys)", HOME_RULE_ATTRIBUTION)
 
 
-def sub_text(word_value, state):
-    """A message argument's text, plus the files its $(...) reads when the guard can see them."""
-    texts = [word_value]
-    for m in re.finditer(r"<\s*([^\s)<>|;&]+)", word_value):
-        t = read_text(state, state.path(m.group(1).strip("'\"")))
-        if t:
-            texts.append(t)
-    return "\n".join(texts)
-
-
 def file_or_stdin(arg, cmd, state):
     if arg == "-":
         return "stdin", stdin_text(cmd, state)
@@ -646,7 +699,8 @@ def file_or_stdin(arg, cmd, state):
 
 
 def short_values(argv, start, value_opts, long_values):
-    """(option, value) pairs of a git-style argument list, short clusters (-am msg) included."""
+    """(option, value, index, skip) of a git-style argument list, short clusters (-am msg) included: the
+    value is argv[index][skip:]."""
     out, i = [], start
     while i < len(argv):
         a = argv[i]
@@ -656,22 +710,22 @@ def short_values(argv, start, value_opts, long_values):
             name, eq, val = a.partition("=")
             if name in long_values:
                 if eq:
-                    out.append((name, val))
+                    out.append((name, val, i, len(name) + 1))
                 elif i + 1 < len(argv):
-                    out.append((name, argv[i + 1]))
+                    out.append((name, argv[i + 1], i + 1, 0))
                     i += 1
             else:
-                out.append((name, None))
+                out.append((name, None, i, 0))
         elif a.startswith("-") and len(a) > 1:
             for k, ch in enumerate(a[1:], 1):
                 if ch in value_opts:
                     if k + 1 < len(a):
-                        out.append(("-" + ch, a[k + 1:]))
+                        out.append(("-" + ch, a[k + 1:], i, k + 1))
                     elif i + 1 < len(argv):
-                        out.append(("-" + ch, argv[i + 1]))
+                        out.append(("-" + ch, argv[i + 1], i + 1, 0))
                         i += 1
                     break
-                out.append(("-" + ch, None))
+                out.append(("-" + ch, None, i, 0))
         i += 1
     return out
 
@@ -716,7 +770,7 @@ def run_git(base, extra, args):
         return None, ""
 
 
-def guard_git(argv, cmd, state):
+def guard_git(argv, words, cmd, state):
     base, extra, si = git_dir_and_sub(argv, state)
     if si is None:
         return
@@ -726,15 +780,15 @@ def guard_git(argv, cmd, state):
                                                      "--reedit-message", "--template", "--author",
                                                      "--date", "--fixup", "--squash", "--cleanup"})
         texts = []
-        for name, val in opts:
+        for name, val, k, skip in opts:
             if val is None:
                 continue
             if name in ("-m", "--message"):
-                texts.append(("its message", sub_text(val, state)))
+                texts.append(("its message", word_text(words[k], state, skip)[0]))
             elif name in ("-F", "--file"):
                 texts.append(file_or_stdin(val, cmd, state))
             elif name == "--trailer":
-                texts.append(("a --trailer", val))
+                texts.append(("a --trailer", word_text(words[k], state, skip)[0]))
             elif name in ("-c", "-C", "--reuse-message", "--reedit-message"):
                 rc, out = None, ""
                 if not (state.remote or val.startswith("-")):
@@ -743,8 +797,9 @@ def guard_git(argv, cmd, state):
         check_texts(texts, "git commit", state)
     elif sub == "merge":
         opts = short_values(argv, si + 1, "mFsX", {"--message", "--file", "--strategy", "--strategy-option"})
-        texts = [("its message", sub_text(v, state)) if n in ("-m", "--message") else file_or_stdin(v, cmd, state)
-                 for n, v in opts if v is not None and n in ("-m", "--message", "-F", "--file")]
+        texts = [("its message", word_text(words[k], state, skip)[0]) if n in ("-m", "--message")
+                 else file_or_stdin(v, cmd, state)
+                 for n, v, k, skip in opts if v is not None and n in ("-m", "--message", "-F", "--file")]
         check_texts(texts, "git merge", state)
     elif sub == "rebase" or (sub == "pull" and pull_rebases(argv[si + 1:])):
         guard_rebase(argv, si, base, extra, state)
@@ -823,11 +878,12 @@ def gh_positionals(argv):
     return pos, i
 
 
-def guard_gh(argv, cmd, state):
+def guard_gh(argv, words, cmd, state):
     pos, after = gh_positionals(argv)
     if not pos:
         return
-    args = argv[after:] if len(pos) == 2 else argv[2:]
+    offset = after if len(pos) == 2 else 2
+    args, argw = argv[offset:], words[offset:]
     group, verb = pos[0], (pos[1] if len(pos) > 1 else None)
     route_comment = ("answer review threads in the PR body (skill pr-body) and leave GitHub comments, replies "
                      "and reviews to the maintainer; read threads with gh pr view <n> --comments or a GET")
@@ -846,19 +902,25 @@ def guard_gh(argv, cmd, state):
     elif group == "pr" and verb in ("create", "merge"):
         values = short_values(args, 0, "btF", {"--body", "--title", "--subject", "--body-file"})
         texts = []
-        for name, val in values:
+        for name, val, k, skip in values:
             if val is None:
                 continue
             if name in ("-F", "--body-file"):
                 texts.append(file_or_stdin(val, cmd, state))
             elif name in ("-b", "--body", "-t", "--title", "--subject"):
-                texts.append((name.lstrip("-"), sub_text(val, state)))
+                texts.append((name.lstrip("-"), word_text(argw[k], state, skip)[0]))
         check_texts(texts, "gh pr %s" % verb, state)
     elif group == "api":
-        guard_gh_api(argv[argv.index("api") + 1:], cmd, state)
+        k = argv.index("api") + 1
+        guard_gh_api(argv[k:], words[k:], cmd, state)
 
 
-def guard_gh_api(args, cmd, state):
+# gh api fields whose whole text must be readable: a pull request's or issue's body and title, and a
+# GraphQL document. Other fields are scanned for what the guard can read of them.
+TEXT_FIELDS = {"body", "title", "query"}
+
+
+def guard_gh_api(args, words, cmd, state):
     method, fields, inputs, endpoint, i = None, [], [], None, 0
     while i < len(args):
         a = args[i]
@@ -872,13 +934,13 @@ def guard_gh_api(args, cmd, state):
             method = a[2:].upper()
         elif a in ("-f", "--raw-field", "-F", "--field"):
             if nxt is not None:
-                fields.append((a in ("-F", "--field"), nxt))
+                fields.append((a in ("-F", "--field"), nxt, i + 1, 0))
             i += 2
             continue
         elif a.startswith(("--raw-field=", "--field=")):
-            fields.append((a.startswith("--field="), a.split("=", 1)[1]))
+            fields.append((a.startswith("--field="), a.split("=", 1)[1], i, a.index("=") + 1))
         elif a.startswith(("-f", "-F")) and len(a) > 2:
-            fields.append((a.startswith("-F"), a[2:]))
+            fields.append((a.startswith("-F"), a[2:], i, 2))
         elif a == "--input":
             if nxt is not None:
                 inputs.append(nxt)
@@ -895,12 +957,13 @@ def guard_gh_api(args, cmd, state):
     if method == "GET" or endpoint is None:
         return
     texts = []
-    for typed, f in fields:
+    for typed, f, k, skip in fields:
         key, _, val = f.partition("=")
         if typed and val.startswith("@"):
             texts.append(file_or_stdin(val[1:], cmd, state) if val != "@-" else ("stdin", stdin_text(cmd, state)))
         else:
-            texts.append((key, sub_text(val, state)))
+            text = word_text(words[k], state, skip + len(key) + 1)[0]
+            texts.append((key, val if text is None and key not in TEXT_FIELDS else text))
     texts += [file_or_stdin(f, cmd, state) for f in inputs]
     segments = endpoint.split("?", 1)[0].strip("/").split("/")
     route = ("answer review threads in the PR body (skill pr-body); a GET reads them: gh api --method GET "

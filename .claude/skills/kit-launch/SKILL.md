@@ -81,7 +81,8 @@ tools/kit_boot_watchdog.sh --log logs/one-file.log -- $ISAACLAB -p -m pytest \
 ```bash
 tools/kit_boot_watchdog.sh --log logs/train.log -- \
   $ISAACLAB -p source/strafer_lab/scripts/train_strafer_navigation.py --headless --num_envs 64
-$ISAACLAB -p source/strafer_lab/scripts/play_strafer_navigation.py --headless --video --video_length 600
+$ISAACLAB -p source/strafer_lab/scripts/play_strafer_navigation.py --env <env-id> \
+  --checkpoint <model.pt> --headless --video --video_length 600
 make sim-bridge          # Isaac Sim + the ROS 2 bridge, headless; make sim-bridge-gui opens the viewport
 ```
 

@@ -4,6 +4,7 @@ Kit-free and standard library only; runs from a fresh clone (make test-claude). 
 through git ls-files. With TASKS_CLONE or ARTIFACTS_CLONE set to a clone of the task or the evidence
 repository, the paths the package names in those repositories are checked too.
 """
+import json
 import os
 import re
 import subprocess
@@ -132,6 +133,34 @@ class TestRedaction(unittest.TestCase):
                     if rx.search(line):
                         hits.append("%s:%d: %s" % (rel, number, name))
         self.assertEqual(hits, [])
+
+
+class TestSettings(unittest.TestCase):
+    """The committed settings: attribution hidden, the plain denials, and the guard hook failing closed."""
+
+    HOOK = 'python3 "${CLAUDE_PROJECT_DIR}/.claude/hooks/guard_bash.py" || exit 2'
+    DENY = ("Bash(gh pr comment *)", "Bash(gh pr review *)", "Bash(gh issue comment *)")
+
+    def setUp(self):
+        self.settings = json.loads(read(".claude/settings.json"))
+
+    def test_only_the_shared_keys(self):
+        self.assertEqual(sorted(self.settings), ["$schema", "attribution", "hooks", "permissions"])
+        self.assertEqual(sorted(self.settings["permissions"]), ["deny"], "allow rules are host-local")
+
+    def test_attribution_hidden(self):
+        self.assertEqual(self.settings["attribution"], {"commit": "", "pr": "", "sessionUrl": False})
+
+    def test_comment_commands_denied(self):
+        for rule in self.DENY:
+            self.assertIn(rule, self.settings["permissions"]["deny"])
+
+    def test_bash_hook_fails_closed(self):
+        entries = [e for e in self.settings["hooks"]["PreToolUse"] if e.get("matcher") == "Bash"]
+        self.assertEqual(len(entries), 1)
+        self.assertEqual(len(entries[0]["hooks"]), 1)
+        hook = entries[0]["hooks"][0]
+        self.assertEqual(hook, {"type": "command", "command": self.HOOK, "timeout": 30, "onFailure": "block"})
 
 
 class TestMakeTargets(unittest.TestCase):

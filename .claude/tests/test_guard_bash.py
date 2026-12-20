@@ -406,6 +406,57 @@ class TestPackageTextsPassGuard1(GuardCase):
             self.passed("git commit -F - <<'EOF'\n%s\nEOF" % message)
 
 
+class TestFailClosedHookCommand(unittest.TestCase):
+    """The committed hook command, run as Claude Code runs a shell-form hook: sh -c, CLAUDE_PROJECT_DIR set."""
+
+    @classmethod
+    def setUpClass(cls):
+        with open(os.path.join(ROOT, ".claude", "settings.json")) as fh:
+            settings = json.load(fh)
+        cls.command = settings["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
+
+    def project(self, script_text=None, copy_guard=False):
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp)
+        hooks = os.path.join(tmp, ".claude", "hooks")
+        os.makedirs(hooks)
+        if copy_guard:
+            shutil.copy(GUARD, os.path.join(hooks, "guard_bash.py"))
+        elif script_text is not None:
+            with open(os.path.join(hooks, "guard_bash.py"), "w") as fh:
+                fh.write(script_text)
+        return tmp
+
+    def hook(self, project, command="true", tool="Bash", raw=None, path=None):
+        env = dict(os.environ, CLAUDE_PROJECT_DIR=project)
+        if path is not None:
+            env["PATH"] = path
+        data = raw if raw is not None else json.dumps({"tool_name": tool, "tool_input": {"command": command},
+                                                       "cwd": project})
+        return subprocess.run(["/bin/sh", "-c", self.command], input=data.encode(), env=env, cwd=project,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60).returncode
+
+    def test_missing_script_blocks(self):
+        self.assertEqual(self.hook(self.project()), 2)
+
+    def test_script_that_raises_blocks(self):
+        self.assertEqual(self.hook(self.project("raise RuntimeError('broken guard')\n")), 2)
+
+    def test_missing_interpreter_blocks(self):
+        empty = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, empty)
+        self.assertEqual(self.hook(self.project(copy_guard=True), path=empty), 2)
+
+    def test_malformed_input_blocks(self):
+        self.assertEqual(self.hook(self.project(copy_guard=True), raw="{"), 2)
+
+    def test_the_guard_through_the_hook(self):
+        project = self.project(copy_guard=True)
+        self.assertEqual(self.hook(project, "true"), 0)
+        self.assertEqual(self.hook(project, "gh pr comment 1 --body x"), 2)
+        self.assertEqual(self.hook(project, "gh pr comment 1 --body x", tool="Read"), 0)
+
+
 class TestInstallTarget(unittest.TestCase):
     """make claude-guard-install checks the copy before it lands and edits no settings."""
 

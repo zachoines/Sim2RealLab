@@ -20,7 +20,8 @@ the mirrors.
   (`source/strafer_ros/deploy/docker-compose.override.sim-bridge.yml` changes only `inference`, `slam` and
   `navigation`).
 - The robot host is driven through its Make targets (`make up`, `make down`, `make kill`) by the session
-  that holds it, never from another host over ssh. No container starts during another session's hold.
+  that holds it, never from another host over ssh; no container starts during another session's hold
+  (persona `jetson-operator`).
 - Robot values come from `source/strafer_shared/strafer_shared/constants.py`, never literals.
 - Source names no conda env and no machine; `Jetson`, the D555 and the RoboClaw are fine
   (`docs/context/conventions.md`).

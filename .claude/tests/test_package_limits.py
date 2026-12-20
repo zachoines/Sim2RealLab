@@ -340,6 +340,49 @@ class TestRules(unittest.TestCase):
             self.assertLessEqual(len(text.splitlines()), 60, rel)
 
 
+def agent_files():
+    return sorted(p for p in tracked() if re.match(r"^\.claude/agents/[^/]+\.md$", p))
+
+
+class TestPersonas(unittest.TestCase):
+    def setUp(self):
+        self.agents = {os.path.basename(p)[:-3]: frontmatter(read(p)) for p in agent_files()}
+        self.assertTrue(self.agents)
+
+    def test_frontmatter(self):
+        skills = set(skill_dirs())
+        for name, (data, _) in self.agents.items():
+            rel = ".claude/agents/%s.md" % name
+            self.assertIsNotNone(data, rel)
+            self.assertEqual(yaml_unsafe(read(rel)), [], rel)
+            self.assertEqual(data.get("name"), name, rel)
+            self.assertTrue(data.get("description"), rel)
+            self.assertTrue(data.get("tools"), rel)
+            self.assertNotIn("memory", data, "%s: persona memory would write dated notes into the tree" % rel)
+            for skill in data.get("skills") or []:
+                self.assertIn(skill, skills, rel)
+                held = frontmatter(read(".claude/skills/%s/SKILL.md" % skill))[0].get("disable-model-invocation")
+                self.assertNotEqual(held, "true", "%s: a skill kept from the model cannot be preloaded" % rel)
+            self.assertLessEqual(len(read(rel).splitlines()), 120, rel)
+
+    def test_description_budget(self):
+        lengths = {n: len(d.get("description", "")) for n, (d, _) in self.agents.items()}
+        for name, length in lengths.items():
+            self.assertLessEqual(length, 800, name)
+        self.assertLessEqual(sum(lengths.values()), 8000)
+
+    def test_host_bound_personas_check_host_and_hold_first(self):
+        for name in ("kit-runner", "jetson-operator"):
+            body = self.agents[name][1]
+            first = re.split(r"(?m)^## ", body)[1]
+            for needle in (".claude/topology.local.md", "hold", "ssh"):
+                self.assertIn(needle, first, "%s: its first section lacks %r" % (name, needle))
+
+    def test_reviewer_writes_nothing(self):
+        tools = {t.strip() for t in self.agents["code-reviewer"][0]["tools"].split(",")}
+        self.assertFalse(tools & {"Write", "Edit", "NotebookEdit"})
+
+
 class TestStaleness(unittest.TestCase):
     def test_everything_the_package_names_exists(self):
         check = Staleness()

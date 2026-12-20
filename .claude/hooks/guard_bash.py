@@ -16,6 +16,9 @@ Unreadable input, or any error in this script, exits 2: the hook fails closed.
 Guard 1 reads message and body text only, never staged content. Out of its reach: cherry-pick and am,
 which replay a commit's existing message. Standard library only; Python 3.8 or later. The only process
 it starts is a local git call, run for a rebase, a pull with rebase, or a commit that reuses a message.
+That call never runs a program or writes a file because of the command's text or the repository's
+config: no pager, no signature check, no fsmonitor, and a value from the command only after
+--end-of-options. A reused message named by a value that starts with - is refused as unreadable.
 """
 import json
 import os
@@ -716,12 +719,17 @@ def git_dir_and_sub(argv, state):
     return base, extra, None
 
 
+# Settings that would let a repository's config run a program or a pager from the guard's own git calls.
+GIT_SAFE = ["--no-pager", "-c", "log.showSignature=false", "-c", "core.fsmonitor=false"]
+
+
 def run_git(base, extra, args):
-    """(returncode, stdout) of a local git call; (None, "") on a timeout or a failure to start."""
+    """(returncode, stdout) of a local git call; (None, "") on a timeout or a failure to start. A value
+    taken from the command goes after --end-of-options in args, so it is never read as an option."""
     if base is None or network_path(base):
         return None, ""
     try:
-        p = subprocess.run(["git", "-C", base] + extra + args, stdout=subprocess.PIPE,
+        p = subprocess.run(["git"] + GIT_SAFE + ["-C", base] + extra + args, stdout=subprocess.PIPE,
                            stderr=subprocess.DEVNULL, timeout=GIT_TIMEOUT)
         return p.returncode, p.stdout.decode("utf-8", "replace")
     except (OSError, subprocess.SubprocessError):
@@ -748,7 +756,9 @@ def guard_git(argv, cmd, state):
             elif name == "--trailer":
                 texts.append(("a --trailer", val))
             elif name in ("-c", "-C", "--reuse-message", "--reedit-message"):
-                rc, out = (None, "") if state.remote else run_git(base, extra, ["log", "-1", "--format=%B", val])
+                rc, out = None, ""
+                if not (state.remote or val.startswith("-")):
+                    rc, out = run_git(base, extra, ["log", "-1", "--format=%B", "--end-of-options", val, "--"])
                 texts.append(("the message of %s" % val, out if rc == 0 else None))
         check_texts(texts, "git commit", state)
     elif sub == "merge":

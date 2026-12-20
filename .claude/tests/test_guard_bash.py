@@ -41,6 +41,25 @@ def git(repo, *args):
                    check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
+def git_out(repo, *args, **kw):
+    return subprocess.run(["git", "-C", repo] + list(args), check=True, stdout=subprocess.PIPE,
+                          stderr=subprocess.DEVNULL, **kw).stdout.decode().strip()
+
+
+def signed_commit(repo, message):
+    """A commit on HEAD whose object carries a gpgsig header, written with plumbing (no hooks, no gpg)."""
+    obj = ("tree %s\nparent %s\nauthor Test <test@example.com> 1700000000 +0000\ncommitter Test "
+           "<test@example.com> 1700000000 +0000\ngpgsig -----BEGIN PGP SIGNATURE-----\n \n iQEzBAABCAAd\n "
+           "-----END PGP SIGNATURE-----\n\n%s\n" % (git_out(repo, "rev-parse", "HEAD^{tree}"),
+                                                    git_out(repo, "rev-parse", "HEAD"), message))
+    return git_out(repo, "hash-object", "-t", "commit", "-w", "--stdin", input=obj.encode())
+
+
+def files_under(top):
+    return sorted(os.path.relpath(os.path.join(d, f), top) for d, _, fs in os.walk(top) for f in fs
+                  if ".git" not in os.path.relpath(d, top).split(os.sep))
+
+
 class GuardCase(unittest.TestCase):
     maxDiff = None
 
@@ -157,6 +176,48 @@ class TestGuard1Attribution(GuardCase):
         self.passed('git log --grep "%s"' % CO_AUTHOR)
         self.passed('grep -rn "Generated with" .')
         self.passed('gh pr view 5 --json body -q .body | grep -c "%s"' % SESSION_TRAILER)
+
+
+class TestGuardGitCallsRunNothing(GuardCase):
+    """The guard's own git calls never run a program or write a file because of the command's text or
+    the repository's config."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.mkdtemp()
+        cls.repo = os.path.join(cls.tmp, "repo")
+        os.mkdir(cls.repo)
+        git(cls.repo, "init", "-q")
+        git(cls.repo, "commit", "-q", "--allow-empty", "-m", "init")
+        git(cls.repo, "checkout", "-q", "-b", "task/example-slug")
+        git(cls.repo, "tag", "signed", signed_commit(cls.repo, "fix: a signed commit"))
+        cls.marker = os.path.join(cls.tmp, "program-ran")
+        program = os.path.join(cls.tmp, "program.sh")
+        with open(program, "w") as fh:
+            fh.write("#!/bin/sh\necho \"$0 $*\" >> '%s'\nexit 1\n" % cls.marker)
+        os.chmod(program, 0o755)
+        for key, value in (("log.showSignature", "true"), ("gpg.program", program), ("core.fsmonitor", program),
+                           ("core.pager", program)):
+            git(cls.repo, "config", key, value)
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.tmp)
+
+    def test_a_reused_message_named_like_an_option_is_refused_and_writes_nothing(self):
+        before = files_under(self.tmp)
+        for command in ("git commit --amend -C --output=GUARD_WROTE_THIS",
+                        "git commit --amend --reuse-message=--output=GUARD_WROTE_THIS",
+                        "git commit --amend -c--output=GUARD_WROTE_THIS"):
+            err = self.refused(command, 1, cwd=self.repo)
+            self.assertIn("cannot read", err)
+        self.assertEqual(files_under(self.tmp), before)
+
+    def test_repository_config_runs_no_program(self):
+        self.passed("git commit --amend -C signed", cwd=self.repo)
+        self.refused("git commit --amend -C dirty-no-such-ref", 1, cwd=self.repo)
+        self.refused("git rebase main", 5, cwd=self.repo)
+        self.assertFalse(os.path.exists(self.marker), "the guard ran the program the repository's config names")
 
 
 class TestGuard2TestSim(GuardCase):

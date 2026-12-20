@@ -36,8 +36,18 @@ git -C <worktree> diff origin/main HEAD > <after.diff>
 cmp <before.diff> <after.diff>                                    # the PR's own change is unchanged
 ```
 
-A difference means the merge changed the PR's diff (a conflict resolved, or main touched the same lines):
-name each hunk in the body before going on.
+`cmp` differs whenever main changed a file this PR also changes, conflict or not: the blob hashes on the
+`index` lines and the hunk offsets move with main. When it differs, list those files (`ORIG_HEAD` is the
+head before the merge):
+
+```bash
+old=$(git -C <worktree> merge-base origin/main ORIG_HEAD)
+comm -12 <(git -C <worktree> diff --name-only "$old" ORIG_HEAD | sort) \
+  <(git -C <worktree> diff --name-only "$old" origin/main | sort)
+```
+
+For each file listed, compare its hunks in the two diffs, and name in the body each hunk whose lines
+changed (a conflict resolved, or main's edit inside the PR's lines) before going on.
 
 ## 2. The gates again, on the merged head
 

@@ -38,7 +38,7 @@ Isaac Sim without changing any Jetson-side code.
 - **Full Jetson ROS stack** — RoboClaw driver, RealSense D555 with relayed `*_sync` topics, RTAB-Map SLAM, Nav2 MPPI holonomic controller, goal projection service.
 - **9 registered Isaac Lab environments** — three RL families (depth-real, depth-robust, no-cam), each with a `-Play` evaluation variant, plus three capture variants (teleop, bridge, coverage). Composed over sensor stack × scene source × realism; see [`strafer_lab` README](source/strafer_lab/README.md#contracts).
 - **Synthetic-data pipeline** — Infinigen procedural scene generation, per-scene metadata embedded in the USD's `customData` with `UsdSemantics` detection labels, 4-stage description pipeline (programmatic spatial → Qwen2.5-VL-7B → ground-truth filter → human spot-check), OpenCLIP contrastive fine-tune with ONNX export, comprehensive VLM LoRA SFT data prep.
-- **Isaac Sim ROS 2 bridge + sim-in-the-loop harness** — drive the Jetson autonomy stack against simulated sensors on the DGX without changing any Jetson code; capture reachability-labelled datasets from Jetson-driven missions.
+- **Isaac Sim ROS 2 bridge + sim-in-the-loop harness** — drive the Jetson autonomy stack against simulated sensors on the sim host without changing any Jetson code; capture reachability-labelled datasets from Jetson-driven missions.
 - **Databricks Model Serving deployment path** — alternative to LAN HTTP for the planner + VLM services; executor swaps transport via env vars.
 
 <p align="center">
@@ -96,8 +96,8 @@ strafer_autonomy.executor                  strafer_lab
   │   (ExecuteMission.action)                ├─ Synthetic-data pipeline
   ├─ MissionRunner                           ├─ Isaac Sim ROS 2 bridge
   │   (13 skills, verify_arrival)            └─ Sim-in-the-loop harness
-  ├─ HttpPlannerClient → DGX:8200
-  ├─ HttpGroundingClient → DGX:8100
+  ├─ HttpPlannerClient → services host:8200
+  ├─ HttpGroundingClient → services host:8100
   └─ SemanticMapManager (CLIP + ChromaDB)
 
             ←───  LAN HTTP (planner + VLM calls)  ───→
@@ -135,8 +135,10 @@ Isaac Lab also runs on Windows with an NVIDIA GPU, and so does the VLM fine-tuni
 ```text
 Sim2RealLab/
 ├── Readme.md                         # this file
+├── CLAUDE.md                         # Claude Code: the hard rules and the index, loaded at every launch
+├── .claude/                          # Claude Code: settings, the Bash guard and its tests, rules, skills, personas
 ├── .env.example / env_setup.sh       # per-machine configuration loader
-├── Makefile                          # colcon build, ROS launches, DGX service targets
+├── Makefile                          # colcon build, ROS launches, service and bridge targets
 ├── source/
 │   ├── strafer_lab/                  # Isaac Lab extension + synthetic-data pipeline
 │   ├── strafer_shared/               # Physical constants, kinematics, policy I/O
@@ -208,7 +210,7 @@ Three conda / venv environments partition the stack:
 | `env_infinigen` | Infinigen procedural scene generation | Python 3.11, source-built `bpy==4.2.0` wheel, Infinigen 1.19.x editable `--no-deps` |
 | `.venv_vlm` | VLM + planner services, batch scripts, test suite | Python 3.12, PyTorch cu128, transformers, `strafer_vlm`, `strafer_autonomy` |
 
-`.venv_vlm` bootstrap (all DGX service work starts here):
+`.venv_vlm` bootstrap (all services-host work starts here):
 
 ```bash
 python3.12 -m venv .venv_vlm
@@ -249,7 +251,7 @@ Windows does not run the planner / VLM services or Isaac Sim on ARM, but it work
 ### Jetson Orin NX
 
 The Jetson checks the repo out at `~/workspaces/Sim2RealLab` — note the
-lowercase, plural `workspaces`, distinct from the DGX's `~/Workspace`.
+lowercase, plural `workspaces`, distinct from the off-robot hosts' `~/Workspace`.
 
 ```bash
 # ROS 2 packages via colcon
@@ -278,7 +280,7 @@ From the repo root, `make build` runs the colcon build and `make udev` installs 
 
 ## Run
 
-### DGX: start the services
+### Services host: start the services
 
 ```bash
 source .venv_vlm/bin/activate
@@ -302,7 +304,7 @@ source ~/strafer_ws/install/setup.bash
 # Navigation only (driver + perception + SLAM + Nav2)
 make launch
 
-# Full autonomy (navigation + goal projection + executor → DGX services)
+# Full autonomy (navigation + goal projection + executor → planner + VLM services)
 VLM_URL=http://<services-ip>:8100 PLANNER_URL=http://<services-ip>:8200 \
     make launch-autonomy
 ```
@@ -316,7 +318,7 @@ strafer-autonomy-cli status
 strafer-autonomy-cli cancel
 ```
 
-### DGX: Isaac Lab training
+### Sim host: Isaac Lab training
 
 ```bash
 cd ~/Workspace/Sim2RealLab
@@ -345,14 +347,14 @@ python3 source/strafer_ros/ros_test_slam.py --drive forward --duration 3
 ### Sim-in-the-loop (replace the real robot with Isaac Sim)
 
 ```bash
-# DGX — manual / Nav2 mode (headless, daily-driver):
+# Sim host — manual / Nav2 mode (headless, daily-driver):
 source env_setup.sh
 make sim-bridge
 # Pin a specific scene (else the env default loads); sim-bridge-gui too:
 #   SCENE_USD=Assets/generated/scenes/<scene>.usdc make sim-bridge
 #   SCENE_NAME=<scene> make sim-bridge   # by discoverable name
 
-# Jetson — full autonomy stack against the DGX bridge topics:
+# Jetson — full autonomy stack against the sim host's bridge topics:
 make launch-sim
 
 # Operator workstation — Foxglove Studio over SSH for live
@@ -361,7 +363,7 @@ ssh -L 8765:localhost:8765 <user>@<robot-ip>
 # then connect Foxglove Studio (https://app.foxglove.dev/ or the desktop
 # app) to ws://localhost:8765 and import strafer_layout.json.
 
-# DGX — reachability-labelled dataset capture (alternative to bridge mode).
+# Sim host — reachability-labelled dataset capture (alternative to bridge mode).
 # The scene's mission targets come from its USD customData (no sidecar):
 isaaclab -p source/strafer_lab/scripts/run_sim_in_the_loop.py \
     --mode harness \
@@ -372,7 +374,7 @@ isaaclab -p source/strafer_lab/scripts/run_sim_in_the_loop.py \
 End-to-end runbook + troubleshooting, as written for the bridge bring-up (archived, not maintained):
 [`docs/archived/INTEGRATION_SIM_IN_THE_LOOP.md`](docs/archived/INTEGRATION_SIM_IN_THE_LOOP.md).
 Operator one-liners (full sim-in-the-loop recipe with shell-by-shell
-commands across DGX / Jetson / operator workstation):
+commands across the sim host, the services host, the Jetson and the operator workstation):
 [`docs/guides/example_commands_cheatsheet.md`](docs/guides/example_commands_cheatsheet.md).
 
 ## Design
@@ -391,16 +393,16 @@ commands across DGX / Jetson / operator workstation):
 
 **Sim-in-the-loop preserves topic names.** The Isaac Sim ROS 2 bridge publishes on the same topic names the real robot's Jetson stack publishes. Nav2, RTAB-Map, and the executor run unchanged against the simulator. Testing the Jetson side against sim costs zero code changes.
 
-**Durable agent-ownership split.** `strafer_ros` and the executor / CLI / ROS client are Jetson-owned. `strafer_vlm`, the planner service + deployment tooling, all of `strafer_lab`, and the semantic map are DGX-owned. `strafer_shared/constants.py` is append-only from the DGX side — new constants are safe; edits to existing ones could desync the sim and the robot.
+**Durable work areas.** The work splits by what the code does, not by the machine it runs on. `strafer_lab` is mostly the `sim` area and the ROS 2 packages in `strafer_ros` are the `robot stack`; `strafer_vlm`, the planner service + deployment tooling, the executor / CLI / ROS client, and the semantic map are `planner and VLM`. The component map in [`docs/context/ownership-boundaries.md`](docs/context/ownership-boundaries.md) places every path. `strafer_shared/constants.py` is append-only across areas — new constants are safe; edits to existing ones could desync the sim and the robot.
 
 ## Testing
 
-One command per host — `make test` auto-dispatches (DGX → `test-dgx`, Jetson → `test-jetson`); each suite runs in its own env:
+One command per host — `make test` auto-dispatches (Isaac Lab found → `test-sim`, colcon found → `test-jetson`); each suite runs in its own env:
 
 ```bash
 make test            # auto-dispatch by host
-make test-dgx        # DGX e2e: autonomy + vlm + lab  (SKIP_KIT=1 skips the ~40-min Kit suite)
-make test-jetson     # Jetson e2e: autonomy + ros + driver
+make test-sim        # sim host: env-check, docs-check, test-claude, autonomy, vlm, lab  (SKIP_KIT=1 skips the ~40-min Kit suite)
+make test-jetson     # Jetson: env-check, docs-check, test-claude, autonomy, ros, driver
 ```
 
 Individual suites: `make test-autonomy` (planner/executor, host-agnostic), `make test-vlm` (VLM, `.venv_vlm`), `make test-lab` / `make test-lab-pure` (strafer_lab Kit + pure-Python, the Isaac Lab env), `make test-ros` / `make test-driver` (Jetson ROS packages / driver — run natively or in `strafer-cpu:humble`). Full list: [`docs/guides/example_commands_cheatsheet.md`](docs/guides/example_commands_cheatsheet.md#run-test-cases).

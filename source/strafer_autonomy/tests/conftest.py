@@ -15,7 +15,7 @@ def _register_strafer_lab_stub() -> None:
 
     The real ``strafer_lab`` package imports ``isaaclab`` at import time via
     ``strafer_lab/__init__.py`` → ``assets/__init__.py``. That dependency is
-    absent on DGX (and in most CI environments), so we cannot run
+    absent from ``.venv_vlm`` (and most CI environments), so we cannot run
     ``import strafer_lab.tools.scene_labels`` through the normal package
     machinery.
 

@@ -8,8 +8,7 @@ and slew rate limiting. This allows exact verification that delays are
 precisely N timesteps without signal distortion.
 
 Usage:
-    cd source/strafer_lab
-    isaaclab -p -m pytest test_sim/actions/test_command_delay.py -v
+    $ISAACLAB -p source/strafer_lab/run_tests.py actions
 """
 
 import torch

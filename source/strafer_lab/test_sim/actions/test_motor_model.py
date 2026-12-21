@@ -14,8 +14,7 @@ These tests validate:
 3. ``get_action_config_params()`` yields consistent motor/action config.
 
 Usage:
-    cd source/strafer_lab
-    isaaclab -p -m pytest test_sim/actions/test_motor_model.py -v
+    $ISAACLAB -p source/strafer_lab/run_tests.py actions
 """
 
 import math

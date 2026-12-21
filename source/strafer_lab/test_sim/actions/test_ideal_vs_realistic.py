@@ -9,8 +9,7 @@ delay + slew rate) modes. Welch's t-test is preferred over Student's
 t-test because it doesn't assume equal variances between groups.
 
 Usage:
-    cd source/strafer_lab
-    isaaclab -p -m pytest test_sim/actions/test_ideal_vs_realistic.py -v
+    $ISAACLAB -p source/strafer_lab/run_tests.py actions
 """
 
 import torch

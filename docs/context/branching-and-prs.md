@@ -22,13 +22,15 @@ rides a branch of the same name in the task repository.
 ## Branch-off point
 
 Always `main`. Don't branch off another in-flight task branch — if
-your work depends on Task A, wait for A's PR to merge and rebase or
-re-branch off main. Branching off branches creates merge tangles and
-defeats the point of small, independently-mergable PRs.
+your work depends on Task A, wait for A's PR to merge, then re-branch
+off main or take main by merge (`git merge origin/main`). A `task/`
+branch is never rebased. Branching off branches creates merge tangles
+and defeats the point of small, independently-mergable PRs.
 
 ## Workflow per task
 
-1. Pick a brief whose `**Owner:**` matches your lane.
+1. Pick a brief by its `**Area:**`, the work areas of
+   [`ownership-boundaries.md`](ownership-boundaries.md).
 2. `git checkout main && git pull`.
 3. `git checkout -b task/<brief-slug>` matching the brief's `**Branch:**`.
 4. Work the brief. Commit per the rules in
@@ -79,7 +81,8 @@ Not titles: process verbs (escalate, adjudicate, re-validate, hand
 back), verdicts with no change named ("X stands permanently"),
 epic/arm tokens, dates.
 
-**Body.** Five sections, all present (a one-line section is fine):
+**Body.** Five sections, all present (a one-line section is fine), and
+one line between Evidence and Scope:
 
 - `## Summary` — the defect or gap, the change, the mechanism. Present
   tense, third person, self-contained.
@@ -88,6 +91,10 @@ epic/arm tokens, dates.
   welcome (`## Test plan` remains an accepted name for code PRs).
   Measurement dates are fine; work sessions are not characters in the
   story. Digests and other repositories' commits stay in References.
+- `Skills used: <skill>, <skill>` — one line on its own after Evidence:
+  the skills and registered tools of the Claude Code package
+  (`.claude/skills/`) that the work invoked, or `Skills used: none`. It is
+  not a References line; the task repository's skill ledger reads it.
 - `## Scope` — what is deliberately untouched, defaults changed,
   rollback lever, known residuals.
 - `## Docs` — the guides and context modules the change touched

@@ -18,8 +18,7 @@ reads the transient scene corpus at construction time, so importing
 than depending on the machine having generated one.
 
 Usage:
-    cd source/strafer_lab
-    isaaclab -p -m pytest test_sim/env/test_env_registration.py -v
+    $ISAACLAB -p source/strafer_lab/run_tests.py env
 """
 
 import pytest

@@ -2,8 +2,11 @@
 # Run one Kit-booting command, relaunching it if the boot stops and stays stopped.
 #
 #   tools/kit_boot_watchdog.sh -- ./isaaclab.sh -p script.py --headless
-#   tools/kit_boot_watchdog.sh --log run.log -- python -m pytest test_sim/env
+#   tools/kit_boot_watchdog.sh --log run.log -- python -m pytest test_sim/env --junit-xml=env.xml
 #   tools/kit_boot_watchdog.sh --attempts 1 -- ./isaaclab.sh -p one_shot.py
+#
+# A Kit suite's result is read from its JUnit XML, not the exit code. The suites run through
+# source/strafer_lab/run_tests.py <suite>, which puts each in this wrapper and reads that XML.
 #
 # REMOVE WHEN a switch or a pin is proven to avoid the hang. This wrapper works
 # around a defect rather than fixing one, and it should not outlive the defect.

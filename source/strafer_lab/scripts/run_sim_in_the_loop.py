@@ -1,6 +1,6 @@
 """Boot the Strafer perception env with the ROS2 bridge wired up.
 
-This is the DGX-side entry point for sim-in-the-loop runs. It launches
+This is the sim host's entry point for sim-in-the-loop runs. It launches
 Isaac Sim via ``AppLauncher``, instantiates a perception-camera task at
 ``num_envs=1``, enables the bundled ``isaacsim.ros2.bridge`` extension,
 builds the residual bridge OmniGraph scaffolding (``OnPlaybackTick`` +
@@ -50,7 +50,7 @@ Usage:
         --scene-name kitchen_01 \\
         --output data/sim_in_the_loop/kitchen_01
 
-Verify from another shell (Jetson or DGX):
+Verify from another shell (Jetson or sim host):
 
     ros2 topic list
     ros2 topic hz /d555/color/image_raw

@@ -11,8 +11,7 @@ simulation environment. They verify:
   filled survives the model instead of being inverted to the far clamp
 
 Usage:
-    cd source/strafer_lab
-    isaaclab -p -m pytest test_sim/noise_models/test_depth_noise.py -v
+    $ISAACLAB -p source/strafer_lab/run_tests.py noise_models
 """
 
 import pytest

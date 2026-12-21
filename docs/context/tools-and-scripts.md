@@ -1,4 +1,4 @@
-# Tools and scripts map
+# Tools and scripts
 
 A map of the project's importable **tools** and runnable **scripts** so a
 fresh agent knows what already exists before writing a new one, and knows
@@ -21,7 +21,7 @@ entry-point scripts](repo-topology.md#key-entry-point-scripts).
 | `strafer_autonomy` | [README → Skill registry / Client protocols / CLI](../../source/strafer_autonomy/README.md) |
 | `strafer_vlm` | [README → HTTP endpoints / Operator CLI tools](../../source/strafer_vlm/README.md) |
 | `strafer_ros` | [README → launch / hardware-validation scripts](../../source/strafer_ros/README.md) |
-| `strafer_shared` | [README → shared constants](../../../source/strafer_shared/README.md) |
+| `strafer_shared` | no README: [`constants.py`](../../source/strafer_shared/strafer_shared/constants.py) and the module docstrings; see [Other packages](#other-packages) |
 
 ## `strafer_lab/strafer_lab/tools/` (imported)
 
@@ -85,12 +85,20 @@ An export sidecar's `env_id` is the export env, not the training task. Read `tra
   the boot stops early and stays stopped; prints one accounting line per attempt. Used by the `sim-bridge*` / `sim-harness` / `harness-smoke` Make
   targets and by `run_tests.py` around each Kit suite.
 
+## `.claude/` (the Claude Code package)
+
+- `hooks/guard_bash.py` — the PreToolUse guard on Bash commands; the hook in
+  `.claude/settings.json` runs it, and each host's user settings run a fixed
+  copy that `make claude-guard-install` puts in place.
+- `tests/` — the guard's test, the package limits and the component map;
+  `make test-claude`, which both test umbrellas call, runs them.
+
 ## Other packages
 
 - `strafer_autonomy` — the executor's skills, planner/VLM/ROS client protocols, and the `strafer-autonomy-cli` / `strafer-executor` console entry points; see its README.
 - `strafer_vlm` — the grounding/description/detection HTTP service + operator CLI tools; see its README.
 - `strafer_ros` — ROS 2 launch surface + hardware-validation scripts, the `strafer_inference` trained-policy nodes (`inference_node`, `subgoal_generator_node`), and the diagnostic obs/subgoal **parity CLIs** (`strafer_inference/scripts/obs_parity.py`, `subgoal_parity.py`) backed by the rclpy-free `strafer_inference.parity` library (+ `bag_io` rosbag/TF glue); see its README.
-- `strafer_shared` — `constants.py` (chassis/sensor/topic specs; append-only across the lane boundary) + `mecanum_kinematics` (the wheel kinematics matrix both lanes import) + `policy_interface` + `rolling_subgoal` (the numpy-only rolling-subgoal rule that `strafer_inference`'s subgoal generator runs: arc-length cursor, end-clamped lookahead, anchor admission; training's `PathCursor` is its torch counterpart) + `depth_texture` (the per-pixel texture statistic of a policy-resolution depth frame, shared by both lanes).
+- `strafer_shared` — `constants.py` (chassis/sensor/topic specs; append-only across areas) + `mecanum_kinematics` (the wheel kinematics matrix both lanes import) + `policy_interface` + `rolling_subgoal` (the numpy-only rolling-subgoal rule that `strafer_inference`'s subgoal generator runs: arc-length cursor, end-clamped lookahead, anchor admission; training's `PathCursor` is its torch counterpart) + `depth_texture` (the per-pixel texture statistic of a policy-resolution depth frame, shared by both lanes).
 
 ## Maintenance rule
 

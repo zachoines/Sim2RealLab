@@ -10,8 +10,7 @@ simulation environment. They verify:
 - Output is clamped to valid [0, 1] image range
 
 Usage:
-    cd source/strafer_lab
-    isaaclab -p -m pytest test_sim/noise_models/test_rgb_noise.py -v
+    $ISAACLAB -p source/strafer_lab/run_tests.py noise_models
 """
 
 import torch

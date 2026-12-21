@@ -11,8 +11,7 @@ Tests access curriculum terms through ``env.curriculum_manager`` internals.
 The class-based term instances live at ``_term_cfgs[idx].func``.
 
 Usage:
-    cd source/strafer_lab
-    isaaclab -p -m pytest test_sim/curriculums/test_curriculums.py -v
+    $ISAACLAB -p source/strafer_lab/run_tests.py curriculums
 """
 
 import torch

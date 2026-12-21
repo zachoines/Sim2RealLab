@@ -25,8 +25,7 @@ The critic reads the same encoder kinematics, without noise; no group
 composes ``mdp.privileged_ground_truth``.
 
 Usage:
-    cd source/strafer_lab
-    isaaclab -p -m pytest test_sim/sensors/test_imu_collision.py -v
+    $ISAACLAB -p source/strafer_lab/run_tests.py imu
 """
 
 import torch

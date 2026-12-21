@@ -14,8 +14,7 @@ dynamics and slew limiting off so the emitted wheel velocities are the
 commands themselves rather than a filtered version of them.
 
 Usage:
-    cd source/strafer_lab
-    isaaclab -p -m pytest test_sim/actions/test_command_hold.py -v
+    $ISAACLAB -p source/strafer_lab/run_tests.py actions
 """
 
 import numpy as np

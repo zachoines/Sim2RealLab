@@ -20,8 +20,7 @@ All tests run the noise models in isolation (no Isaac Sim environment needed
 beyond the AppLauncher started by root conftest.py).
 
 Usage:
-    cd source/strafer_lab
-    isaaclab -p -m pytest test_sim/noise_models/test_sensor_failures.py -v
+    $ISAACLAB -p source/strafer_lab/run_tests.py noise_models
 """
 
 import torch

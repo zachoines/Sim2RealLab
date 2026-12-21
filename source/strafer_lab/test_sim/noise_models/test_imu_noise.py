@@ -14,8 +14,7 @@ Noise Pipeline: Raw → Noise → Scale → Clip
     4. Clip limits to [-1, 1]
 
 Usage:
-    cd source/strafer_lab
-    isaaclab -p -m pytest test_sim/noise_models/test_imu_noise.py -v
+    $ISAACLAB -p source/strafer_lab/run_tests.py noise_models
 """
 
 import math

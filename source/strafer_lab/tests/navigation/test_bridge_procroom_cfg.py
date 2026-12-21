@@ -13,7 +13,7 @@ variants train in.
 These tests pin that the env registers, resolves to the CNN depth runner,
 composes its two cameras + contact sensor + ProcRoom geometry / spawn /
 managers, and encloses the room. Config construction only — no Kit / GPU (env cfgs build in ~3s with
-``LD_PRELOAD`` libgomp; see the DGX env-cfg test recipe).
+``LD_PRELOAD`` libgomp, which ``env_setup.sh`` sets on aarch64).
 """
 from __future__ import annotations
 

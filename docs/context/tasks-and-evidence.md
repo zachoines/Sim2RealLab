@@ -54,8 +54,8 @@ record's Result block, and that is its review.
 ## 6. Documentation maintenance
 
 The same-commit sweep ([`conventions.md`](conventions.md#user-facing-documentation-maintenance))
-covers `docs/guides/`, `docs/context/` and `Readme.md`. Briefs and records are maintained in their
-own repositories by their own rules.
+covers `docs/guides/`, `docs/context/`, `Readme.md` and the Claude Code package (`CLAUDE.md`, `.claude/`).
+Briefs and records are maintained in their own repositories by their own rules.
 
 ## 7. Pre-registration
 

@@ -7,14 +7,14 @@ planning (LLM planner service), mission execution (Jetson executor +
 mission runner), the shared typed schemas every other package agrees on
 at autonomy-layer boundaries, and the client library that connects the
 executor to remote planner and VLM services. It is installed on both
-the DGX Spark (planner service + registration tooling) and the Jetson
+the services host (planner service + registration tooling) and the Jetson
 Orin Nano (executor + CLI + ROS client).
 
 ## Role in the system
 
 | Surface | Host | Consumes | Produces |
 |---|---|---|---|
-| Planner service | DGX Spark:8200 | `POST /plan` requests carrying user commands | `MissionPlan` JSON |
+| Planner service | services host:8200 | `POST /plan` requests carrying user commands | `MissionPlan` JSON |
 | Executor + command server | Jetson Orin Nano | `execute_mission` ROS action goals | Mission progress feedback, `SkillResult` sequences |
 | Operator CLI | any host with ROS on the Jetson domain | Terminal commands | ROS action goals, JSON status output |
 | Semantic map manager | Jetson Orin Nano | VLM detections + robot pose | NetworkX graph + ChromaDB embeddings + CLIP image encodings |
@@ -224,7 +224,7 @@ pip install -e source/strafer_autonomy --no-build-isolation
 
 This installs the executor, CLI, schemas, clients, and semantic map modules. `rclpy` and ROS 2 message packages are sourced from the colcon workspace, not PyPI — the `[ros]` extra is intentionally empty. `--no-build-isolation` reuses the host `setuptools`; without it the stock Jetson pip 22.0.2 build-isolates a `setuptools` too old for PEP 660 and the editable install fails with a missing `build_editable` hook.
 
-### Planner service (DGX Spark only)
+### Planner service (services host only)
 
 ```bash
 pip install -e "source/strafer_autonomy[planner]"
@@ -239,7 +239,7 @@ Adds `fastapi`, `uvicorn`, `transformers`, `torch`, `accelerate`. Expects a work
 
 ## Run
 
-### Planner service on DGX Spark
+### Planner service on the services host
 
 ```bash
 source .venv_vlm/bin/activate
@@ -331,7 +331,7 @@ The Jetson never imports `mlflow` — only `strafer_autonomy.clients.databricks_
 ## Testing
 
 ```bash
-# All non-ROS tests (default for DGX / CI):
+# All non-ROS tests (default off the robot and in CI):
 python -m pytest source/strafer_autonomy/tests/ -m "not requires_ros" -v
 
 # Full test suite (requires ROS 2 + strafer_msgs built):
@@ -346,7 +346,7 @@ Tests marked `requires_ros` exercise the command server, CLI, and `JetsonRosClie
 Tests marked `live_planner` call a running planner service and skip unless `STRAFER_LIVE_PLANNER_URL` names one. Once it is set, a service that does not report its model loaded makes them error at setup rather than skip:
 
 ```bash
-make serve-planner   # in another shell, on the DGX
+make serve-planner   # in another shell, on the services host
 STRAFER_LIVE_PLANNER_URL=http://127.0.0.1:8200 \
     python -m pytest source/strafer_autonomy/tests/test_planner_live_translate.py -v
 ```

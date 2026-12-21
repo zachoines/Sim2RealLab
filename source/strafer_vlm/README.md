@@ -90,7 +90,7 @@ Image paths are resolved relative to the JSONL file's directory. Prompts without
 
 ## Install
 
-On the DGX, the VLM + planner services live in the `.venv_vlm` venv (kept
+On the services host, the VLM + planner services live in the `.venv_vlm` venv (kept
 on a faster-moving torch than Isaac Sim's — see
 [`repo-topology.md` → Python environments](../../docs/context/repo-topology.md#python-environments)).
 Create and activate it via the bootstrap in
@@ -114,7 +114,7 @@ pip install -e 'source/strafer_vlm[service]'  # HTTP service: fastapi, uvicorn
 pip install -e 'source/strafer_vlm[dev]'      # Tests: pytest, httpx
 ```
 
-Typical DGX install:
+Typical services-host install:
 
 ```bash
 pip install -e "source/strafer_vlm[qwen,service,dev]"

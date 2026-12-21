@@ -7,7 +7,7 @@ and writes one or both of:
 
 - ``<output>.pt``  -- TorchScript, loadable by ``torch.jit.load``.
 - ``<output>.onnx`` -- ONNX, loadable by ONNX Runtime (CUDA/TensorRT EPs on
-  Jetson, CPU EP on the DGX for round-trip validation).
+  Jetson, CPU EP on the sim host for round-trip validation).
 
 A sidecar ``<output>.json`` records the policy variant, observation/action
 dimensions, the step period the policy was trained at, source checkpoint,
@@ -16,7 +16,7 @@ Jetson inference node reads the sidecar at launch and refuses to start if
 the recorded variant disagrees with its configured ``PolicyVariant`` --
 that's the cross-host invariant this brief anchors at export time.
 
-CLI examples (DGX, under the Isaac Sim conda env)::
+CLI examples (sim host, under the Isaac Sim conda env)::
 
     # NoCam (MLP) -- TorchScript only.
     $ISAACLAB -p source/strafer_lab/scripts/export_policy.py \\

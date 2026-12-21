@@ -1,6 +1,6 @@
 """Batch scene-description pipeline (Stages 1-3 + spot-check bookkeeping).
 
-Runs on DGX Spark after teleop data collection. For each captured frame
+Runs off the robot after teleop data collection. For each captured frame
 the pipeline produces 3-5 natural-language descriptions at different
 detail levels, suitable for CLIP contrastive fine-tuning and
 VLM description preservation.

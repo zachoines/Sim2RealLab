@@ -10,7 +10,7 @@ else is; the modules, rules and skills it points at hold the detail.
 - **Sim2RealLab**, this one: code and user-facing docs. The tree names nothing transient: no brief, board,
   record, deposit, dated name or work history (`docs/context/tasks-and-evidence.md`).
 - **Sim2RealLab-Tasks**: briefs, the board, coordination files and the skill ledger. Changed by PR; the
-  maintainer merges.
+  maintainer merges. Who decides and who writes what is set by its `ROLES.md`, the roles charter.
 - **Sim2RealLab-Artifacts**: measurement records, pushed to its `main` under its README; large files in
   Sim2RealLab-Artifacts-bulk.
 

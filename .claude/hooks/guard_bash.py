@@ -388,10 +388,11 @@ class State(object):
     """What the walk knows: the directory and the pushd stack (dirs); the variables assigned so far (env
     holds a value for paths only when it is known exactly, the hook's environment filling a name the
     command does not assign; texts holds every assigned name's (scan, exact) text for guard 1, as
-    word_text gives them, never taken from the hook's environment, and (None, None) for a name assigned in
-    a form the guard does not model); the files written so far (vfs); and the shared results. out["subs"] keeps each command
-    substitution's tokens and the state it was walked in, by the id of its tokens (holding the tokens keeps
-    that id from being reused); out["switches"] the branch switches so far, as (repository key, target)."""
+    word_text gives them, never taken from the hook's environment, and (None, None) for a name assigned
+    in a form the guard does not model); the files written so far (vfs); and the shared results.
+    out["subs"] keeps each command substitution's tokens and the state it was walked in, by the id of its
+    tokens (holding the tokens keeps that id from being reused); out["switches"] the branch switches so
+    far, as (repository key, target); out["heredoc"] is set once an unquoted heredoc could not be read."""
 
     def __init__(self, cwd, scratch, depth=0, remote=False, env=None, texts=None, vfs=None, out=None, dirs=None):
         self.cwd, self.scratch, self.depth, self.remote = cwd, scratch, depth, remote
@@ -400,7 +401,7 @@ class State(object):
         self.texts = texts if texts is not None else {}
         self.vfs = vfs if vfs is not None else {}
         self.out = out if out is not None else {"refuse": [], "warn": [], "error": None, "subs": {},
-                                                "switches": []}
+                                                "switches": [], "heredoc": False}
 
     def child(self, cwd=None, remote=None):
         return State(self.cwd if cwd is None else cwd, self.scratch, self.depth + 1,
@@ -613,7 +614,12 @@ def stdin_text(cmd, state):
     pipeline predecessor comes from a subshell, a group's redirection or a caller, and is unreadable."""
     for r in reversed(cmd.redirs):
         if r.op in ("<<", "<<-", "<<<"):
-            return word_text(r.word, state)[1] if r.word is not None else r.body or ""
+            if r.word is None:
+                return r.body or ""
+            text = word_text(r.word, state)[1]
+            if text is None and r.op != "<<<":
+                state.out["heredoc"] = True
+            return text
         if r.op == "<":
             return read_text(state, state.path(r.target))
     if cmd.prev is not None:
@@ -861,13 +867,17 @@ ROUTE_STDIN = "write the text to a file in one command and pass that file in the
 ROUTE_WORD = ("give the text in the command or a heredoc, or write it to a file in one command and pass that "
               "file in the next")
 ROUTE_REMOTE = "run the command in a session on that host"
+ROUTE_HEREDOC = "quote the heredoc's delimiter (<<'EOF') so bash keeps $ and backticks as text"
 ROUTE_FILE = "write the file in one command and pass it in the next"
 
 
 def check_texts(texts, what, state):
-    """texts: (label, text, route) triples; a None text could not be read, and its route says what to do."""
+    """texts: (label, text, route) triples; a None text could not be read, and its route says what to do,
+    led by the heredoc route once an unquoted heredoc in the command could not be read."""
     for label, text, route in texts:
         if text is None:
+            if state.out["heredoc"]:
+                route = ROUTE_HEREDOC + "; or " + route
             state.refuse(1, "attribution", "%s reads %s, which the guard cannot read" % (what, label), route,
                          HOME_RULE_ATTRIBUTION)
             continue

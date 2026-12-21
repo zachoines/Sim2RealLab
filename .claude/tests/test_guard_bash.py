@@ -266,6 +266,16 @@ class TestGuard1Attribution(GuardCase):
                         "cat > m.txt <<EOF\nfix: y \\$ and \\` stay\nEOF\ngit commit -F m.txt"):
             self.passed(command, cwd=self.tmp)
 
+    def test_an_unquoted_heredoc_the_guard_cannot_read_names_its_delimiter(self):
+        quote = "quote the heredoc's delimiter (<<'EOF')"
+        for command in ("git commit -m \"$(cat <<EOF\nfix: y\n\nBody with `make test-claude` and $USER.\nEOF\n)\"",
+                        "gh pr create --title t --body-file - <<EOF\n## Summary\nUnder $ISAACLAB.\nEOF",
+                        "cat > m.txt <<EOF\nfix: y on $USER\nEOF\ngit commit -F m.txt"):
+            err = self.refused(command, 1, cwd=self.tmp)
+            self.assertIn("cannot read", err, command)
+            self.assertIn(quote, err, command)
+        self.assertNotIn(quote, self.refused('git commit -F - <<< "$(./make_message.sh)"', 1, cwd=self.tmp))
+
     def test_a_name_from_the_environment_or_an_unmodelled_assignment_is_unresolved(self):
         # HOME is set in every hook's environment, which is not the text bash gives these names.
         for command in ("read -r -d '' HOME < dirty.md; git commit -m \"$HOME\"",

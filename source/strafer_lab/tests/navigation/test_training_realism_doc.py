@@ -741,7 +741,11 @@ def _():
         assert _event(t, "reset_robot")["yaw_range"] == (-math.pi, math.pi)
         free = _event(t, "generate_room", _cfg(CAMERA_FREE[t])).get("robot_spawn_inflation_cells", 0)
         assert free == 0
-        return [_event(t, "generate_room")["robot_spawn_inflation_cells"], proc_room.GRID_RES]
+        # The turning goal draw is the camera stacks' alone.
+        assert not hasattr(_cfg(CAMERA_FREE[t]).commands.goal_command, "turning_goal_prob")
+        g = _c(t).commands.goal_command
+        return [_event(t, "generate_room")["robot_spawn_inflation_cells"], proc_room.GRID_RES, g.turning_goal_prob,
+                g.turning_goal_candidates]
     return {**_tiers(cell), "models": [], "basis": []}
 
 

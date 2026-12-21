@@ -278,11 +278,11 @@ def test_with_no_plannable_candidate_the_turning_draw_falls_back_to_the_base_dra
     assert path is None and np.array_equal(goal, candidates[1])
 
 
-def test_the_enclosed_room_composes_the_turning_draw_unset_and_the_open_top_room_does_not():
+def test_the_enclosed_room_composes_the_turning_draw_and_the_open_top_room_does_not():
     depth = _composed.StraferNavCfg_RLDepthSubgoal_Robust().commands.goal_command
     nocam = _composed.StraferNavCfg_RLNoCamSubgoal_Robust().commands.goal_command
     assert type(depth) is TurningGoalSubgoalCommandCfg and depth.class_type is TurningGoalSubgoalCommand
-    assert depth.turning_goal_prob is None and depth.turning_goal_candidates is None
+    assert depth.turning_goal_prob is not None and depth.turning_goal_candidates is not None
     assert type(nocam) is SubgoalCommandCfg and nocam.class_type is SubgoalCommand
     shared = {k: v for k, v in vars(nocam).items() if k != "class_type"}
     assert {k: v for k, v in vars(depth).items() if k in shared} == shared

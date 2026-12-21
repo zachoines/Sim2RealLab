@@ -117,10 +117,10 @@ _CONTRACT_GOLDENS = {
     "RLNoCamSubgoal_Robust": "d9ca5ebaa2c34c3f55fc818179de927c2282d13fff62ad5e3b3ff82ef7818a21",
     "RLNoCamSubgoal_Real_PLAY": "e8e5417e93b6fda5530c4a6db3453beed14dd9819e0de676610daed3edf92c9f",
     "RLNoCamSubgoal_Robust_PLAY": "2e7380a3efbbae425cdbcb0badce343755dc51f9d0807b36608eb350a82fcfa0",
-    "RLDepthSubgoal_Real": "eb029ca90b2e4612d7f7fa3ecefbbe92079acde2a2d5b79bec3536a8b9c93713",
-    "RLDepthSubgoal_Robust": "d77a1c9f23f17c01f3a260f814dd6374a4fb55abbaa4bd2ed5e3139e11ef41cf",
-    "RLDepthSubgoal_Real_PLAY": "d0fcd73ad3153d8733d80ccbcfa44f7dae98ad617dd5eb8c36b51ab16484734d",
-    "RLDepthSubgoal_Robust_PLAY": "326d6f2e6b4a818acb9941b9bc0febff9b6ed730a2d9d3881eec248c7939af00",
+    "RLDepthSubgoal_Real": "ed47a881ed08cdea6b8414f8f4fbd2ecfa93100523f26a208c5ae7fc9bd259c3",
+    "RLDepthSubgoal_Robust": "5f4d8eb2b2a7871894f3510fe48b0de4b4f1f56d9bbb8325493ac231422dadbe",
+    "RLDepthSubgoal_Real_PLAY": "4558630c9ae21b3892c0515de461d37b231b8868b7baa8aa8d2b3fd72161a82c",
+    "RLDepthSubgoal_Robust_PLAY": "bc89ec33a2ea5121e0a319ead690de8d6fd347469362c18a420aeff4abe5f606",
 }
 
 # Frozen signature (slot name set + spawn sizes) of the open-top room's 44-object

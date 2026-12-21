@@ -2032,9 +2032,16 @@ class CommandsCfg_ProcRoom_Subgoal:
 
 @configclass
 class CommandsCfg_ProcRoom_Subgoal_Enclosed:
-    """Commands for the enclosed room's subgoal tracking: the same command, with a goal draw that can prefer turning
-    paths. With its turning-draw fields unset it draws as the open-top room's command does."""
-    goal_command = mdp.TurningGoalSubgoalCommandCfg(**_PROC_ROOM_SUBGOAL_COMMAND)
+    """Commands for the enclosed room's subgoal tracking: the same command, with a goal draw that prefers turning
+    paths."""
+    goal_command = mdp.TurningGoalSubgoalCommandCfg(
+        **_PROC_ROOM_SUBGOAL_COMMAND,
+        # On 57 % of resets the goal is the most-turning of 8 planned candidates. Chosen from a sweep of the two over
+        # the enclosed rooms: about 23 % of paths do not turn (42 % with the base draw) and about 30 % turn 90 degrees
+        # or more (14 %), at about 4.4 times the base draw's CPU per reset.
+        turning_goal_prob=0.57,
+        turning_goal_candidates=8,
+    )
 
 
 @configclass

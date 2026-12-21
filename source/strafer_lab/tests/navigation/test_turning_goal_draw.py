@@ -240,18 +240,21 @@ def test_the_coin_draws_the_turning_goal_at_its_probability(monkeypatch):
     {"turning_goal_prob": 0.5, "turning_goal_candidates": True},
     {"turning_goal_prob": 0.5, "turning_goal_candidates": 2.0},
     {"turning_goal_prob": True, "turning_goal_candidates": 4},
+    {"turning_goal_prob": float("nan"), "turning_goal_candidates": 4},
+    {"turning_goal_prob": "0.5", "turning_goal_candidates": 4},
 ))
 def test_an_unsound_turning_draw_is_refused(fields):
     env, _ = _env(20261224, num_envs=2)
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="turning_goal"):
         TurningGoalSubgoalCommand(_cfg(TurningGoalSubgoalCommandCfg, **fields), env)
 
 
-def test_numpy_integers_are_accepted_as_candidates():
-    env, _ = _env(20261224, num_envs=2)
-    term = TurningGoalSubgoalCommand(_cfg(TurningGoalSubgoalCommandCfg, turning_goal_prob=0.5,
-                                          turning_goal_candidates=np.int64(8)), env)
-    assert term.cfg.turning_goal_candidates == 8
+def test_a_numpy_integer_candidate_count_draws_as_the_int():
+    def digest(k):
+        return _draw_digest(_cfg(TurningGoalSubgoalCommandCfg, turning_goal_prob=1.0, turning_goal_candidates=k),
+                            20261224)
+
+    assert digest(np.int64(8)) == digest(8) != digest(4)
 
 
 def test_with_no_plannable_candidate_the_turning_draw_falls_back_to_the_base_draw():

@@ -857,7 +857,8 @@ class TurningGoalSubgoalCommand(SubgoalCommand):
         p, k = cfg.turning_goal_prob, cfg.turning_goal_candidates
         if (p is None) != (k is None):
             raise ValueError("turning_goal_prob and turning_goal_candidates are set together or not at all")
-        if p is not None and (isinstance(p, (bool, np.bool_)) or not 0.0 <= p <= 1.0):
+        if p is not None and (isinstance(p, (bool, np.bool_)) or not isinstance(p, numbers.Real)
+                              or not 0.0 <= p <= 1.0):
             raise ValueError(f"turning_goal_prob must be a number in [0, 1], got {p!r}")
         if k is not None and (isinstance(k, (bool, np.bool_)) or not isinstance(k, numbers.Integral) or k < 1):
             raise ValueError(f"turning_goal_candidates must be an int of at least 1, got {k!r}")

@@ -154,6 +154,21 @@ class TestGuard1Attribution(GuardCase):
         self.refused('git commit -m "fix: y" -m "%s"' % SESSION_TRAILER, 1)
         self.refused('gh pr create --title t --body "x %s"' % SESSION_URL, 1)
 
+    def test_a_trailer_after_an_escape_or_with_an_equals_sign(self):
+        # bash decodes $'...', printf and echo -e decode their escapes, and git --trailer accepts key=value.
+        for command in ("git commit -m $'fix: y\\n\\n%s'" % CO_AUTHOR,
+                        "printf 'fix: y\\n\\n%s\\n' | git commit -F -" % CO_AUTHOR,
+                        "echo -e 'fix: y\\n\\n%s' | git commit -F -" % CO_AUTHOR,
+                        "git commit -m \"$(printf 'fix: y\\n\\n%s')\"" % CO_AUTHOR,
+                        "gh pr create --title t --body $'## Summary\\n\\n%s'" % CO_AUTHOR,
+                        "git commit -m $'fix: y\\n\\n%s'" % SESSION_TRAILER,
+                        "git commit -m $'fix: y\\n\\t%s'" % CO_AUTHOR,
+                        "git commit -m 'fix: y' --trailer '%s'" % CO_AUTHOR.replace(": ", "="),
+                        "git commit -m 'fix: y' --trailer '%s'" % SESSION_TRAILER.replace(": ", "=")):
+            self.assertIn(" carries ", self.refused(command, 1), command)
+        self.passed("git commit -m $'fix: y\\n\\nRefs: none'")
+        self.passed("git commit -m 'fix: y' --trailer 'Refs=none'")
+
     def test_footers(self):
         self.refused('gh pr create --title t --body "%s"' % ROBOT_FOOTER, 1)
         self.refused('git commit -m "fix: y" -m "%s"' % CLAUDE_FOOTER, 1)

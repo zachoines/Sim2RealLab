@@ -43,14 +43,15 @@ GIT_TIMEOUT = 2
 READ_LIMIT = 256 * 1024
 
 # The attribution forms are assembled from pieces so that this file, and the commits that carry it,
-# never hold them verbatim.
+# never hold them verbatim. A trailer key matches with no word boundary before it, since the guard scans
+# escapes such as \n undecoded, and with = as well as :, which git --trailer accepts as its separator.
 _CO = "co" + "-authored" + "-by"
 _SESSION = "claude" + "-session"
 _URL = "claude" + "." + "ai" + "/code/" + "session" + "_"
 _ROBOT = "\U0001F916"
 ATTRIBUTION = (
-    ("a co-author trailer", re.compile(r"\b" + _CO + r"\s*:", re.I)),
-    ("a session trailer", re.compile(r"\b" + _SESSION + r"\s*:", re.I)),
+    ("a co-author trailer", re.compile(_CO + r"\s*[:=]", re.I)),
+    ("a session trailer", re.compile(_SESSION + r"\s*[:=]", re.I)),
     ("a session URL", re.compile(re.escape(_URL), re.I)),
     ("a generated-with footer", re.compile(_ROBOT + r"\s*generated\s+with", re.I)),
     ("a generated-with footer", re.compile(r"generated\s+with\s+\[?\s*" + "claude", re.I)),

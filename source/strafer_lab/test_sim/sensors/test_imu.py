@@ -7,8 +7,7 @@ These tests validate that IMU sensors measure physical quantities correctly,
 such as gravity when the robot is stationary.
 
 Usage:
-    cd source/strafer_lab
-    isaaclab -p -m pytest test_sim/sensors/test_imu.py -v
+    $ISAACLAB -p source/strafer_lab/run_tests.py imu
 """
 
 import numpy as np

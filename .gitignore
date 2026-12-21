@@ -5,7 +5,13 @@ IsaacLab/
 config.yaml
 typings/
 venv_isaac/
-.claude
+
+# Claude Code: CLAUDE.md and .claude/ are committed; each host's own files are not
+.claude/settings.local.json
+.claude/agent-memory-local/
+.claude/worktrees/
+.claude/topology.local.md
+CLAUDE.local.md
 
 # Ignore Python bytecode and cache directories
 __pycache__/

@@ -8,8 +8,7 @@ by disabling delay and slew rate limiting. This allows exact analytical
 verification of first-order system properties.
 
 Usage:
-    cd source/strafer_lab
-    isaaclab -p -m pytest test_sim/actions/test_motor_dynamics.py -v
+    $ISAACLAB -p source/strafer_lab/run_tests.py actions
 """
 
 import torch

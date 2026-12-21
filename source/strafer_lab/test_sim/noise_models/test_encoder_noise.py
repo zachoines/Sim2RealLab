@@ -13,8 +13,7 @@ Encoder Noise Components:
 The policy's encoder term reads the shared wheel reading, which carries this noise once per control step.
 
 Usage:
-    cd source/strafer_lab
-    isaaclab -p -m pytest test_sim/noise_models/test_encoder_noise.py -v
+    $ISAACLAB -p source/strafer_lab/run_tests.py noise_models
 """
 
 import math

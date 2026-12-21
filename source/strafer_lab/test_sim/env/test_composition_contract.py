@@ -21,8 +21,7 @@ construction time. Importing ``hermetic_scene_corpus`` binds a stand-in corpus
 for the whole module, so nothing depends on the machine having generated one.
 
 Usage:
-    cd source/strafer_lab
-    isaaclab -p -m pytest test_sim/env/test_composition_contract.py -v
+    $ISAACLAB -p source/strafer_lab/run_tests.py env
 """
 
 import dataclasses

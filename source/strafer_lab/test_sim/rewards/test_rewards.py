@@ -15,8 +15,7 @@ Functions under test (``strafer_lab.tasks.navigation.mdp.rewards``):
 * ``alive_bonus``               — constant per-step survival reward.
 
 Usage:
-    cd source/strafer_lab
-    isaaclab -p -m pytest test_sim/rewards/test_rewards.py -v
+    $ISAACLAB -p source/strafer_lab/run_tests.py rewards
 
 NOTE: Uses the ``reward_env`` fixture from ``test_sim/rewards/conftest.py``.
 """

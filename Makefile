@@ -13,7 +13,8 @@ ISAACLAB ?= $(HOME)/Documents/repos/IsaacLab/isaaclab.sh
 CONDA_ROOT ?= $(HOME)/miniconda3
 CONDA_ENV ?= env_isaaclab3
 
-.PHONY: build test test-unit test-driver test-ros test-autonomy test-vlm test-dgx test-jetson test-lab test-lab-pure lint lint-fix format format-check clean kill \
+.PHONY: build test test-unit test-driver test-ros test-autonomy test-vlm test-sim test-dgx test-jetson test-lab test-lab-pure \
+        test-claude claude-guard-install lint lint-fix format format-check clean kill \
         launch launch-nav launch-autonomy launch-sim images up teleop submit submit-deploy down clean-map \
         env-sync env-check docs-check \
         install-tools udev serve-vlm serve-planner check-nvrtc help \
@@ -31,17 +32,18 @@ build: ## Build all ROS2 packages with colcon
 
 # ---------- Test ----------
 # Per-suite building blocks, then per-host umbrellas. Run the umbrella for
-# your host — `make test` auto-dispatches (DGX -> test-dgx, Jetson ->
-# test-jetson); each suite runs in its own env. The strafer_lab Kit +
-# pure-Python suites are `test-lab` / `test-lab-pure`, defined further down.
+# your host — `make test` auto-dispatches (Isaac Lab found -> test-sim,
+# colcon found -> test-jetson); each suite runs in its own env. The
+# strafer_lab Kit + pure-Python suites are `test-lab` / `test-lab-pure`,
+# defined further down.
 
 # Interpreter for the autonomy tests. Host-agnostic default (`python`); the
-# DGX umbrella overrides it to .venv_vlm, which carries strafer_autonomy.
+# test-sim umbrella overrides it to .venv_vlm, which carries strafer_autonomy.
 AUTONOMY_PY ?= python
 
 test-autonomy: ## Planner/executor unit tests — host-agnostic (needs strafer_autonomy + pytest in the chosen interpreter)
 	@# Host-agnostic: runs in $(AUTONOMY_PY) (the active `python` by default;
-	@# the DGX umbrella pins it to .venv_vlm). On the DGX, conda `base` has
+	@# the test-sim umbrella pins it to .venv_vlm). A plain conda `base` has
 	@# neither pytest nor strafer_autonomy, so fail with guidance rather than
 	@# a cryptic "No module named pytest". PYTHONPATH cleared so the vendored
 	@# ROS 2 (3.11) site-packages env_setup.sh adds can't leak launch_testing
@@ -57,11 +59,11 @@ test-autonomy: ## Planner/executor unit tests — host-agnostic (needs strafer_a
 		echo "[test-autonomy] '$(AUTONOMY_PY)' has no pytest — falling back to the container."; \
 		echo "[test-autonomy] The image carries no workstation deps, so the cross-lane"; \
 		echo "[test-autonomy] tests SKIP there. Run this on the workstation for full coverage:"; \
-		echo "[test-autonomy]   make test-dgx, or make test-autonomy AUTONOMY_PY=$(VENV_VLM)/bin/python"; \
+		echo "[test-autonomy]   make test-sim, or make test-autonomy AUTONOMY_PY=$(VENV_VLM)/bin/python"; \
 		tools/run_ros_tests.sh autonomy $(PYTEST_ARGS); \
 	fi
 
-test-vlm: ## VLM service tests — DGX-only (uses .venv_vlm)
+test-vlm: ## VLM service tests — needs .venv_vlm, the services host's env
 	@if [ ! -x "$(VENV_VLM)/bin/python" ]; then \
 		echo "ERROR: $(VENV_VLM) not found — bootstrap it first (see source/strafer_vlm/README.md)."; \
 		exit 1; \
@@ -85,25 +87,58 @@ test-ros: ## ROS 2 package tests — native ROS if present, else in strafer-cpu:
 test-driver: ## strafer_driver unit tests — native ROS if present, else in strafer-cpu:humble
 	@tools/run_ros_tests.sh driver $(PYTEST_ARGS)
 
-test-dgx: ## DGX e2e umbrella — env-check + docs-check + autonomy + vlm + lab, each in its env. SKIP_KIT=1 swaps the heavy Kit suite for the fast pure-Python lab half.
+test-claude: ## The Claude Code package's tests: the Bash guard, the package limits and the component map (stdlib only, no Kit)
+	@python3 -m unittest discover -s .claude/tests -p 'test_*.py'
+
+# The copy of the Bash guard that a host's user settings call, for sessions that start outside a checkout.
+# It is taken from GUARD_REF, checked as the hook runs it, and renamed into place, so a running session
+# never reads a partial or unchecked file. User settings are not touched.
+GUARD_REF ?= origin/main
+
+claude-guard-install: ## Install the Bash guard at GUARD_REF (default origin/main) as ~/.claude/hooks/guard_bash.py: checked first, then renamed into place; edits no settings
+	@dest="$(HOME)/.claude/hooks/guard_bash.py"; \
+	mkdir -p "$$(dirname "$$dest")" || exit 1; \
+	tmp="$$(mktemp "$$dest.XXXXXX")" || exit 1; \
+	trap 'rm -f "$$tmp"' EXIT; \
+	git show "$(GUARD_REF):.claude/hooks/guard_bash.py" > "$$tmp" || { \
+		echo "[claude-guard-install] cannot read .claude/hooks/guard_bash.py at $(GUARD_REF)"; exit 1; }; \
+	hook() { printf '{"tool_name":"Bash","tool_input":{"command":"%s"}}' "$$2" | \
+		sh -c 'python3 "$$1" || exit 2' sh "$$1" >/dev/null 2>&1; echo $$?; }; \
+	[ "$$(hook "$$tmp" true)" = 0 ] || { echo "[claude-guard-install] the guard does not let 'true' run"; exit 1; }; \
+	[ "$$(hook "$$tmp" 'gh pr comment 1 --body x')" = 2 ] || { \
+		echo "[claude-guard-install] the guard does not refuse gh pr comment"; exit 1; }; \
+	[ "$$(hook "$$tmp.missing" true)" = 2 ] || { \
+		echo "[claude-guard-install] the hook command does not block when the script is missing"; exit 1; }; \
+	chmod 644 "$$tmp" && mv -f "$$tmp" "$$dest" || exit 1; \
+	trap - EXIT; \
+	echo "[claude-guard-install] checked: true -> 0, gh pr comment -> 2, missing script -> 2"; \
+	echo "[claude-guard-install] installed from $(GUARD_REF) at $$(git rev-parse --short "$(GUARD_REF)")"; \
+	sha256sum "$$dest"
+
+test-sim: ## Sim-area umbrella — env-check + docs-check + test-claude + autonomy + vlm + lab, each in its env; more than the Kit suites under test_sim/. SKIP_KIT=1 swaps the heavy Kit suite for the fast pure-Python lab half.
 	@rc=0; \
 	$(MAKE) --no-print-directory env-check || rc=1; \
 	$(MAKE) --no-print-directory docs-check || rc=1; \
+	$(MAKE) --no-print-directory test-claude || rc=1; \
 	$(MAKE) --no-print-directory test-autonomy AUTONOMY_PY=$(VENV_VLM)/bin/python || rc=1; \
 	$(MAKE) --no-print-directory test-vlm || rc=1; \
 	if [ "$$SKIP_KIT" = "1" ]; then \
-		echo "[test-dgx] SKIP_KIT=1 — running test-lab-pure (no Kit boot) instead of test-lab"; \
+		echo "[test-sim] SKIP_KIT=1 — running test-lab-pure (no Kit boot) instead of test-lab"; \
 		$(MAKE) --no-print-directory test-lab-pure || rc=1; \
 	else \
 		$(MAKE) --no-print-directory test-lab || rc=1; \
 	fi; \
 	exit $$rc
 
-test-jetson: ## Jetson e2e umbrella — env-check + docs-check + autonomy + ros + driver
+test-dgx: ## (deprecated) alias for test-sim
+	@echo "note: 'make test-dgx' was renamed — use 'make test-sim'."
+	@$(MAKE) --no-print-directory test-sim
+
+test-jetson: ## Jetson e2e umbrella — env-check + docs-check + test-claude + autonomy + ros + driver
 	@# Every step runs; the summary names each one so a partial run cannot be
 	@# mistaken for a full one, and any failure fails the umbrella.
 	@rc=0; summary=""; \
-	for step in env-check docs-check test-autonomy test-ros test-driver; do \
+	for step in env-check docs-check test-claude test-autonomy test-ros test-driver; do \
 		echo "=== $$step ==="; \
 		if $(MAKE) --no-print-directory $$step; then \
 			summary="$$summary\n  ok      $$step"; \
@@ -115,15 +150,15 @@ test-jetson: ## Jetson e2e umbrella — env-check + docs-check + autonomy + ros 
 	[ $$rc -eq 0 ] && echo "  -> GREEN" || echo "  -> FAILURES above"; \
 	exit $$rc
 
-test: ## Auto-dispatch to the per-host umbrella (DGX -> test-dgx, Jetson -> test-jetson)
+test: ## Auto-dispatch to the per-host umbrella (Isaac Lab found -> test-sim, colcon found -> test-jetson)
 	@if [ -x "$(ISAACLAB)" ]; then \
-		echo "[test] Isaac Sim found ($(ISAACLAB)) — running test-dgx"; \
-		$(MAKE) --no-print-directory test-dgx; \
+		echo "[test] Isaac Sim found ($(ISAACLAB)) — running test-sim"; \
+		$(MAKE) --no-print-directory test-sim; \
 	elif command -v colcon >/dev/null 2>&1; then \
 		echo "[test] colcon found — running test-jetson"; \
 		$(MAKE) --no-print-directory test-jetson; \
 	else \
-		echo "[test] Host not detected. Run 'make test-dgx' or 'make test-jetson' explicitly."; \
+		echo "[test] Host not detected. Run 'make test-sim' or 'make test-jetson' explicitly."; \
 		exit 1; \
 	fi
 
@@ -187,7 +222,7 @@ images: ## Build the strafer-cpu + strafer-gpu container images (stamps the buil
 	@echo "[images] old tag stays resolvable and a stale stack runs unannounced — check the"
 	@echo "[images] labels above before trusting a rebuild."
 
-launch-sim: ## Sim-in-the-loop in a container (consumes the DGX bridge; foxglove :8765). Config: deploy/compose/sim.env.
+launch-sim: ## Sim-in-the-loop in a container (consumes the sim host's bridge; foxglove :8765). Config: deploy/compose/sim.env.
 	$(SIM_COMPOSE) up
 
 viewer: ## Foxglove viewer (foxglove_bridge :8765) on the running deploy stack (real-robot OR sim-bridge). Connect ws://<robot-ip>:8765.
@@ -206,14 +241,14 @@ launch-autonomy: ## Full deploy + GPU policy inference (--profile policy; set ST
 	$(FULL_COMPOSE) --profile policy up
 
 submit: ## Submit a mission to the running SIM container:  make submit CMD="go to the chair"
-	@if [ -z "$(CMD)" ]; then echo 'Usage: make submit CMD="<natural-language command>"  (deploy lane: make submit-deploy)'; exit 1; fi
+	@if [ -z "$(CMD)" ]; then echo 'Usage: make submit CMD="<natural-language command>"  (docker-compose.yml deploy configuration: make submit-deploy)'; exit 1; fi
 	$(SIM_COMPOSE) exec -e STRAFER_MISSION_CMD="$(CMD)" strafer-sim bash -lc 'source /opt/ros/humble/setup.bash && source /ws/install/setup.bash && exec strafer-autonomy-cli submit "$$STRAFER_MISSION_CMD"'
 
 submit-deploy: ## Submit a mission to the running DEPLOY autonomy container:  make submit-deploy CMD="..."
 	@if [ -z "$(CMD)" ]; then echo 'Usage: make submit-deploy CMD="<natural-language command>"'; exit 1; fi
 	$(FULL_COMPOSE) exec -e STRAFER_MISSION_CMD="$(CMD)" autonomy bash -lc 'source /opt/ros/humble/setup.bash && source /ws/install/setup.bash && exec strafer-autonomy-cli submit "$$STRAFER_MISSION_CMD"'
 
-down: ## Stop + remove the strafer containers (sim + deploy lanes)
+down: ## Stop + remove the strafer containers (the docker-compose.sim.yml and docker-compose.yml deploy configurations)
 	-$(SIM_COMPOSE) down
 	-$(FULL_COMPOSE) down
 
@@ -252,7 +287,7 @@ udev: ## Install udev rules for RoboClaw symlinks (requires sudo)
 	sudo udevadm trigger
 	@echo "Verify with: ls -la /dev/roboclaw*"
 
-# ---------- DGX Spark Services ----------
+# ---------- Services host: planner and VLM ----------
 
 serve-vlm: check-nvrtc ## Start VLM grounding service on port 8100
 	$(VENV_VLM)/bin/uvicorn strafer_vlm.service.app:create_app \
@@ -369,7 +404,7 @@ check-nvrtc: ## Verify NVRTC symlinks point to system CUDA 13.0
 		exit 1; \
 	fi
 
-# ---------- DGX Spark Sim-in-the-loop ----------
+# ---------- Sim host: sim-in-the-loop bridge ----------
 
 sim-bridge: ## Launch Isaac Sim + ROS 2 bridge (headless)
 	@source env_setup.sh && \

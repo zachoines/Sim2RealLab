@@ -15,8 +15,7 @@ test: a wrong sensor name, term, order, or scale shifts the compared dims and
 fails here.
 
 Usage:
-    cd source/strafer_lab
-    isaaclab -p -m pytest test_sim/bridge/test_obs_dump_terms.py -v
+    $ISAACLAB -p source/strafer_lab/run_tests.py obs_dump
 """
 
 import json

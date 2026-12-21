@@ -13,8 +13,7 @@ Functions under test (``strafer_lab.tasks.navigation.mdp.observations``):
 * ``privileged_ground_truth`` — critic-only ground truth observation.
 
 Usage:
-    cd source/strafer_lab
-    isaaclab -p -m pytest test_sim/observations/test_obs_functions.py -v
+    $ISAACLAB -p source/strafer_lab/run_tests.py observations
 """
 
 import math

@@ -1,7 +1,8 @@
 """Entry point for the Jetson autonomy executor.
 
-Reads DGX service URLs from environment variables, constructs the HTTP
-clients and ROS client, and spins the AutonomyCommandServer node.
+Reads the planner and VLM service URLs from environment variables,
+constructs the HTTP clients and ROS client, and spins the
+AutonomyCommandServer node.
 
 Environment variables
 ---------------------

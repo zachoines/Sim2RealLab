@@ -41,7 +41,7 @@ Sibling packages it interacts with:
 - **URDF + TF tree** (`strafer_description/`) — URDF with chassis, 4 wheels, `d555_link` and `d555_color_optical_frame`, its xacro arguments set from `strafer_shared.constants` by `strafer_description.xacro_args`; `robot_state_publisher` broadcasts `base_link → {chassis, wheels, d555_link}` and `d555_link → d555_color_optical_frame` from joint states and URDF.
 - **RTAB-Map SLAM** (`strafer_slam/`) — launch composition for `depth_to_pointcloud` (point cloud from aligned depth) + `pointcloud_to_laserscan` (virtual 2D `/scan`, height-filtered in `base_link`) + `rtabmap` (RGB-D SLAM with odom + IMU fusion, 2 Hz detection rate, 5 cm grid).
 - **Nav2 navigation** (`strafer_navigation/`) — launch composition for the full Nav2 stack with MPPI holonomic controller, `Omni` motion model (produces `vx, vy, wz` for mecanum), costmaps patched from `strafer_shared` constants. `start_cell_planner_selector` publishes `planner_selector` from the cost of the robot's own global-costmap cell, so the navigate-to-pose BT admits the inflated-start escape-hatch planner only when the primary planner refuses the start — and logs, rate-limited, whenever it does.
-- **Bringup layers** (`strafer_bringup/launch/`) — 6 launch files that compose progressively: `base` (driver + URDF), `perception` (+ RealSense), `slam` (+ RTAB-Map), `navigation` (+ Nav2), `autonomy` (+ goal projection + executor), and `bringup_sim_in_the_loop` (no real hardware — consumes topics published by the DGX Isaac Sim ROS 2 bridge).
+- **Bringup layers** (`strafer_bringup/launch/`) — 6 launch files that compose progressively: `base` (driver + URDF), `perception` (+ RealSense), `slam` (+ RTAB-Map), `navigation` (+ Nav2), `autonomy` (+ goal projection + executor), and `bringup_sim_in_the_loop` (no real hardware — consumes topics published by the sim host's Isaac Sim ROS 2 bridge).
 - **Diagnostic / tuning scripts** (top-level in `source/strafer_ros/`) — RoboClaw PID tuning, RoboClaw direct-drive diagnostics, D555 camera + IMU verification, perception-stack recording, SLAM + motion verification with map-building video output.
 - **Trained-policy execution** (`strafer_inference/`) — `inference_node` loads an exported policy (ONNX/TorchScript) and drives `/strafer/cmd_vel` from a `navigate_to_pose` goal: variant-aware obs assembly (NOCAM/DEPTH ±SUBGOAL), a six-source freshness watchdog, recurrent hidden-state resets at mission boundaries (the last-action observation term is zeroed with them, as at a training episode's reset), and an L1 velocity clamp. A depth variant ticks on the timer, and an inferring tick consumes the newest cached depth frame whether or not it advanced (`depth_tick_semantics: timer_reuse`, the shipped default), so the recurrent state, the proprioceptive terms and the command all move at the trained cadence however slowly depth arrives; the depth watchdog (`depth_timeout_s`) is what bounds the reuse. `depth_tick_semantics: gated` is the named fallback that runs one inference per fresh depth frame instead and schedules the tick off frame *arrival* (`tick_on_depth`). The timer is the watchdog heartbeat either way; the tick period is the step period the loaded artifact's sidecar records, falling back to the shared training constant for an artifact that records none, and a disagreement between the two is logged with both values; a periodic `cadence:` line reports the achieved Hz against that target over the line's own window — its inferences over the sim time since the previous line spent in missions, credited tick by tick to each tick that saw an active goal, so the idle gaps between missions, held at the watchdog by design, are left out while a mission held at the watchdog counts in full — then totals since start (which readers difference between lines) of inferring ticks split fresh vs reuse and every skip by cause, and the age of each of the latest consumed depth frames from publisher stamp to inference — the instrument that says what the reuse cost. Below 90% of target over at least 2 s sim of mission time in that window, it escalates to a warning that names the owner (transport vs node) from the same window's in-mission counts; depth arrivals, which do not stop between missions, are judged over the whole window. Depth is decoded by its detected encoding: `16UC1`/`mono16` (Z16 millimetres, from the RealSense driver and the Isaac bridge alike) and `32FC1` (metres); anything else counts `bad_encoding`, and a frame at any resolution other than the policy's 640×360 counts `bad_shape` and is dropped (its warning throttled to once per 5 s). Z16's "no return" is `0`, so that decode carries an explicit validity mask with the cached frame and invalid pixels enter the block median as `DEPTH_MAX` (6.0 m), the training observation term's non-finite rescue, while genuine sub-0.4 m returns keep the 0.2 m nearfield fill (a surface inside the sensor's ~0.24 m minimum range also returns `0`, so it reads 6.0 m, as the realistic and robust training tiers' stereo validity writes it; the ideal tier shows 0.2 m); the `cadence:` line ends with the Z16 frame count and the share of policy cells a majority-invalid block forced to the far clamp since the previous line. The depth subscription's reliability is a per-lane lever (`depth_reliability`, overridden by `STRAFER_DEPTH_RELIABILITY`) at a fixed history depth of 1 — best-effort where the publisher's QoS is not pinned, reliable on the sim-bridge lanes, whose publisher is RELIABLE and whose recovered fragments are inferences the recurrent policy would otherwise skip. `subgoal_generator_node` follows the inference node's active-goal telemetry, replans via Nav2's `ComputePathToPose`, and rolls a subgoal along the planned path for the hybrid backend. It anchors **one** path per mission (`subgoal_anchoring: mission`, the shipped default) and advances a monotonic arc-length cursor along it, matching training's one-path-per-goal contract; a fresh plan counts as planner liveness and replaces the anchored path only under the admission rules (goal changed, the remaining path is blocked on the global costmap, or cross-track exceeds `admission_cross_track_m`). `subgoal_anchoring: rolling` is the named legacy fallback that re-roots on every plan. The action server is advertised only when a policy loads (else the autonomy dispatcher falls back to Nav2).
 - **Trained-policy parity tooling** (`strafer_inference/scripts/`) — `obs_parity.py` / `subgoal_parity.py` and the rclpy-free `strafer_inference.parity` library compare the deployed inference node's assembled observations and rolling-subgoal picks against the training env (or a rosbag self-check) on the sim-time axis; the node's `obs_dump_path` parameter emits the per-tick obs JSONL they consume. Diagnostic only — JSONL contract in `strafer_inference/scripts/PARITY_SCHEMA.md`.
@@ -147,7 +147,7 @@ CycloneDDS, driven from the repo-root Makefile:
 
 ```bash
 make images            # build strafer-cpu + strafer-gpu
-make launch-sim        # sim-in-the-loop (consumes the DGX bridge; foxglove :8765)
+make launch-sim        # sim-in-the-loop (consumes the sim host's bridge; foxglove :8765)
 make up                # full robot deploy (base+perception+slam+navigation+autonomy)
 make launch-autonomy   # + GPU policy inference (--profile policy)
 make submit CMD="go to the chair"   # submit a mission to the running stack
@@ -206,7 +206,7 @@ From the repo root, `make build` runs the colcon build and `make udev` installs 
 | `slam.launch.py` | perception + `depth_to_pointcloud` → `pointcloud_to_laserscan` + RTAB-Map |
 | `navigation.launch.py` | slam + Nav2 (MPPI holonomic) |
 | `autonomy.launch.py` | navigation + `goal_projection_node` + `strafer-executor` (needs `VLM_URL` + `PLANNER_URL`) |
-| `bringup_sim_in_the_loop.launch.py` | perception + SLAM + Nav2 + executor + `foxglove_bridge` (default :8765) consuming topics from the DGX Isaac Sim ROS 2 bridge (no real hardware) |
+| `bringup_sim_in_the_loop.launch.py` | perception + SLAM + Nav2 + executor + `foxglove_bridge` (default :8765) consuming topics from the sim host's Isaac Sim ROS 2 bridge (no real hardware) |
 
 Typical operator sequences:
 
@@ -216,14 +216,14 @@ ros2 launch strafer_bringup navigation.launch.py
 # or from the repo root Makefile:
 make launch
 
-# Full autonomy (navigation + goal projection + executor → DGX services):
+# Full autonomy (navigation + goal projection + executor → planner + VLM services):
 VLM_URL=http://<services-ip>:8100 PLANNER_URL=http://<services-ip>:8200 \
     ros2 launch strafer_bringup autonomy.launch.py
 # or:
 VLM_URL=http://<services-ip>:8100 PLANNER_URL=http://<services-ip>:8200 \
     make launch-autonomy
 
-# Sim-in-the-loop (Jetson side; DGX must be running `make sim-bridge`):
+# Sim-in-the-loop (Jetson side; the sim host must be running `make sim-bridge`):
 make launch-sim
 # foxglove_bridge comes up on :8765 by default; SSH-tunnel from the
 # operator's workstation and connect Foxglove Studio to ws://localhost:8765
@@ -305,7 +305,7 @@ python3 source/strafer_ros/ros_test_perception.py --record
 
 ### Cross-host config
 
-The executor and SLAM topics use `rmw_cyclonedds_cpp` with `ROS_DOMAIN_ID=42` for LAN-wide visibility between the Jetson and DGX (used when running against the Isaac Sim ROS 2 bridge or for cross-host topic echo).
+The executor and SLAM topics use `rmw_cyclonedds_cpp` with `ROS_DOMAIN_ID=42` for LAN-wide visibility between the Jetson and the sim host (used when running against the Isaac Sim ROS 2 bridge or for cross-host topic echo).
 
 ```bash
 export RMW_IMPLEMENTATION=rmw_cyclonedds_cpp
@@ -376,4 +376,4 @@ Open and deferred items are tracked in the task repository's deferred-work list
 - [`docs/guides/WIRING_GUIDE.md`](../../docs/guides/WIRING_GUIDE.md) — motor + encoder + RoboClaw + Jetson wiring, pinouts, address configuration.
 - [`docs/guides/D555_IMU_KERNEL_FIX.md`](../../docs/guides/D555_IMU_KERNEL_FIX.md) — Tegra-kernel module build for the D555: HID-sensor modules (IMU) and a `uvcvideo` with the D555 metadata entry (advancing stamps, raw-depth repeats down from 50 % to 0.17 %, aligned depth).
 - [`docs/guides/SIM_TO_REAL_TUNING_GUIDE.md`](../../docs/guides/SIM_TO_REAL_TUNING_GUIDE.md) — actuator / sensor alignment procedure pairing this package with `strafer_lab`.
-- [`docs/archived/INTEGRATION_SIM_IN_THE_LOOP.md`](../../docs/archived/INTEGRATION_SIM_IN_THE_LOOP.md) — cross-host bringup runbook (archived, not maintained; Stage 3 covers `bringup_sim_in_the_loop.launch.py` consuming the DGX bridge).
+- [`docs/archived/INTEGRATION_SIM_IN_THE_LOOP.md`](../../docs/archived/INTEGRATION_SIM_IN_THE_LOOP.md) — cross-host bringup runbook (archived, not maintained; Stage 3 covers `bringup_sim_in_the_loop.launch.py` consuming the sim host's bridge).

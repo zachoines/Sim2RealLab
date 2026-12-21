@@ -8,8 +8,7 @@ by disabling motor dynamics and command delay. This allows exact analytical
 verification of acceleration bounds and ramp characteristics.
 
 Usage:
-    cd source/strafer_lab
-    isaaclab -p -m pytest test_sim/actions/test_slew_rate.py -v
+    $ISAACLAB -p source/strafer_lab/run_tests.py actions
 """
 
 import torch

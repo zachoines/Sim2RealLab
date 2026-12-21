@@ -91,8 +91,8 @@ def main():
     parser.add_argument(
         "--headed", action="store_true", default=False,
         help="Open the Kit editor viewport and spin the robot gently so you can "
-             "orbit/zoom into the rollers live (needs a usable display for the "
-             "DGX). Uses --inspect-frac for spin speed (0 = sit still); skips "
+             "orbit/zoom into the rollers live (needs a usable display on the "
+             "sim host). Uses --inspect-frac for spin speed (0 = sit still); skips "
              "the omega sweep.",
     )
     parser.add_argument("--headed-seconds", type=float, default=0.0,

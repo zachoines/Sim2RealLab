@@ -1,4 +1,4 @@
-"""DGX-side sim-in-the-loop data capture harness.
+"""Sim-in-the-loop data capture harness, run on the sim host.
 
 Drives Isaac Sim through navigation missions via the bundled ROS2 bridge
 (``strafer_lab.bridge``) and the Jetson autonomy stack

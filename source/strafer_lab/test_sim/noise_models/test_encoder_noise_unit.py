@@ -10,8 +10,7 @@ simulation environment. They verify:
 - Missed tick probability matches configured rate
 
 Usage:
-    cd source/strafer_lab
-    isaaclab -p -m pytest test_sim/noise_models/test_encoder_noise_unit.py -v
+    $ISAACLAB -p source/strafer_lab/run_tests.py noise_models
 """
 
 import torch

@@ -11,8 +11,7 @@ environment. They verify statistical properties of the noise generation:
 - Bias drift range compliance and clamp behavior
 
 Usage:
-    cd source/strafer_lab
-    isaaclab -p -m pytest test_sim/noise_models/test_imu_noise_unit.py -v
+    $ISAACLAB -p source/strafer_lab/run_tests.py noise_models
 """
 
 import torch

@@ -3,7 +3,7 @@
 This package configures the bundled ``isaacsim.ros2.bridge`` extension to
 expose the Strafer's simulated sensors on the same topics the real robot's
 Jetson stack consumes, so Nav2 / RTAB-Map / the VLM grounding client can
-run unmodified against the DGX-hosted simulator.
+run unmodified against the simulator on the sim host.
 
 Layout:
   - :mod:`strafer_lab.bridge.config` — pure-Python dataclass describing which

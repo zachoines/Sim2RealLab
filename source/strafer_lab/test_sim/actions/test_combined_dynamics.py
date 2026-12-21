@@ -9,8 +9,7 @@ simultaneously. Uses qualitative tests since the exact response depends
 on component interactions.
 
 Usage:
-    cd source/strafer_lab
-    isaaclab -p -m pytest test_sim/actions/test_combined_dynamics.py -v
+    $ISAACLAB -p source/strafer_lab/run_tests.py actions
 """
 
 import torch

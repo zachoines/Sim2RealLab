@@ -6,6 +6,10 @@
 <!-- Suites with counts; a measurement's result in one paragraph, with the rule it
      was read by. No digests, no paths outside the repo. -->
 
+Skills used: <skill>, <skill>
+<!-- One line on its own: the .claude/ skills and registered tools the work invoked,
+     or "Skills used: none". The task repository's skill ledger reads it. -->
+
 ## Scope
 <!-- Deliberately untouched surfaces, changed defaults, rollback, residuals. -->
 

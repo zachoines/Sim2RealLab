@@ -127,8 +127,8 @@ class TestCrossLaneParity:
         identity should also remove the alias (and update the inference
         node call site).
 
-        Skips on DGX (no ROS 2 sourced, so ``strafer_inference`` is not
-        on ``sys.path``); the Jetson-side ``colcon test --packages-select
+        Skips where no ROS 2 workspace is sourced, as on the sim host
+        (``strafer_inference`` is not on ``sys.path``); the Jetson-side ``colcon test --packages-select
         strafer_inference`` covers the alias by exercising the
         ``l1_clamp_velocity`` import directly.
         """

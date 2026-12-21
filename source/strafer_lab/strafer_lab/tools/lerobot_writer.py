@@ -253,7 +253,7 @@ class _DepthWriterPool:
     the writer can stay synchronous-looking: unbounded queue (no
     backpressure on the env step — the operator-perceived smoothness of
     teleop matters more than tight queue bounds, and a few hundred MB of
-    queued depth at <=2MB/frame is harmless on the DGX), drain-at-
+    queued depth at <=2MB/frame is harmless on a sim host), drain-at-
     episode-boundary via :meth:`wait_until_done`.
 
     **Episode-boundary semantics**:

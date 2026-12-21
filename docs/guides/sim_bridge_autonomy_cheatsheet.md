@@ -4,7 +4,7 @@ This file holds commands that paste as they are, and descriptions or gotchas of 
 lines. Mechanism lives in the package READMEs it links; history and measurements are not kept
 in this repository.
 
-## Prereqs — on the DGX, 3 terminals
+## Prereqs — 3 terminals: two on the services host, one on the sim host
 
 1. `cd ~/Workspace/Sim2RealLab && source env_setup.sh && make serve-vlm` — VLM on `:8100`
 2. `cd ~/Workspace/Sim2RealLab && source env_setup.sh && make serve-planner` — planner on `:8200`
@@ -131,8 +131,8 @@ make submit-deploy CMD="go to the chair"
   the old code under the tag ([deploy README](../../source/strafer_ros/deploy/README.md)).
 - **Where the policy config comes from:** canon `strafer_bringup/config/env_sim_bridge.env`, which
   reaches `inference` only; edit it, `make env-sync`, force-recreate. Not `compose/sim.env`: that is
-  the standalone sim lane's. See [`deploy-env-config`](../context/deploy-env-config.md#lanes).
-- The executor's hybrid backend, sim time and DGX URLs come only from the **untracked**
+  `docker-compose.sim.yml`'s. See [`deploy-env-config`](../context/deploy-env-config.md#deploy-configurations).
+- The executor's hybrid backend, sim time and planner and VLM URLs come only from the **untracked**
   `docker-compose.override.autonomy-local.yml` in the deploy dir; without sim time its
   [goal budget][budget] runs on wall time. Expect `hybrid_nav2_strafer`, `true`:
   ```bash

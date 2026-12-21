@@ -7,8 +7,7 @@ These tests validate that:
 - Observation structure matches expected dimensions
 
 Usage:
-    cd source/strafer_lab
-    isaaclab -p -m pytest test_sim/sensors/test_observations.py -v
+    $ISAACLAB -p source/strafer_lab/run_tests.py sensors
 """
 
 import torch

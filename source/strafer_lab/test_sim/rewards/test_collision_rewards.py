@@ -16,8 +16,7 @@ Test strategy:
     6. Verify ``collision_sustained_penalty_net`` scales with intensity.
 
 Usage:
-    cd C:\\Worspace\\IsaacLab
-    .\\isaaclab.bat -p -m pytest ..\\source\\strafer_lab\\test\\rewards\\test_collision_rewards.py -v
+    $ISAACLAB -p source/strafer_lab/run_tests.py rewards
 """
 
 import torch

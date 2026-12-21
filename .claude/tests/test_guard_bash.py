@@ -288,6 +288,15 @@ class TestGuard1Attribution(GuardCase):
         self.refused("cat > %s <<'EOF'\nfix: y\n\n%s\nEOF\ngit commit -F %s" % (msg, CO_AUTHOR, msg), 1)
         self.passed("cat > %s <<'EOF'\nfix: y\nEOF\ngit commit -F %s" % (msg, msg))
 
+    def test_an_append_keeps_the_text_already_in_the_file(self):
+        for command in ("echo 'Refs: none' >> dirty.md && git commit -F dirty.md",
+                        "echo 'Refs: none' | tee -a dirty.md && git commit -F dirty.md",
+                        "printf '\\nRefs: none\\n' >> dirty.md; gh pr create --title t --body-file dirty.md"):
+            self.assertIn(" carries ", self.refused(command, 1, cwd=self.tmp), command)
+        self.passed("echo 'Refs: none' >> clean.md && git commit -F clean.md", cwd=self.tmp)
+        self.passed("echo 'Refs: none' | tee -a clean.md && git commit -F clean.md", cwd=self.tmp)
+        self.passed("echo 'fix: y' >> not-yet-there.md && git commit -F not-yet-there.md", cwd=self.tmp)
+
     def test_trailer_option_and_reused_messages(self):
         self.refused('git commit -m "fix: y" --trailer "%s"' % CO_AUTHOR, 1)
         self.refused("git commit --amend -C dirty", 1, cwd=self.repo)

@@ -713,20 +713,28 @@ def assign(word, state):
         state.env[name] = os.path.expanduser("~") + path[1:] if path == "~" or path.startswith("~/") else path
 
 
+def kept_text(state, path):
+    """The text an append to path keeps: what the command wrote there earlier, else the file on disk (None
+    when it cannot be read), else "" for a file that does not exist yet."""
+    return read_text(state, path) if path in state.vfs or os.path.lexists(path) else ""
+
+
 def record_writes(cmd, state, argv):
     for r in cmd.redirs:
         if r.op in (">", ">>", ">|", "&>", "&>>"):
             p = state.path(r.target)
             if p is not None:
                 text = producer_text(cmd, state)
-                old = state.vfs.get(p, "") if r.op.endswith(">>") else ""
+                old = kept_text(state, p) if r.op.endswith(">>") else ""
                 state.vfs[p] = None if text is None or old is None else old + text
     if argv and basename(argv[0]) == "tee":
         text = stdin_text(cmd, state)
+        append = any(a == "--append" or re.match(r"^-[^-]*a", a) for a in argv[1:])
         for a in argv[1:]:
             p = state.path(a) if not a.startswith("-") else None
             if p is not None:
-                state.vfs[p] = text
+                old = kept_text(state, p) if append else ""
+                state.vfs[p] = None if text is None or old is None else old + text
 
 
 def analyze(cmd, state):

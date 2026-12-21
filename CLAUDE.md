@@ -54,6 +54,8 @@ Each rule, then where it lives or what enforces it.
   (guard 4). The robot stack stops with `make down` or `make kill`.
 - **Long jobs are `systemd-run --user` units with their logs on durable disk**: a reboot wipes `/tmp` (skill
   `kit-launch`).
+- **Scratch scripts and logs go in the checkout's git-ignored `logs/` folder** or an evidence folder, never `/tmp`
+  (`mktemp` defaults to it).
 - **Measure in worktrees**: a before/after in separate worktrees, never files swapped in the live tree;
   scratch clones with `git clone --local`; a workspace removed once its verdict is written; two same-seed
   Kit runs are two samples, not a replay (skill `worktree-measure`).

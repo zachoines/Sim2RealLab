@@ -381,6 +381,9 @@ def commands(tokens):
 
 # --------------------------------------------------------------------------------------------------- state
 
+CWD = object()
+
+
 class State(object):
     """What the walk knows: the directory and the pushd stack (dirs); the variables assigned so far (env
     holds a value for paths only when it is known exactly, the hook's environment filling a name the
@@ -437,8 +440,10 @@ class State(object):
             out = os.path.expanduser("~") + out[1:]
         return out
 
-    def path(self, text, base=None):
-        base = self.cwd if base is None else base
+    def path(self, text, base=CWD):
+        """The absolute path of a word, relative to base (the working directory by default); None when the
+        word, or a relative path's base, is unknown."""
+        base = self.cwd if base is CWD else base
         p = self.expand(text)
         if p is None or self.remote:
             return None
@@ -831,14 +836,15 @@ def check_texts(texts, what, state):
                          ".claude/settings.json's attribution keys)", HOME_RULE_ATTRIBUTION)
 
 
-def file_or_stdin(arg, cmd, state):
+def file_or_stdin(arg, cmd, state, base=CWD):
+    """A message or body file the command names, read relative to base (git's -C folder for git)."""
     if arg == "-":
         return "stdin", stdin_text(cmd, state), ROUTE_STDIN
-    text = read_text(state, state.path(arg))
-    return arg, text, None if text is not None else path_route(arg, state)
+    text = read_text(state, state.path(arg, base))
+    return arg, text, None if text is not None else path_route(arg, state, base)
 
 
-def path_route(arg, state):
+def path_route(arg, state, base=CWD):
     """The route for a file the command names that the guard cannot read, by its cause."""
     if state.remote:
         return ROUTE_REMOTE
@@ -846,7 +852,7 @@ def path_route(arg, state):
         return ROUTE_FILE
     if state.expand(arg) is None:
         return "name the file by its path, not through a variable the guard cannot resolve"
-    p = state.path(arg)
+    p = state.path(arg, base)
     if p is None:
         return "pass an absolute path: the working directory here is not known"
     if p in state.vfs or not os.path.exists(p):
@@ -956,7 +962,7 @@ def guard_git(argv, words, cmd, state):
             if name in ("-m", "--message"):
                 texts.append(("its message", word_text(words[k], state, skip)[0], ROUTE_WORD))
             elif name in ("-F", "--file"):
-                texts.append(file_or_stdin(val, cmd, state))
+                texts.append(file_or_stdin(val, cmd, state, base))
             elif name == "--trailer":
                 texts.append(("a --trailer", word_text(words[k], state, skip)[0], ROUTE_WORD))
             elif name in ("-c", "-C", "--reuse-message", "--reedit-message"):
@@ -972,7 +978,7 @@ def guard_git(argv, words, cmd, state):
     elif sub == "merge":
         opts = short_values(argv, si + 1, "mFsX", {"--message", "--file", "--strategy", "--strategy-option"})
         texts = [("its message", word_text(words[k], state, skip)[0], ROUTE_WORD) if n in ("-m", "--message")
-                 else file_or_stdin(v, cmd, state)
+                 else file_or_stdin(v, cmd, state, base)
                  for n, v, k, skip in opts if v is not None and n in ("-m", "--message", "-F", "--file")]
         check_texts(texts, "git merge", state)
     elif sub in ("checkout", "switch") and not state.remote:

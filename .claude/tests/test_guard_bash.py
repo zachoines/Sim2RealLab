@@ -293,6 +293,18 @@ class TestGuard1Attribution(GuardCase):
         self.passed("git commit --amend -C clean", cwd=self.repo)
         self.refused("git commit --amend -C no-such-commit", 1, cwd=self.repo)
 
+    def test_git_reads_a_relative_message_file_in_its_c_folder(self):
+        top = tempfile.mkdtemp(dir=self.tmp)
+        os.mkdir(os.path.join(top, "repo"))
+        for rel, text in (("msg.txt", "fix: y\n"), (os.path.join("repo", "msg.txt"), "fix: y\n\n%s\n" % CO_AUTHOR),
+                          (os.path.join("repo", "clean_msg.txt"), "fix: y\n")):
+            with open(os.path.join(top, rel), "w") as fh:
+                fh.write(text)
+        for sub in ("commit", "merge origin/main"):
+            self.refused("git -C repo %s -F msg.txt" % sub, 1, cwd=top)
+            self.passed("git -C repo %s -F clean_msg.txt" % sub, cwd=top)
+        self.passed("git commit -F msg.txt", cwd=top)
+
     def test_merge_messages(self):
         self.refused('git merge origin/main -m "Merge main" -m "%s"' % CO_AUTHOR, 1)
         self.refused('gh pr merge 5 --merge --body "%s"' % ROBOT_FOOTER, 1)

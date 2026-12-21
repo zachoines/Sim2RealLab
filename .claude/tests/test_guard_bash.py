@@ -4,6 +4,7 @@ Kit-free and standard library only (make test-claude). Exit 2 is a refusal and 0
 guard 6 exits 0 with an additionalContext warning on stdout.
 """
 import hashlib
+import importlib.util
 import json
 import os
 import re
@@ -13,6 +14,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 GUARD = os.path.join(ROOT, ".claude", "hooks", "guard_bash.py")
@@ -418,6 +420,36 @@ class TestGuardGitCallsRunNothing(GuardCase):
             self.passed("git -C %s commit --amend -C HEAD" % repo, cwd=self.elsewhere)
             self.passed("git -C %s rebase main" % repo, cwd=self.elsewhere)
         self.assertEqual([n for n, m in sorted(self.fetch_marker.items()) if os.path.exists(m)], [])
+
+    def test_no_transport_is_allowed_where_lazy_fetch_is_not_honoured(self):
+        # A git that does not honour GIT_NO_LAZY_FETCH still fetches a missing object, here through a
+        # third-party remote helper on PATH that the repository's config allows.
+        spec = importlib.util.spec_from_file_location("guard_under_test", GUARD)
+        guard = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(guard)
+        helper_bin, marker = os.path.join(self.tmp, "helper-bin"), os.path.join(self.tmp, "helper-ran")
+        os.mkdir(helper_bin)
+        helper = os.path.join(helper_bin, "git-remote-guardtest")
+        with open(helper, "w") as fh:
+            fh.write("#!/bin/sh\necho \"$0 $*\" >> '%s'\nexit 1\n" % marker)
+        os.chmod(helper, 0o755)
+        repo = os.path.join(self.tmp, "partial-helper")
+        os.mkdir(repo)
+        git(repo, "init", "-q")
+        git(repo, "commit", "-q", "--allow-empty", "-m", "init")
+        for key, value in (("core.repositoryformatversion", "1"), ("extensions.partialClone", "origin"),
+                           ("remote.origin.promisor", "true"), ("remote.origin.url", "guardtest::x"),
+                           ("protocol.guardtest.allow", "always")):
+            git(repo, "config", key, value)
+        without_lazy_fetch = dict((k, v) for k, v in guard.GIT_ENV.items() if k != "GIT_NO_LAZY_FETCH")
+        with mock.patch.dict(os.environ, {"PATH": helper_bin + os.pathsep + os.environ.get("PATH", "")}), \
+                mock.patch.object(guard, "GIT_ENV", without_lazy_fetch):
+            for name in ("GIT_NO_LAZY_FETCH", "GIT_ALLOW_PROTOCOL"):
+                os.environ.pop(name, None)
+            guard.run_git(repo, [], ["log", "-1", "--format=%B", "--end-of-options",
+                                     "0123456789abcdef0123456789abcdef01234567", "--"])
+            self.assertFalse(os.path.exists(marker), "the guard's git call ran the repository's remote helper")
+            self.assertEqual(guard.run_git(repo, [], ["log", "-1", "--format=%B", "HEAD"]), (0, "init\n\n"))
 
     def test_a_reused_message_named_like_an_option_is_refused_and_writes_nothing(self):
         before = files_under(self.tmp)

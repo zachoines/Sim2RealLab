@@ -28,9 +28,9 @@ Guard 1 reads message and body text only, never staged content. Out of its reach
 which replay a commit's existing message. Standard library only; Python 3.8 or later. The only process
 it starts is a local git call, run for a rebase, a pull, or a commit that reuses a message. That call
 never runs a program or writes a file because of the command's text or the repository's config: no
-pager, no signature check, no fsmonitor, no fetch of a missing object (GIT_NO_LAZY_FETCH, and every
-transport git ships refused for a git that predates it), and a value from the command only after
---end-of-options. A reused message named by a value that starts with - is refused as unreadable.
+pager, no signature check, no fsmonitor, no fetch of a missing object (GIT_NO_LAZY_FETCH, and for a git
+that predates it no transport allowed at all, remote helpers included), and a value from the command only
+after --end-of-options. A reused message named by a value that starts with - is refused as unreadable.
 """
 import json
 import os
@@ -925,12 +925,14 @@ def git_dir_and_sub(argv, state):
 # Settings that would let a repository's config run a program or a pager from the guard's own git calls.
 # A missing object in a partial clone is fetched from its promisor remote, and that fetch runs the transport
 # the config names (core.sshCommand, remote.<name>.uploadpack, a remote helper). GIT_NO_LAZY_FETCH stops the
-# fetch; for a git that predates it, every transport git ships is refused here, since a command-line
-# protocol.<name>.allow outranks the repository's own, which protocol.allow alone does not.
-GIT_SAFE = ["--no-pager", "-c", "log.showSignature=false", "-c", "core.fsmonitor=false", "-c", "protocol.allow=never"] + [
+# fetch. For a git that predates it, an empty GIT_ALLOW_PROTOCOL allows no transport at all: it overrides
+# every protocol.<name>.allow, the repository's own included, and covers remote helpers on PATH. The
+# command-line refusal of each transport git ships stays as a further layer.
+GIT_SAFE = ["--no-pager", "-c", "log.showSignature=false", "-c", "core.fsmonitor=false",
+            "-c", "protocol.allow=never"] + [
     a for name in ("file", "git", "ssh", "http", "https", "ext", "fd", "ftp", "ftps")
     for a in ("-c", "protocol.%s.allow=never" % name)]
-GIT_ENV = {"GIT_NO_LAZY_FETCH": "1"}
+GIT_ENV = {"GIT_NO_LAZY_FETCH": "1", "GIT_ALLOW_PROTOCOL": ""}
 
 
 def run_git(base, extra, args):

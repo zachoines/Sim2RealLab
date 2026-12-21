@@ -630,10 +630,10 @@ def producer_text(cmd, state):
     if a0 == "tee":
         return stdin_text(cmd, state)
     if a0 in TEXT_FILTERS:
-        # cat's and tac's arguments are all files; the other filters' may be patterns or values, so their
-        # text is the files that read, else stdin.
-        files = [a for a in argv[1:] if not a.startswith("-")]
-        texts = [read_text(state, state.path(a)) for a in files]
+        # cat's and tac's arguments are all files, - being stdin; the other filters' may be patterns or
+        # values, so their text is the files that read, else stdin.
+        files = [a for a in argv[1:] if a == "-" or not a.startswith("-")]
+        texts = [stdin_text(cmd, state) if a == "-" else read_text(state, state.path(a)) for a in files]
         if a0 in ("cat", "tac") and files:
             return None if None in texts else "\n".join(texts)
         found = [t for t in texts if t]

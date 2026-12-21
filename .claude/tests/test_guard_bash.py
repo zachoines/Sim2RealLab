@@ -331,6 +331,10 @@ class TestGuard1Attribution(GuardCase):
         self.assertLess(time.time() - start, 1.0, "a 30-element pipeline took the guard a second or more")
         self.refused(pipeline + " | git commit -F -", 1, cwd=self.tmp)
         self.passed('echo "%s" | cat clean.md | git commit -F -' % CO_AUTHOR, cwd=self.tmp)
+        # cat's - operand is its stdin.
+        self.refused('echo "%s" | cat clean.md - | git commit -F -' % CO_AUTHOR, 1, cwd=self.tmp)
+        self.refused('cat clean.md - <<< "%s" | git commit -F -' % CO_AUTHOR, 1, cwd=self.tmp)
+        self.passed('echo "Refs: none" | cat clean.md - | git commit -F -', cwd=self.tmp)
 
     def test_reads_and_searches_pass(self):
         self.passed('git log --grep "%s"' % CO_AUTHOR)

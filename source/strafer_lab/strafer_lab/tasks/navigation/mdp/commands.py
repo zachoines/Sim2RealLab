@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import numbers
 from collections.abc import Sequence
 from dataclasses import MISSING
 from typing import TYPE_CHECKING
@@ -643,7 +644,6 @@ class SubgoalCommand(CommandTerm):
         spawn_pts = self._env._proc_room_spawn_pts[env_ids].cpu().numpy()
         spawn_count = self._env._proc_room_spawn_count[env_ids].cpu().numpy()
 
-        spacing = self.cfg.path_spacing_m
         paths_world: list[torch.Tensor] = []
         for k in range(len(env_ids)):
             env_idx = int(env_ids[k])
@@ -653,24 +653,8 @@ class SubgoalCommand(CommandTerm):
             far_idx = np.flatnonzero(dists >= self.cfg.min_goal_distance)
             if len(far_idx) == 0:
                 far_idx = np.array([int(dists.argmax())])
-            order = self._np_rng.permutation(far_idx)[: self.cfg.max_goal_attempts]
-
-            path = None
-            goal = candidates[order[-1]]
-            for cand_idx in order:
-                goal = candidates[cand_idx]
-                try:
-                    path = plan_path(
-                        start_local[k],
-                        goal,
-                        free_grids[k],
-                        grid_res=GRID_RES,
-                        grid_origin_xy=_PROC_ROOM_GRID_ORIGIN,
-                        discretization_m=spacing,
-                    )
-                    break
-                except PathPlanningError:
-                    continue
+            shuffled = self._np_rng.permutation(far_idx)
+            path, goal = self._plan_goal(start_local[k], candidates, shuffled, free_grids[k])
 
             if path is None:
                 # Straight-segment fallback; flagged for monitoring.
@@ -721,6 +705,42 @@ class SubgoalCommand(CommandTerm):
         self._subgoal[env_ids, 2] = state.subgoal_heading
         self.cross_track_error[env_ids] = state.cross_track
 
+    def _plan(self, start: np.ndarray, goal: np.ndarray, free_grid: np.ndarray) -> np.ndarray:
+        """Plan on one env's free grid at the command's spacing; raises ``PathPlanningError`` when no path exists."""
+        return plan_path(
+            start,
+            goal,
+            free_grid,
+            grid_res=GRID_RES,
+            grid_origin_xy=_PROC_ROOM_GRID_ORIGIN,
+            discretization_m=self.cfg.path_spacing_m,
+        )
+
+    def _plan_goal(
+        self, start: np.ndarray, candidates: np.ndarray, shuffled: np.ndarray, free_grid: np.ndarray
+    ) -> tuple[np.ndarray | None, np.ndarray]:
+        """The goal draw: plan to the first of the shuffled candidates that plans, trying at most
+        ``max_goal_attempts``.
+
+        Args:
+            start: The robot's position in the env's frame.
+            candidates: The spawn pool's points, in the env's frame.
+            shuffled: Indices into ``candidates`` of the points far enough from the robot, in a random order.
+            free_grid: The env's free grid, as the planner reads it.
+
+        Returns:
+            The path, or None when no candidate plans; and its goal, or the last candidate tried.
+        """
+        order = shuffled[: self.cfg.max_goal_attempts]
+        goal = candidates[order[-1]]
+        for cand_idx in order:
+            goal = candidates[cand_idx]
+            try:
+                return self._plan(start, goal, free_grid), goal
+            except PathPlanningError:
+                continue
+        return None, goal
+
     def _replan(self, robot_xy_w: torch.Tensor) -> None:
         """Re-plan each due env's path from the robot's current position to its episode's goal, with the reset's
         planner and waypoint perturbation; an env whose plan fails keeps its path. The path's turning, which the
@@ -737,14 +757,7 @@ class SubgoalCommand(CommandTerm):
         replanned, paths_world = [], []
         for k, env_idx in enumerate(due.tolist()):
             try:
-                path = plan_path(
-                    start_local[k],
-                    self._goal_local[env_idx],
-                    free_grids[k],
-                    grid_res=GRID_RES,
-                    grid_origin_xy=_PROC_ROOM_GRID_ORIGIN,
-                    discretization_m=self.cfg.path_spacing_m,
-                )
+                path = self._plan(start_local[k], self._goal_local[env_idx], free_grids[k])
             except PathPlanningError:
                 continue
             path = perturb_waypoints(
@@ -827,6 +840,48 @@ _PATH_POINTS_CFG = VisualizationMarkersCfg(
         ),
     },
 )
+
+
+class TurningGoalSubgoalCommand(SubgoalCommand):
+    """The subgoal command whose goal draw can prefer turning paths: the enclosed room's.
+
+    Each reset, with probability ``turning_goal_prob``, the goal is the one whose plan turns most among the first
+    ``turning_goal_candidates`` shuffled candidates that plan, the first of them on a tie. Otherwise, and when none of
+    them plans, it is the base command's draw. The coin is drawn only when its outcome is uncertain (0 < p < 1), so with
+    the two fields unset, or at p = 0, the draw and its random stream are the base command's.
+    """
+
+    cfg: TurningGoalSubgoalCommandCfg
+
+    def __init__(self, cfg: TurningGoalSubgoalCommandCfg, env: ManagerBasedRLEnv):
+        p, k = cfg.turning_goal_prob, cfg.turning_goal_candidates
+        if (p is None) != (k is None):
+            raise ValueError("turning_goal_prob and turning_goal_candidates are set together or not at all")
+        if p is not None and (isinstance(p, (bool, np.bool_)) or not 0.0 <= p <= 1.0):
+            raise ValueError(f"turning_goal_prob must be a number in [0, 1], got {p!r}")
+        if k is not None and (isinstance(k, (bool, np.bool_)) or not isinstance(k, numbers.Integral) or k < 1):
+            raise ValueError(f"turning_goal_candidates must be an int of at least 1, got {k!r}")
+        super().__init__(cfg, env)
+
+    def _plan_goal(
+        self, start: np.ndarray, candidates: np.ndarray, shuffled: np.ndarray, free_grid: np.ndarray
+    ) -> tuple[np.ndarray | None, np.ndarray]:
+        p = self.cfg.turning_goal_prob
+        if p is None or p == 0.0 or (p < 1.0 and self._np_rng.random() >= p):
+            return super()._plan_goal(start, candidates, shuffled, free_grid)
+        best = None
+        for cand_idx in shuffled[: self.cfg.turning_goal_candidates]:
+            goal = candidates[cand_idx]
+            try:
+                path = self._plan(start, goal, free_grid)
+            except PathPlanningError:
+                continue
+            turning = total_turning(path[: self.cfg.max_path_points])
+            if best is None or turning > best[0]:
+                best = (turning, path, goal)
+        if best is None:
+            return super()._plan_goal(start, candidates, shuffled, free_grid)
+        return best[1], best[2]
 
 
 @configclass
@@ -915,3 +970,19 @@ class SubgoalCommandCfg(CommandTermCfg):
 
     path_points_visualizer_cfg: VisualizationMarkersCfg = _PATH_POINTS_CFG
     """Path waypoint dot style for the video overlay."""
+
+
+@configclass
+class TurningGoalSubgoalCommandCfg(SubgoalCommandCfg):
+    """Configuration for the subgoal command whose goal draw can prefer turning paths: the enclosed room's."""
+
+    class_type: type = TurningGoalSubgoalCommand
+
+    turning_goal_prob: float | None = None
+    """Probability, per env and reset, that the goal is the most-turning of ``turning_goal_candidates`` planned
+    candidates rather than the base draw's. Unset, together with ``turning_goal_candidates``, the draw is the base
+    command's."""
+
+    turning_goal_candidates: int | None = None
+    """How many candidates the turning draw plans: the first this many of the shuffled spawn points far enough from the
+    robot. Set together with ``turning_goal_prob``."""

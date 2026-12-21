@@ -117,10 +117,10 @@ _CONTRACT_GOLDENS = {
     "RLNoCamSubgoal_Robust": "d9ca5ebaa2c34c3f55fc818179de927c2282d13fff62ad5e3b3ff82ef7818a21",
     "RLNoCamSubgoal_Real_PLAY": "e8e5417e93b6fda5530c4a6db3453beed14dd9819e0de676610daed3edf92c9f",
     "RLNoCamSubgoal_Robust_PLAY": "2e7380a3efbbae425cdbcb0badce343755dc51f9d0807b36608eb350a82fcfa0",
-    "RLDepthSubgoal_Real": "b44910c4d0d58cb5c50ca67e4febb16862ccbb66454597591c8c242bec1aaaef",
-    "RLDepthSubgoal_Robust": "2c6d632be6d00bcba46a0705ac408cb3dbf6ebc1d70fd2badadfa48ef3c4bcd4",
-    "RLDepthSubgoal_Real_PLAY": "22f18c9f529108c3ce4613408d2e6f7a6d70207a0e49b3ed2383bd95ebca95eb",
-    "RLDepthSubgoal_Robust_PLAY": "10e5a60ad960da907849191e759f93e146fc50be2ea1532d070202fe0e01aa84",
+    "RLDepthSubgoal_Real": "eb029ca90b2e4612d7f7fa3ecefbbe92079acde2a2d5b79bec3536a8b9c93713",
+    "RLDepthSubgoal_Robust": "d77a1c9f23f17c01f3a260f814dd6374a4fb55abbaa4bd2ed5e3139e11ef41cf",
+    "RLDepthSubgoal_Real_PLAY": "d0fcd73ad3153d8733d80ccbcfa44f7dae98ad617dd5eb8c36b51ab16484734d",
+    "RLDepthSubgoal_Robust_PLAY": "326d6f2e6b4a818acb9941b9bc0febff9b6ed730a2d9d3881eec248c7939af00",
 }
 
 # Frozen signature (slot name set + spawn sizes) of the open-top room's 44-object
@@ -707,10 +707,11 @@ def _reward_term_names(rewards_cfg):
 
 def test_depth_subgoal_composes_depth_obs_with_subgoal_task():
     """The depth×subgoal corner: the depth observation composed with the
-    subgoal command / termination blocks. The observation is byte-identical to
+    enclosed room's subgoal command (its goal draw can prefer turning paths) and
+    the subgoal termination blocks. The observation is byte-identical to
     depth-direct's (only the command behind the goal-shaped fields differs)."""
     cfg = composed.StraferNavCfg_RLDepthSubgoal_Real()
-    assert type(cfg.commands).__name__ == "CommandsCfg_ProcRoom_Subgoal"
+    assert type(cfg.commands).__name__ == "CommandsCfg_ProcRoom_Subgoal_Enclosed"
     assert type(cfg.terminations).__name__ == "TerminationsCfg_ProcRoom_Subgoal"
     assert "depth_image" in _obs_term_names(cfg.observations)
     depth_direct = composed.StraferNavCfg_RLDepth_Real()

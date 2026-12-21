@@ -2001,29 +2001,40 @@ _SUBGOAL_REAL_REPLAN_PERIOD_S = get_replan_period(REAL_ROBOT_CONTRACT)
 _SUBGOAL_ROBUST_REPLAN_PERIOD_S = get_replan_period(ROBUST_TRAINING_CONTRACT)
 
 
+# The ProcRoom subgoal command's arguments, shared by the open-top room's command and the enclosed room's.
+_PROC_ROOM_SUBGOAL_COMMAND = dict(
+    asset_name="robot",
+    # One path per episode; episodes end via path_complete / off-path /
+    # timeout terminations, mirroring the single-goal ProcRoom setup.
+    resampling_time_range=(1.0e6, 1.0e6),
+    # Push goals farther than the 1 m default so episodes carry a longer
+    # path to track (the disc-inflated free space makes >=2 m endpoints
+    # readily reachable). Small rooms fall back to the farthest reachable
+    # point when no candidate clears this distance.
+    min_goal_distance=2.0,
+    # Dwell-based success: the path completes only after the robot parks —
+    # holds inside dwell_radius_m at/under dwell_speed_max_m_s for
+    # dwell_steps consecutive control steps — so the sparse completion bonus
+    # pays for stopping at the goal, not touching it at speed. Surfaced here
+    # as the training sweep surface (values match the SubgoalCommandCfg
+    # defaults); ~0.33 s of dwell at 30 Hz control.
+    dwell_radius_m=GOAL_ARRIVAL_RADIUS_M,
+    dwell_speed_max_m_s=0.1,
+    dwell_steps=10,
+)
+
+
 @configclass
 class CommandsCfg_ProcRoom_Subgoal:
     """Commands for ProcRoom subgoal tracking — one planned path per episode."""
-    goal_command = mdp.SubgoalCommandCfg(
-        asset_name="robot",
-        # One path per episode; episodes end via path_complete / off-path /
-        # timeout terminations, mirroring the single-goal ProcRoom setup.
-        resampling_time_range=(1.0e6, 1.0e6),
-        # Push goals farther than the 1 m default so episodes carry a longer
-        # path to track (the disc-inflated free space makes >=2 m endpoints
-        # readily reachable). Small rooms fall back to the farthest reachable
-        # point when no candidate clears this distance.
-        min_goal_distance=2.0,
-        # Dwell-based success: the path completes only after the robot parks —
-        # holds inside dwell_radius_m at/under dwell_speed_max_m_s for
-        # dwell_steps consecutive control steps — so the sparse completion bonus
-        # pays for stopping at the goal, not touching it at speed. Surfaced here
-        # as the training sweep surface (values match the SubgoalCommandCfg
-        # defaults); ~0.33 s of dwell at 30 Hz control.
-        dwell_radius_m=GOAL_ARRIVAL_RADIUS_M,
-        dwell_speed_max_m_s=0.1,
-        dwell_steps=10,
-    )
+    goal_command = mdp.SubgoalCommandCfg(**_PROC_ROOM_SUBGOAL_COMMAND)
+
+
+@configclass
+class CommandsCfg_ProcRoom_Subgoal_Enclosed:
+    """Commands for the enclosed room's subgoal tracking: the same command, with a goal draw that can prefer turning
+    paths. With its turning-draw fields unset it draws as the open-top room's command does."""
+    goal_command = mdp.TurningGoalSubgoalCommandCfg(**_PROC_ROOM_SUBGOAL_COMMAND)
 
 
 @configclass

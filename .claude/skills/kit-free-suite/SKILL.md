@@ -20,6 +20,9 @@ CUDA_VISIBLE_DEVICES= make test-lab-pure   # the same with the GPU hidden
 
 - `make test-lab-pure` runs `source/strafer_lab/tests/` with the Isaac Sim env's interpreter
   (`STRAFER_ISAACLAB_PYTHON`, set by `env_setup.sh` from the host's `.env`).
+- In a clone or worktree there is no `.env`: export `STRAFER_ISAACLAB_PYTHON` (the interpreter the main
+  checkout's `.env` names) and `PYTHONPATH` as in step 3 before `make test-lab-pure`, or the run imports and
+  tests the main checkout's code.
 - Some contract tests add CUDA cases when a GPU is visible, so the counts differ between a GPU-visible and
   a GPU-hidden run. Hide the GPU unless the work needs it, and say which it was.
 - Report the counts the run printed: passed, failed, skipped, errors, and the wall time. Quote the summary

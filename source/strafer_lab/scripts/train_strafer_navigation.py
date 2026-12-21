@@ -120,6 +120,46 @@ def attach_lr_schedule(runner, schedule, lr_init, lr_min, num_iterations):
     runner.alg.update = scheduled_update
 
 
+def select_depth_encoder(agent_dict, encoder_type):
+    """Set the depth encoder in the model configs the runner builds the actor and the critic from.
+
+    RSL-RL passes every key of ``agent_dict["actor"]`` and ``agent_dict["critic"]`` to the model it builds for
+    each, and reads no ``policy`` entry. Only the depth model takes ``depth_encoder_type``; the MLP and GRU models
+    would refuse the keyword when built. A config that does not already carry the key on both is refused here,
+    before anything is written, rather than given it.
+    """
+    missing = [name for name in ("actor", "critic") if "depth_encoder_type" not in (agent_dict.get(name) or {})]
+    if missing:
+        raise ValueError(
+            f"--depth_encoder {encoder_type}: the {' and '.join(missing)} model config has no depth_encoder_type, "
+            "so this runner builds no depth encoder to select. The flag applies to depth policy environments."
+        )
+    for name in ("actor", "critic"):
+        agent_dict[name]["depth_encoder_type"] = encoder_type
+
+
+def match_agent_to_env(agent_cfg, env_cfg):
+    """Give the agent config the environment's device and seed.
+
+    ``--device`` reaches only ``env_cfg.sim.device``, through ``parse_env_cfg``. The runner builds the networks and
+    the rollout storage on ``agent_cfg.device``, which would otherwise keep its class default ``cuda:0``.
+
+    The run's determinism comes from ``env_cfg.seed``: the environment seeds ``random``, ``numpy``, ``torch`` and
+    ``warp`` from it in its constructor, before the scene is built and before the runner initializes the networks.
+    RSL-RL itself reads no seed. ``agent_cfg.seed`` follows it so that the config a wandb or neptune logger uploads
+    reports the run's seed rather than the class default.
+    """
+    agent_cfg.device = env_cfg.sim.device
+    agent_cfg.seed = env_cfg.seed
+
+
+def wrap_for_rsl_rl(env, agent_cfg):
+    """Wrap the environment for RSL-RL, clipping actions to ``agent_cfg.clip_actions`` (``None`` clips none)."""
+    from isaaclab_rl.rsl_rl import RslRlVecEnvWrapper
+
+    return RslRlVecEnvWrapper(env, clip_actions=agent_cfg.clip_actions)
+
+
 def main():
     """Main entry point."""
     parser = argparse.ArgumentParser(description="Train Strafer navigation policy")
@@ -166,8 +206,9 @@ def main():
     # Network overrides
     parser.add_argument(
         "--depth_encoder", type=str, default=None, choices=["defm", "cnn"],
-        help="Depth encoder type (default: from network config, typically 'defm'). "
-             "'cnn' uses a lightweight trainable CNN instead of the frozen DeFM backbone.",
+        help="Depth encoder type for the actor and the critic (default: from network config, typically 'defm'). "
+             "'cnn' uses a lightweight trainable CNN instead of the frozen DeFM backbone. "
+             "Depth policy environments only; any other environment refuses it.",
     )
     # Learning rate schedule
     parser.add_argument(
@@ -200,7 +241,7 @@ def main():
     from rsl_rl.runners import OnPolicyRunner
     import importlib.metadata as _metadata
     _rsl_rl_version = _metadata.version("rsl-rl-lib")
-    from isaaclab_rl.rsl_rl import RslRlVecEnvWrapper, handle_deprecated_rsl_rl_cfg
+    from isaaclab_rl.rsl_rl import handle_deprecated_rsl_rl_cfg
     from isaaclab_tasks.utils import parse_env_cfg
     from isaaclab_tasks.utils.parse_cfg import load_cfg_from_registry
     from isaaclab.envs.common import ViewerCfg
@@ -236,7 +277,21 @@ def main():
         agent_cfg.max_iterations = args.max_iterations
     if args.num_steps is not None:
         agent_cfg.num_steps_per_env = args.num_steps
-    agent_cfg.seed = args.seed
+    match_agent_to_env(agent_cfg, env_cfg)
+
+    # Built before the environment, so an override this config cannot take stops the run before the scene loads.
+    # The runner is constructed from this dict.
+    agent_cfg = handle_deprecated_rsl_rl_cfg(agent_cfg, _rsl_rl_version)
+    agent_dict = agent_cfg.to_dict()
+    if args.depth_encoder is not None:
+        try:
+            select_depth_encoder(agent_dict, args.depth_encoder)
+        except ValueError as refusal:
+            # Kit's fast shutdown ends the process with status 0 unless close() is handed another, and with one it
+            # exits at once: the message goes out first, and the raise covers only a shutdown that returns.
+            print(f"[ERROR] {refusal}", file=sys.stderr, flush=True)
+            simulation_app.close(exit_code=2)
+            raise
 
     print("\n" + "=" * 60)
     print("Strafer Navigation Training - RSL-RL PPO")
@@ -246,10 +301,14 @@ def main():
     print(f"Steps per env per update: {agent_cfg.num_steps_per_env}")
     print(f"Max iterations: {agent_cfg.max_iterations}")
     print(f"Log directory: {args.log_dir}")
+    print(f"Device: {agent_cfg.device}")
     if args.video:
         print(f"Video: every {args.video_interval} steps, {args.video_length} frames/clip")
-    if args.depth_encoder:
-        print(f"Depth encoder: {args.depth_encoder} (CLI override)")
+    if args.depth_encoder is not None:
+        print(
+            f"[Override] depth encoder = {agent_dict['actor']['depth_encoder_type']} (actor), "
+            f"{agent_dict['critic']['depth_encoder_type']} (critic)"
+        )
     print("=" * 60 + "\n")
 
     # Create environment (with render_mode for video if needed)
@@ -316,7 +375,7 @@ def main():
         env = gym.wrappers.RecordVideo(CommandOverlay(env), **video_kwargs)
 
     # RSL-RL wrapper must be last
-    env = RslRlVecEnvWrapper(env)
+    env = wrap_for_rsl_rl(env, agent_cfg)
     print("[OK] Environment created and wrapped for RSL-RL")
 
     # Setup logging (use same log_dir if video already created it)
@@ -340,12 +399,6 @@ def main():
     print(f"Manifest: {write_train_manifest(log_dir, manifest)}")
     warn_if_wheel_frame_unknown(manifest)
 
-    # Create runner (inject CLI overrides into the config dict)
-    agent_cfg = handle_deprecated_rsl_rl_cfg(agent_cfg, _rsl_rl_version)
-    agent_dict = agent_cfg.to_dict()
-    if args.depth_encoder is not None:
-        agent_dict["policy"]["depth_encoder_type"] = args.depth_encoder
-        print(f"[Override] depth_encoder_type = {args.depth_encoder}")
     # Force schedule="fixed" when using CLI LR schedule to prevent
     # RSL-RL's KL-adaptive controller from fighting the decay.
     if args.lr_schedule is not None:

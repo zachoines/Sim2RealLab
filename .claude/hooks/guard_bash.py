@@ -18,11 +18,17 @@ name is read as a Bash call.
 What it guards against. The guard catches the forms an agent writes by habit or by accident. It is one
 layer of three, with the attribution settings and the deny rules in .claude/settings.json, and it is not
 a sandbox: a command built on purpose to get past it can. Its principle: text it cannot read is refused,
-with a route that names the cause. Its known gaps, each written only on purpose:
+with a route that names the cause. Its known gaps, the first three written only on purpose:
   - an abbreviated long option, which git and procps read as the whole name (git commit --mess or
     --trai, git pull --reb, pkill --ful): the guards match whole option names;
   - a command word given through a variable or a substitution (G=gh; $G pr comment, $(echo gh) pr
-    comment): the guards dispatch on the command word as written.
+    comment): the guards dispatch on the command word as written;
+  - eval and source: eval's text is walked, but a name it assigns keeps its earlier value for guard 1,
+    and a sourced file is not read;
+  - a -c setting that says false for one rebase key while the config sets the other: git -c
+    pull.rebase=false pull rebases a branch whose branch.<b>.rebase is true, which
+    branch.autoSetupRebase=always writes on each new tracking branch, but guard 5 takes the -c false as
+    the answer.
 
 Guard 1 reads message and body text only, never staged content. Out of its reach: cherry-pick and am,
 which replay a commit's existing message. Standard library only; Python 3.8 or later. The only process

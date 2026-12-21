@@ -46,6 +46,9 @@ gh pr view <n> --json title,body -q .body | grep -c '<a phrase from the new text
 ```
 
 - `gh pr edit --body` and `--body-file` change nothing here; the Bash guard refuses them.
+- A body written but not opened (no push yet, or no PR) is handed off with both routes named:
+  `gh pr create --body-file <body.md>` to open it and `gh api -X PATCH … -F body=@<body.md>` to edit it later,
+  never `gh pr edit`.
 - Read every edit back; a count of 0 means the edit did not land.
 - Review threads are answered by editing the body (and the code), never by a comment, reply or review: those
   post as the maintainer. Read threads with `gh pr view <n> --comments` or a GET:

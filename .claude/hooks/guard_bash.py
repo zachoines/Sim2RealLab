@@ -604,7 +604,8 @@ def strip_wrappers(argv, state, info, nested=True):
 def stdin_text(cmd, state):
     """What the command reads on stdin, where the guard can see it; None when it cannot. A here-string
     and a heredoc whose delimiter is unquoted are read as bash expands them, and are unreadable when any
-    expansion in them is."""
+    expansion in them is. A Bash-tool command has no terminal on stdin, so stdin with no redirection and no
+    pipeline predecessor comes from a subshell, a group's redirection or a caller, and is unreadable."""
     for r in reversed(cmd.redirs):
         if r.op in ("<<", "<<-", "<<<"):
             return word_text(r.word, state)[1] if r.word is not None else r.body or ""
@@ -612,7 +613,7 @@ def stdin_text(cmd, state):
             return read_text(state, state.path(r.target))
     if cmd.prev is not None:
         return producer_text(cmd.prev, state)
-    return ""
+    return None
 
 
 def producer_text(cmd, state):
@@ -630,7 +631,7 @@ def producer_text(cmd, state):
         return stdin_text(cmd, state)
     if a0 in TEXT_FILTERS:
         # cat's and tac's arguments are all files; the other filters' may be patterns or values, so their
-        # text is the files that read, else stdin, else (no stdin given) unreadable.
+        # text is the files that read, else stdin.
         files = [a for a in argv[1:] if not a.startswith("-")]
         texts = [read_text(state, state.path(a)) for a in files]
         if a0 in ("cat", "tac") and files:
@@ -638,8 +639,6 @@ def producer_text(cmd, state):
         found = [t for t in texts if t]
         if found:
             return "\n".join(found)
-        if files and cmd.prev is None and not any(r.op in ("<", "<<", "<<-", "<<<") for r in cmd.redirs):
-            return None
         return stdin_text(cmd, state)
     return None
 

@@ -308,6 +308,22 @@ class TestGuard1Attribution(GuardCase):
         self.passed("cat %s | gh api -X PATCH repos/{owner}/{repo}/pulls/5 -F body=@-" % self.clean)
         self.refused("cat %s | gh api -X PATCH repos/{owner}/{repo}/pulls/5 -F body=@-" % self.dirty, 1)
 
+    def test_stdin_with_no_producer_the_guard_sees_is_unreadable(self):
+        # A Bash-tool command has no terminal on stdin: a - reader with no producer in view reads text from
+        # a subshell, a group's redirect or a caller the guard does not follow.
+        for command in ("(echo 'fix: y'; echo; echo '%s') | git commit -F -" % CO_AUTHOR,
+                        "(cat dirty.md) | gh pr create --title t --body-file -",
+                        "cat dirty.md | (git commit -F -)",
+                        "{ git commit -F -; } < dirty.md",
+                        "cat dirty.md | bash -c 'git commit -F -'",
+                        "git commit -F - < <(cat dirty.md)"):
+            err = self.refused(command, 1, cwd=self.tmp)
+            self.assertIn("cannot read", err, command)
+            self.assertIn("write the text to a file in one command", err, command)
+        self.passed("cat clean.md | git commit -F -", cwd=self.tmp)
+        self.passed("printf '%s\\n' 'fix: y' '' 'Body.' | git commit -F -", cwd=self.tmp)
+        self.passed("git commit -F - <<'EOF'\nfix: y\nEOF", cwd=self.tmp)
+
     def test_a_pipeline_element_reads_only_the_one_before_it(self):
         pipeline = " | ".join(["cat dirty.md"] + ["cat"] * 28)
         start = time.time()

@@ -61,6 +61,8 @@ changed (a conflict resolved, or main's edit inside the PR's lines) before going
   `kit-free-suite` gives them (step 1, and step 3 for the path), or it tests the main checkout.
 - Composition goldens, contracts and shared values the PR touched still hold.
 - Quote each count from the run's output.
+- The diffs and the gates' logs go in the checkout's `logs/` folder (git-ignored) or an evidence folder,
+  never `/tmp`, which a reboot wipes.
 
 ## 3. Push, read back, merge
 

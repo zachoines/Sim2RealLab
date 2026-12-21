@@ -37,6 +37,8 @@ git -C <scratch-dir> remote set-url --push origin /nonexistent
   are two samples, not a replay: a relaunch resamples.
 - A statistic compared across the two arms must be observable on both, under each arm's own stopping rule.
 - Quote each number from the output that computed it.
+- Each arm's output, the script and the results go in a durable folder outside both arms: the main
+  checkout's `logs/` folder (git-ignored) or an evidence folder, never `/tmp`, which a reboot wipes.
 
 ## 3. Remove the workspace once the verdict is written
 

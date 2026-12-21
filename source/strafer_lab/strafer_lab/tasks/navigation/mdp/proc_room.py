@@ -251,6 +251,15 @@ class PlacementCfg:
             nearest free cell before the flood. ``_gpu_bfs`` marks its seed
             reachable whether or not the cell is free, so without this a blocked
             centre seeds reachability from inside an obstacle.
+        corner_rule_flood: Flood the solvability BFS with the planner's moves: a
+            diagonal step only where at least one of the two orthogonal cells
+            beside it is free, A*'s corner rule. From a free seed (which
+            ``relocate_blocked_bfs_seed`` provides) the flood then reaches exactly
+            the seed's 4-connected component, within which A* plans between any
+            two cells; the plain 3x3 dilation also crosses a diagonal gap between
+            two blocked cells, which A* refuses, so a spawn point behind one has
+            no plan to the rest of the room. The health sink's component
+            labeller follows the same rule.
         furniture_aabb_reject: Reject a furniture candidate whose footprint AABB
             interpenetrates an already-placed furniture piece, instead of the
             extent-blind fixed-distance test. The fixed test lets large footprints
@@ -279,6 +288,7 @@ class PlacementCfg:
     column_seed_clearance: float = BFS_SEED_CLEARANCE
     column_radius_max: float = 2.5
     relocate_blocked_bfs_seed: bool = False
+    corner_rule_flood: bool = False
     furniture_aabb_reject: bool = False
     compounds: tuple[CompoundCfg, ...] = ()
     compound_prob: float = 0.0
@@ -667,13 +677,55 @@ def _erode_reachable(reachable: torch.Tensor, cells: int) -> torch.Tensor:
     return eroded.squeeze(1) < 0.5
 
 
-def _gpu_bfs(free_space: torch.Tensor, start_cells: torch.Tensor, max_iterations: int = 200) -> torch.Tensor:
+def _corner_rule_vias(free: torch.Tensor) -> list[tuple[int, int, torch.Tensor]]:
+    """Per diagonal offset (dr, dc), where a step from cell (i + dr, j + dc) into (i, j) obeys A*'s corner rule.
+
+    The rule (``planner.py``'s neighbour expansion) lets a diagonal step through only where at least one of the two
+    orthogonal cells beside it, (i + dr, j) and (i, j + dc), is free. Off the grid counts as blocked.
+
+    Args:
+        free: (B, 1, Gx, Gy) float — 1 = passable.
+    """
+    Gx, Gy = free.shape[-2:]
+    padded = F.pad(free, (1, 1, 1, 1))
+    vias = []
+    for dr in (1, -1):
+        for dc in (1, -1):
+            beside_row = padded[..., 1 + dr:1 + dr + Gx, 1:1 + Gy]
+            beside_col = padded[..., 1:1 + Gx, 1 + dc:1 + dc + Gy]
+            vias.append((dr, dc, torch.maximum(beside_row, beside_col)))
+    return vias
+
+
+def _corner_rule_dilate(values: torch.Tensor, vias: list[tuple[int, int, torch.Tensor]]) -> torch.Tensor:
+    """The largest value over each cell and the neighbours A* can step from: the four orthogonal ones, and each
+    diagonal one where ``vias`` allows the step.
+
+    Args:
+        values: (B, 1, Gx, Gy) float, non-negative.
+        vias: ``_corner_rule_vias`` of the free mask the steps are taken on.
+    """
+    Gx, Gy = values.shape[-2:]
+    padded = F.pad(values, (1, 1, 1, 1))
+    out = values
+    for dr, dc in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+        out = torch.maximum(out, padded[..., 1 + dr:1 + dr + Gx, 1 + dc:1 + dc + Gy])
+    for dr, dc, via in vias:
+        out = torch.maximum(out, padded[..., 1 + dr:1 + dr + Gx, 1 + dc:1 + dc + Gy] * via)
+    return out
+
+
+def _gpu_bfs(
+    free_space: torch.Tensor, start_cells: torch.Tensor, max_iterations: int = 200, corner_rule: bool = False
+) -> torch.Tensor:
     """Parallel BFS via iterative morphological dilation.
 
     Args:
         free_space: (B, Gx, Gy) bool — True = passable.
         start_cells: (B, 2) int — (row, col) of BFS seed.
         max_iterations: Max wavefront expansion steps.
+        corner_rule: Step diagonally only as A* does (``PlacementCfg.corner_rule_flood``), so the flood is the seed's
+            4-connected component; otherwise each step is a 3x3 dilation.
 
     Returns:
         reachable: (B, Gx, Gy) bool — True = reachable from start.
@@ -687,9 +739,13 @@ def _gpu_bfs(free_space: torch.Tensor, start_cells: torch.Tensor, max_iterations
     c = start_cells[:, 1].clamp(0, Gy - 1)
     reachable[torch.arange(B, device=device), 0, r, c] = 1.0
     free = free_space.unsqueeze(1).float()
+    vias = _corner_rule_vias(free) if corner_rule else None
 
     for _ in range(max_iterations):
-        expanded = F.max_pool2d(reachable, kernel_size=3, stride=1, padding=1)
+        if corner_rule:
+            expanded = _corner_rule_dilate(reachable, vias)
+        else:
+            expanded = F.max_pool2d(reachable, kernel_size=3, stride=1, padding=1)
         new_cells = expanded * free * (1.0 - reachable)
         if new_cells.sum() == 0:
             break
@@ -699,19 +755,21 @@ def _gpu_bfs(free_space: torch.Tensor, start_cells: torch.Tensor, max_iterations
 
 
 def _free_space_components(
-    free_space: torch.Tensor, max_iterations: int = 200
+    free_space: torch.Tensor, max_iterations: int = 200, corner_rule: bool = False
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Label free-space connected components by iterative max-propagation.
 
     Each free cell starts as its own flat index and repeatedly takes the largest
-    label in its 8-neighbourhood, so surviving labels are component maxima. The
-    3x3 kernel is ``_gpu_bfs``'s, so a component here is exactly a set the BFS
-    could flood. Consumes no randomness.
+    label in its neighbourhood, so surviving labels are component maxima. The
+    neighbourhood is ``_gpu_bfs``'s for the same ``corner_rule``: the 3x3 one
+    (8-connected components), or A*'s corner-rule steps (4-connected ones). So a
+    component here is exactly a set the BFS could flood. Consumes no randomness.
 
     Args:
         free_space: (B, Gx, Gy) bool — True = passable after inflation.
         max_iterations: Propagation steps; a component converges in its own
             geodesic length.
+        corner_rule: Propagate along A*'s steps, as ``_gpu_bfs`` does with it.
 
     Returns:
         count: (B,) long — components per env (0 where nothing is free).
@@ -724,8 +782,12 @@ def _free_space_components(
         1, Gx * Gy + 1, device=free_space.device, dtype=torch.float32
     ).view(1, 1, Gx, Gy)
     labels = seed * free
+    vias = _corner_rule_vias(free) if corner_rule else None
     for _ in range(max_iterations):
-        grown = F.max_pool2d(labels, kernel_size=3, stride=1, padding=1) * free
+        if corner_rule:
+            grown = _corner_rule_dilate(labels, vias) * free
+        else:
+            grown = F.max_pool2d(labels, kernel_size=3, stride=1, padding=1) * free
         if torch.equal(grown, labels):
             break
         labels = grown
@@ -1067,6 +1129,7 @@ def generate_proc_room(
     column_slots: tuple[int, ...] = ()
     clut_seq_columns = clut_seq
     relocate_seed = False
+    corner_rule = False
     reject_furn_overlap = False
     compounds: tuple[CompoundCfg, ...] = ()
     compound_prob = 0.0
@@ -1078,6 +1141,7 @@ def generate_proc_room(
         if placement.park_rank is not None:
             park_rank = placement.park_rank
         relocate_seed = placement.relocate_blocked_bfs_seed
+        corner_rule = placement.corner_rule_flood
         reject_furn_overlap = placement.furniture_aabb_reject
         compounds = placement.compounds
         compound_prob = placement.compound_prob
@@ -1482,7 +1546,7 @@ def generate_proc_room(
     if relocate_seed:
         start_cells, moved = _relocate_blocked_seeds(free_space, center_cells)
         seed_relocations = seed_relocations + moved.sum()
-    reachable = _gpu_bfs(free_space, start_cells)
+    reachable = _gpu_bfs(free_space, start_cells, corner_rule=corner_rule)
 
     # Check reachable count per env
     reachable_count = reachable.view(B, -1).sum(dim=-1)  # (B,)
@@ -1513,7 +1577,7 @@ def generate_proc_room(
             if relocate_seed:
                 start_cells, moved = _relocate_blocked_seeds(free_space, center_cells)
                 seed_relocations = seed_relocations + moved.sum()
-            reachable = _gpu_bfs(free_space, start_cells)
+            reachable = _gpu_bfs(free_space, start_cells, corner_rule=corner_rule)
             reachable_count = reachable.view(B, -1).sum(dim=-1)
             failed = reachable_count < MIN_REACHABLE_CELLS
             ladder_passes += 1
@@ -1571,7 +1635,7 @@ def generate_proc_room(
             {s for comp in compounds for s in comp.members}
         )
         parked = placed_mask & ~active_mask
-        n_components, largest_share = _free_space_components(free_space)
+        n_components, largest_share = _free_space_components(free_space, corner_rule=corner_rule)
         health_sink.update({
             "envs": B,
             "column_phase_fired": n_column_promotions,
@@ -1594,9 +1658,11 @@ def generate_proc_room(
             "bfs_seed_relocated": int(seed_relocations),
             "spawn_count_min": int(spawn_count.min()),
             # Free-space fragmentation. Spawn, goal and subgoal all draw from the
-            # BFS component, so a fragmented room stays self-consistent — these
-            # measure the split, they do not police it. Sums over the batch;
-            # divide by "envs" for the per-room mean.
+            # flood's component, which the labeller counts the way the flood steps;
+            # under ``corner_rule_flood`` every pair in it plans, under the 3x3 flood
+            # a pair across a blocked diagonal does not. These measure the split,
+            # they do not police it. Sums over the batch; divide by "envs" for the
+            # per-room mean.
             "free_components": int(n_components.sum()),
             "free_multi_component_envs": int((n_components > 1).sum()),
             "free_largest_share_sum": float(largest_share.double().sum()),

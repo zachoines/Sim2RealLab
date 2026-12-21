@@ -21,7 +21,9 @@ from types import SimpleNamespace
 import pytest
 import torch
 
+from strafer_lab.tasks.navigation import strafer_env_cfg as _env_cfg
 from strafer_lab.tasks.navigation.mdp import proc_room as _proc_room
+from strafer_lab.tasks.navigation.mdp.commands import _PROC_ROOM_GRID_ORIGIN
 from strafer_lab.tasks.navigation.mdp.proc_room import (
     BFS_SEED_CLEARANCE,
     CLUTTER_SLOTS,
@@ -43,6 +45,7 @@ from strafer_lab.tasks.navigation.mdp.proc_room import (
     column_protected_park_rank,
     generate_proc_room,
 )
+from strafer_lab.tasks.navigation.path_planner import PathPlanningError, plan_path
 
 
 class _CaptureEntity:
@@ -556,6 +559,153 @@ def test_health_sink_reports_free_space_fragmentation():
     )
     assert 0.0 < sink["free_largest_share_min"] <= 1.0
     assert sink["free_largest_share_sum"] <= sink["envs"]
+
+
+# ---------------------------------------------------------------------------
+# The corner-rule flood (PlacementCfg.corner_rule_flood)
+# ---------------------------------------------------------------------------
+
+_CORNER_RULE = PlacementCfg(relocate_blocked_bfs_seed=True, corner_rule_flood=True)
+_FOUR_STEPS = ((1, 0), (-1, 0), (0, 1), (0, -1))
+
+
+def _four_connected_from(free, seed):
+    """The cells orthogonal steps reach from ``seed`` on one grid, the seed counted free as the flood counts it."""
+    grid = free.clone()
+    grid[seed] = True
+    reached = torch.zeros_like(grid)
+    reached[seed] = True
+    frontier = [seed]
+    while frontier:
+        r, c = frontier.pop()
+        for dr, dc in _FOUR_STEPS:
+            rr, cc = r + dr, c + dc
+            if 0 <= rr < grid.shape[0] and 0 <= cc < grid.shape[1] and grid[rr, cc] and not reached[rr, cc]:
+                reached[rr, cc] = True
+                frontier.append((rr, cc))
+    return reached
+
+
+def _four_connected_count(free):
+    """The 4-connected components of one grid's free cells, by repeated orthogonal floods."""
+    left, count = free.clone(), 0
+    while left.any():
+        seed = tuple(int(v) for v in left.nonzero()[0])
+        left &= ~_four_connected_from(left, seed)
+        count += 1
+    return count
+
+
+def _random_grids(seed, num_envs=8):
+    gen = torch.Generator().manual_seed(seed)
+    grids = torch.cat([torch.rand(num_envs, GRID_SIZE, GRID_SIZE, generator=gen) > t for t in (0.3, 0.45, 0.55)])
+    seeds = torch.randint(0, GRID_SIZE, (grids.shape[0], 2), generator=gen)
+    return grids, seeds
+
+
+def test_corner_rule_flood_is_the_seeds_four_connected_component():
+    """With A*'s corner rule a diagonal step adds nothing an orthogonal path does not reach, so the flood is the seed's
+    4-connected component: the set within which A* plans between any two cells. Random seeds, some blocked."""
+    grids, seeds = _random_grids(20261220)
+    reached = _proc_room._gpu_bfs(grids, seeds, corner_rule=True)
+    for b in range(grids.shape[0]):
+        seed = (int(seeds[b, 0]), int(seeds[b, 1]))
+        assert torch.equal(reached[b], _four_connected_from(grids[b], seed)), f"grid {b}"
+
+
+def test_corner_rule_flood_steps_diagonally_only_past_a_free_orthogonal_cell():
+    """Two free cells meeting at a corner: the 3x3 flood crosses whether or not a cell beside the step is free, the
+    corner-rule flood only where one is, as A* steps."""
+    grid = torch.zeros(2, GRID_SIZE, GRID_SIZE, dtype=torch.bool)
+    grid[:, 2, 2] = True
+    grid[:, 3, 3] = True
+    grid[1, 2, 3] = True  # env 1: one orthogonal cell beside the step is free
+    seeds = torch.tensor([[2, 2], [2, 2]])
+    flood_3x3 = _proc_room._gpu_bfs(grid, seeds)
+    corner = _proc_room._gpu_bfs(grid, seeds, corner_rule=True)
+    assert flood_3x3[:, 3, 3].tolist() == [True, True]
+    assert corner[:, 3, 3].tolist() == [False, True]
+    # In one pass, so the step is the diagonal one, not the orthogonal path through (2, 3): a 4-neighbour kernel, or a
+    # rule that wants both orthogonal cells free, reaches the same set in more passes and fails here.
+    one_pass = _proc_room._gpu_bfs(grid, seeds, max_iterations=1, corner_rule=True)
+    assert one_pass[:, 3, 3].tolist() == [False, True]
+
+
+def test_corner_rule_components_are_four_connected():
+    """With the corner rule the labeller counts 4-connected components, the sets the corner-rule flood fills."""
+    grid = torch.zeros(1, GRID_SIZE, GRID_SIZE, dtype=torch.bool)
+    grid[0, 1:3, 1:3] = True
+    grid[0, 3:5, 3:5] = True  # touches the first block only at (2,2)-(3,3)
+    assert _free_space_components(grid, corner_rule=True)[0].tolist() == [2]
+    grids, _ = _random_grids(20261221, num_envs=2)
+    count, _ = _free_space_components(grids, corner_rule=True)
+    assert count.tolist() == [_four_connected_count(grids[b]) for b in range(grids.shape[0])]
+
+
+def test_corner_rule_flood_partitions_the_corner_rule_components():
+    """The corner-rule flood fills exactly one corner-rule component: subtract it and the count drops by one."""
+    env, _ = _run(num_envs=64, difficulty=7, **_ENCLOSED_KW, placement=_CORNER_RULE)
+    free = env._proc_room_free_space
+    zeros = torch.zeros(free.shape[0])
+    seeds, _ = _relocate_blocked_seeds(free, torch.stack(_xy_to_grid(zeros, zeros), dim=-1))
+    reachable = _proc_room._gpu_bfs(free, seeds, corner_rule=True)
+    count_all, _ = _free_space_components(free, corner_rule=True)
+    count_rest, _ = _free_space_components(free & ~reachable, corner_rule=True)
+    assert torch.equal(count_rest, count_all - 1)
+
+
+def _unplannable_pool_pairs(placement, seed=20261220, num_envs=32, targets=16):
+    """Pairs (the pool's first point, up to ``targets`` others) A* cannot plan, over one batch of enclosed rooms."""
+    env, _ = _run(seed=seed, num_envs=num_envs, difficulty=7, **_ENCLOSED_KW, placement=placement)
+    failures = 0
+    for b in range(num_envs):
+        pool = env._proc_room_spawn_pts[b, : int(env._proc_room_spawn_count[b])].numpy()
+        step = max(1, (len(pool) - 1) // targets)
+        for goal in pool[1:][::step][:targets]:
+            try:
+                plan_path(pool[0], goal, env._proc_room_free_space[b].numpy(), grid_res=GRID_RES,
+                          grid_origin_xy=_PROC_ROOM_GRID_ORIGIN, discretization_m=0.05)
+            except PathPlanningError:
+                failures += 1
+    return failures
+
+
+def test_every_pair_the_corner_rule_flood_joins_plans():
+    """The 3x3 flood puts cells A* cannot reach into the spawn pool, so some pool pairs have no plan; the corner-rule
+    flood's pool plans between every pair. On a batch whose ladder runs, so the ladder's flood makes the pool."""
+    flood_3x3 = PlacementCfg(relocate_blocked_bfs_seed=True)
+    assert _unplannable_pool_pairs(flood_3x3) > 0, "no unplannable pair under the 3x3 flood: the batch shows nothing"
+    assert _unplannable_pool_pairs(_CORNER_RULE) == 0
+
+
+@pytest.mark.parametrize("seed", (7, 8))
+def test_a_room_with_no_ladder_pass_plans_every_pool_pair(seed):
+    """One room, no ladder pass, so the generator's first flood makes the pool: it follows the field too."""
+    sink = {}
+    _run(seed=seed, num_envs=1, difficulty=7, health_sink=sink, **_ENCLOSED_KW, placement=_CORNER_RULE)
+    assert sink["ladder_passes"] == 0
+    flood_3x3 = PlacementCfg(relocate_blocked_bfs_seed=True)
+    assert _unplannable_pool_pairs(flood_3x3, seed=seed, num_envs=1, targets=64) > 0, "the room shows nothing"
+    assert _unplannable_pool_pairs(_CORNER_RULE, seed=seed, num_envs=1, targets=64) == 0
+
+
+def test_only_the_enclosed_placement_floods_by_the_corner_rule():
+    """Off by default; on in the enclosed room's placement; the open-top room's term passes no placement."""
+    assert PlacementCfg().corner_rule_flood is False
+    assert _env_cfg._ENCLOSED_PLACEMENT.corner_rule_flood is True
+    assert _env_cfg._GENERATE_PROC_ROOM_ENCLOSED.params["placement"] == _env_cfg._ENCLOSED_PLACEMENT
+    assert "placement" not in _env_cfg._GENERATE_PROC_ROOM.params
+
+
+def test_health_sink_counts_corner_rule_components_under_the_corner_rule():
+    sink = {}
+    env, _ = _run(num_envs=64, difficulty=7, health_sink=sink, **{**_ENCLOSED_KW, "span_max": 4.0},
+                  placement=PlacementCfg(relocate_blocked_bfs_seed=True, corner_rule_flood=True,
+                                         column_prob=1.0, column_count=2))
+    count, share = _free_space_components(env._proc_room_free_space, corner_rule=True)
+    assert sink["free_components"] == int(count.sum())
+    assert sink["free_multi_component_envs"] == int((count > 1).sum())
+    assert sink["free_largest_share_sum"] == pytest.approx(float(share.sum()))
 
 
 # ---------------------------------------------------------------------------

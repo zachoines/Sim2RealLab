@@ -297,6 +297,30 @@ class TestGuard1Attribution(GuardCase):
         self.passed("echo 'Refs: none' | tee -a clean.md && git commit -F clean.md", cwd=self.tmp)
         self.passed("echo 'fix: y' >> not-yet-there.md && git commit -F not-yet-there.md", cwd=self.tmp)
 
+    def test_a_file_rewritten_by_a_write_the_guard_does_not_model_is_unreadable(self):
+        # clean.md stands for a message file left from an earlier commit; each command rewrites it first.
+        top = tempfile.mkdtemp(dir=self.tmp)
+        for rel, text in (("msg.md", "fix: y\n"), (os.path.join("new", "msg.md"), "fix: y\n\n%s\n" % CO_AUTHOR)):
+            os.makedirs(os.path.dirname(os.path.join(top, rel)), exist_ok=True)
+            with open(os.path.join(top, rel), "w") as fh:
+                fh.write(text)
+        for command, cwd in (
+                ("{ echo 'fix: y'; echo; echo '%s'; } > clean.md && git commit -F clean.md" % CO_AUTHOR, self.tmp),
+                ("(echo 'fix: y'; echo; echo '%s') > clean.md && git commit -F clean.md" % CO_AUTHOR, self.tmp),
+                ("for l in 'fix: y' '' '%s'; do echo \"$l\"; done > clean.md && git commit -F clean.md" % CO_AUTHOR,
+                 self.tmp),
+                ("cp dirty.md clean.md && git commit -F clean.md", self.tmp),
+                ("mv dirty.md clean.md; git commit -F clean.md", self.tmp),
+                ("install -m 644 dirty.md clean.md && git commit -F clean.md", self.tmp),
+                ("ln -sf dirty.md clean.md && git commit -F clean.md", self.tmp),
+                ("cp new/msg.md . && git commit -F msg.md", top),
+                ("cp -t . new/msg.md && git commit -F msg.md", top)):
+            err = self.refused(command, 1, cwd=cwd)
+            self.assertIn("cannot read", err, command)
+            self.assertIn("write the file in one command and pass it in the next", err, command)
+        self.passed("cp clean.md backup.md && git commit -F clean.md", cwd=self.tmp)
+        self.passed("cp dirty.md elsewhere.md && git commit -F clean.md", cwd=self.tmp)
+
     def test_trailer_option_and_reused_messages(self):
         self.refused('git commit -m "fix: y" --trailer "%s"' % CO_AUTHOR, 1)
         self.refused("git commit --amend -C dirty", 1, cwd=self.repo)

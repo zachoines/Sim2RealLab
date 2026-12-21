@@ -735,6 +735,38 @@ def record_writes(cmd, state, argv):
             if p is not None:
                 old = kept_text(state, p) if append else ""
                 state.vfs[p] = None if text is None or old is None else old + text
+    if argv and basename(argv[0]) in ("cp", "mv", "ln", "install"):
+        record_copies(argv, state)
+
+
+COPY_VALUES = {"-t", "--target-directory", "-S", "--suffix", "-m", "--mode", "-o", "--owner", "-g", "--group"}
+
+
+def record_copies(argv, state):
+    """cp, mv, ln and install write files the guard does not model: each destination is unreadable, and so
+    is the file of each source's name in the target folder."""
+    ops, target, i = [], None, 1
+    while i < len(argv):
+        a = argv[i]
+        if a == "--":
+            ops += argv[i + 1:]
+            break
+        if a.startswith("--target-directory="):
+            target = a.split("=", 1)[1]
+        elif a in COPY_VALUES:
+            if a in ("-t", "--target-directory") and i + 1 < len(argv):
+                target = argv[i + 1]
+            i += 2
+            continue
+        elif not a.startswith("-"):
+            ops.append(a)
+        i += 1
+    if target is None and ops:
+        target, ops = ops[-1], ops[:-1]
+    for dest in ([target] + [os.path.join(target, basename(o)) for o in ops]) if target else []:
+        p = state.path(dest)
+        if p is not None:
+            state.vfs[p] = None
 
 
 def analyze(cmd, state):
@@ -761,6 +793,8 @@ def analyze(cmd, state):
     if len(words) > 1 and words[0].value in ("for", "select"):
         unresolve(words[1].value, state)
     if not words or words[0].value in NOT_COMMANDS:
+        # A group's, a subshell's or a loop's redirection writes text the guard does not follow.
+        record_writes(cmd, state, [])
         return
     values = [w.value for w in words]
     if all(is_assign(v) for v in values):

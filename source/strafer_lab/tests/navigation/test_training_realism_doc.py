@@ -1083,7 +1083,7 @@ ANCHORS = {
     "d555_sensor.py#L111": "def stereo_validity",
     "observations.py#L47": "def reduce_depth_to_policy_grid", "d555_cfg.py#L150": "focal_length=",
     "composed_env_cfg.py#L604": "num_rerenders_on_reset = 1", "planner.py#L251": "def perturb_waypoints(",
-    "proc_room.py#L1052": "def generate_proc_room", "sim_real_cfg.py#L884": "IDEAL_SIM_CONTRACT",
+    "proc_room.py#L1072": "def generate_proc_room", "sim_real_cfg.py#L884": "IDEAL_SIM_CONTRACT",
 }
 
 

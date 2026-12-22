@@ -14,6 +14,7 @@ No Kit / GPU. Run with the pure-Python lab tests.
 """
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import math
 from types import SimpleNamespace
@@ -31,6 +32,7 @@ from strafer_lab.tasks.navigation.mdp.proc_room import (
     FURNITURE_SLOTS,
     GRID_RES,
     GRID_SIZE,
+    MID_ROOM_FURNITURE_WALL_CLEARANCE,
     OBJECT_SIZES,
     WALL_SLOTS,
     CompoundCfg,
@@ -288,6 +290,11 @@ def test_unsolvable_rooms_strip_to_the_perimeter_and_stay_solvable():
         {"column_slots": (20,)},
         {"column_seed_clearance": BFS_SEED_CLEARANCE - 0.01},
         {"column_radius_max": 0.4},
+        {"mid_room_furniture_prob": 1.5},
+        {"mid_room_furniture_prob": -0.1},
+        {"mid_room_furniture_prob": float("nan")},
+        {"mid_room_furniture_prob": True},
+        {"mid_room_furniture_prob": "0.5"},
     ),
 )
 def test_placement_cfg_rejects_an_unsound_lever(kwargs):
@@ -887,6 +894,133 @@ def test_placement_cfg_rejects_compounds_sharing_a_member():
 def test_compound_cfg_accepts_the_shipped_shapes():
     CompoundCfg(members=(22, 23), offsets=((-0.4, 0.15), (0.4, 0.15)))
     PlacementCfg(park_rank=_COMPOUND_RANK, compounds=(_WARDROBE,), compound_prob=1.0)
+
+
+# ---------------------------------------------------------------------------
+# Mid-room furniture
+# ---------------------------------------------------------------------------
+
+
+def _mid_room(q):
+    return dataclasses.replace(_env_cfg._ENCLOSED_PLACEMENT, mid_room_furniture_prob=q)
+
+
+def _room_half_extents(poses, active, b):
+    """The room's half spans from its perimeter walls: the vertical walls stand at x = ±w/2, the horizontal at
+    y = ±h/2."""
+    half_w = half_h = 0.0
+    for slot in WALL_SLOTS:
+        if active[b, slot]:
+            if abs(math.sin(_yaw_of(poses, b, slot))) > 0.5:
+                half_w = max(half_w, abs(poses[b, slot, 0].item()))
+            else:
+                half_h = max(half_h, abs(poses[b, slot, 1].item()))
+    return half_w, half_h
+
+
+def _furniture_wall_clearances(env, entities):
+    """Each placed furniture piece's rotated footprint's distance to the nearest wall's inner face, with its yaw."""
+    poses, active = entities["room_primitives"].body_poses, env._proc_room_active_mask
+    out = []
+    for b in range(poses.shape[0]):
+        half_w, half_h = _room_half_extents(poses, active, b)
+        for slot in FURNITURE_SLOTS:
+            if active[b, slot]:
+                yaw = _yaw_of(poses, b, slot)
+                hx, hy = _rotated_aabb_half_extents(OBJECT_SIZES[slot, 0].item(), OBJECT_SIZES[slot, 1].item(), yaw)
+                face = min(half_w - 0.075 - abs(poses[b, slot, 0].item()) - hx,
+                           half_h - 0.075 - abs(poses[b, slot, 1].item()) - hy)
+                out.append((face, yaw))
+    return out
+
+
+@pytest.mark.parametrize("difficulty", (1, 4, 7))
+def test_mid_room_furniture_unset_or_at_zero_draws_nothing(difficulty):
+    """Unset or at 0 the lever draws no coin, so the room and the stream are the enclosed placement's."""
+    base = _digest(*_run(num_envs=16, difficulty=difficulty, placement=_env_cfg._ENCLOSED_PLACEMENT, **_ENCLOSED_KW))
+    assert _digest(*_run(num_envs=16, difficulty=difficulty, placement=_mid_room(0.0), **_ENCLOSED_KW)) == base
+
+
+def test_mid_room_furniture_draws_no_coin_on_the_open_field():
+    """Open-field levels already scatter furniture at a random yaw; the lever leaves them, and their stream, alone."""
+    base = _digest(*_run(num_envs=16, difficulty=1, placement=_env_cfg._ENCLOSED_PLACEMENT, **_ENCLOSED_KW))
+    assert _digest(*_run(num_envs=16, difficulty=1, placement=_mid_room(0.5), **_ENCLOSED_KW)) == base
+
+
+def test_mid_room_furniture_keeps_its_footprint_off_every_wall_at_any_yaw():
+    """At 1 every placed piece stands mid-room: its rotated footprint at least the clearance off every wall face,
+    at yaws other than the four wall-flush ones."""
+    clearances = _furniture_wall_clearances(*_run(num_envs=64, difficulty=7, placement=_mid_room(1.0),
+                                                  **_ENCLOSED_KW))
+    assert len(clearances) > 64
+    assert min(face for face, _ in clearances) >= MID_ROOM_FURNITURE_WALL_CLEARANCE - 1e-5
+    off_axis = [yaw for _, yaw in clearances if abs(math.sin(2.0 * yaw)) > 0.1]
+    assert len(off_axis) > len(clearances) // 2
+
+
+def test_without_the_lever_furniture_stands_flush_against_a_wall():
+    clearances = _furniture_wall_clearances(*_run(num_envs=64, difficulty=7, placement=_env_cfg._ENCLOSED_PLACEMENT,
+                                                  **_ENCLOSED_KW))
+    assert clearances and max(abs(face) for face, _ in clearances) < 1e-5
+
+
+def test_mid_room_furniture_is_a_coin_per_piece():
+    """One coin per piece. At level 3 each walled room attempts two pieces with no clutter, and a wall-flush piece
+    always seats, so the coins that chose mid-room are the pieces placed mid-room plus the pieces left unplaced (the
+    ladder parks none, checked). Over 2,048 pieces their share lies within an alpha = 1e-6 band of q (half-width
+    0.050); a true share 0.1 away from q falls inside it with probability below 1e-5."""
+    q, num_envs = 0.3, 1024
+    sink = {}
+    env, entities = _run(seed=20261222, num_envs=num_envs, difficulty=3, placement=_mid_room(q), health_sink=sink,
+                         **_ENCLOSED_KW)
+    clearances = _furniture_wall_clearances(env, entities)
+    n = 2 * num_envs
+    mid = sum(face >= MID_ROOM_FURNITURE_WALL_CLEARANCE - 1e-5 for face, _ in clearances)
+    flush = sum(abs(face) < 1e-5 for face, _ in clearances)
+    assert mid + flush == len(clearances) == sink["placed_furniture"] and sink["parked_furniture"] == 0
+    heads = mid + (n - len(clearances))
+    assert abs(heads / n - q) <= 4.891638 * math.sqrt(q * (1 - q) / n), (heads, mid, n)
+
+
+def test_mid_room_furniture_does_not_interpenetrate_placed_furniture():
+    """The overlap reject applies to mid-room pieces: no two placed pieces' rotated footprints overlap."""
+    env, entities = _run(num_envs=64, difficulty=7, placement=_mid_room(1.0), **_ENCLOSED_KW)
+    poses, active = entities["room_primitives"].body_poses, env._proc_room_active_mask
+    for b in range(poses.shape[0]):
+        boxes = []
+        for slot in FURNITURE_SLOTS:
+            if active[b, slot]:
+                hx, hy = _rotated_aabb_half_extents(OBJECT_SIZES[slot, 0].item(), OBJECT_SIZES[slot, 1].item(),
+                                                    _yaw_of(poses, b, slot))
+                boxes.append((poses[b, slot, 0].item(), poses[b, slot, 1].item(), hx, hy))
+        for i, (x1, y1, hx1, hy1) in enumerate(boxes):
+            for x2, y2, hx2, hy2 in boxes[i + 1:]:
+                assert not (abs(x1 - x2) < hx1 + hx2 - 2e-3 and abs(y1 - y2) < hy1 + hy2 - 2e-3), (b, x1, y1)
+
+
+def test_mid_room_furniture_clears_the_bfs_seed():
+    """No mid-room footprint comes within the seed clearance of the room centre, where the flood starts."""
+    env, entities = _run(num_envs=64, difficulty=7, placement=_mid_room(1.0), **_ENCLOSED_KW)
+    poses, active = entities["room_primitives"].body_poses, env._proc_room_active_mask
+    gaps = []
+    for b in range(poses.shape[0]):
+        for slot in FURNITURE_SLOTS:
+            if active[b, slot]:
+                hx, hy = _rotated_aabb_half_extents(OBJECT_SIZES[slot, 0].item(), OBJECT_SIZES[slot, 1].item(),
+                                                    _yaw_of(poses, b, slot))
+                gaps.append(math.hypot(poses[b, slot, 0].item(), poses[b, slot, 1].item()) - math.hypot(hx, hy))
+    assert gaps and min(gaps) >= BFS_SEED_CLEARANCE - 1e-5
+
+
+def test_mid_room_furniture_rooms_stay_solvable():
+    sink = {}
+    _run(num_envs=64, difficulty=7, placement=_mid_room(1.0), health_sink=sink, **_ENCLOSED_KW)
+    assert sink["bfs_failed"] == 0 and sink["placed_furniture"] > 64
+
+
+def test_the_enclosed_placement_leaves_mid_room_furniture_unset():
+    assert PlacementCfg().mid_room_furniture_prob is None
+    assert _env_cfg._ENCLOSED_PLACEMENT.mid_room_furniture_prob is None
 
 
 @pytest.fixture(autouse=True)

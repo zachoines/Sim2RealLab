@@ -6,9 +6,9 @@
 The vanilla sweep runs the defaults and the enclosed-room sweep the enclosed room's arguments, both on full resets
 of envs at the origin, with no health sink. Neither reaches: the compound catalogue (the seat and the phase), a
 call on an env without curriculum difficulty, the enclosed room's arguments at levels 0-3, non-zero env origins
-with partial resets, the health sink, custom furniture and clutter sequences, the column phase's early exit, and
-the robot pool's fallback to the shared pool. Each case below drives one of them and pins one digest per seed of the
-generator's output, its health sink where one is passed, and its RNG stream position.
+with partial resets, the health sink, custom furniture and clutter sequences, the column phase's early exit, the
+robot pool's fallback to the shared pool, and the mid-room furniture lever. Each case below drives one of them and
+pins one digest per seed of the generator's output, its health sink where one is passed, and its RNG stream position.
 
 A diff is a change to the generator, not a test to update.
 
@@ -16,6 +16,7 @@ No Kit, no GPU. Run with the pure-Python lab tests.
 """
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import math
 from types import SimpleNamespace
@@ -101,6 +102,10 @@ def _unseatable_compound_placement():
         compound_prob=1.0,
         compounds=(m.CompoundCfg(members=(22, 23), offsets=((-2.2, 0.15), (2.2, 0.15))),),
     )
+
+
+def _mid_room(q):
+    return dataclasses.replace(_env_cfg._ENCLOSED_PLACEMENT, mid_room_furniture_prob=q)
 
 
 def _custom_sequences(**columns):
@@ -197,6 +202,14 @@ CASES = {
         (20339291,), 8, _ALL8, 7, _zero_origins,
         lambda: {**_enclosed()(), "placement": _compound_placement(), "span_max": 4.0, "max_span_sum": 8.0}, True,
     ),
+    "mid-room": (
+        (20386805, 20394724), 8, _ALL8, 7, _zero_origins, lambda: {**_enclosed()(), "placement": _mid_room(0.3)},
+        False,
+    ),
+    "mid-room-all-sink": (
+        (20402643,), 8, _ALL8, (4, 5, 6, 7, 7, 6, 5, 4), _zero_origins,
+        lambda: {**_enclosed()(), "placement": _mid_room(1.0)}, True,
+    ),
 }
 
 
@@ -292,6 +305,9 @@ _SWEEP_GOLDEN = {
     "robot-pool-fallback-mixed-s20331372": "34bef3ed7660d15fcb3764cb00a2bce8a51d3270307d85fb46437401ffc54d80",
     "no-difficulty-negative-budgets-s20307615": "7cac94f71084b9e76963b38332779718ec6c9c127cbac738b2ca9d546bb947c1",
     "sink-enclosed-compound-s20339291": "cf43834efbbaa5a22d52ea6b95ffd6d4a0474e16c7d6c7cfb63c235baab01993",
+    "mid-room-s20386805": "6a79958e0849442b2ac8a14aaf233ff957fce9e82d2efcaf212087012b057c2a",
+    "mid-room-s20394724": "3887306598e7ffae99de0c46d9c0c202fa265fb5ced9b977546a8e6247b472a0",
+    "mid-room-all-sink-s20402643": "6481ac0edc1b40ffc41e350e1c2520da71c8930009f079084d4ce66f04d46324",
 }
 
 
@@ -349,6 +365,13 @@ def test_each_case_reaches_its_branch():
     env = _run_case(_proc_room, seeds[0], n, calls, difficulty, origins, make_params, False)[0]
     placed = env._proc_room_active_mask
     assert not bool(placed[:, _proc_room.FURNITURE_SLOTS].any()) and not bool(placed[:, _proc_room.CLUTTER_SLOTS].any())
+
+    for name in ("mid-room", "mid-room-all-sink"):  # furniture at yaws no wall-flush piece takes
+        seeds, n, calls, difficulty, origins, make_params, _ = CASES[name]
+        env, outputs = _run_case(_proc_room, seeds[0], n, calls, difficulty, origins, make_params, False)[:2]
+        poses, active = outputs[-1][0], env._proc_room_active_mask[:, _proc_room.FURNITURE_SLOTS]
+        yaw = 2.0 * torch.atan2(poses[:, _proc_room.FURNITURE_SLOTS, 5], poses[:, _proc_room.FURNITURE_SLOTS, 6])
+        assert bool((active & (torch.sin(2.0 * yaw).abs() > 0.1)).any()), name
 
     seeds, n, calls, difficulty, origins, make_params, _ = CASES["origins-partial-resets-sink"]
     assert len(calls) > 1 and any(len(c) < n for c in calls)

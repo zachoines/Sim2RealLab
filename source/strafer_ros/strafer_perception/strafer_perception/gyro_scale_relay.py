@@ -43,6 +43,9 @@ SCALED_TOPIC = "/d555/imu"
 DEVICE_INFO_SERVICE = "/d555/device_info"
 
 _WAIT_WARN_S = 30.0
+# rclpy never completes a request whose reply is lost, as when the wrapper rebuilds its
+# node and the service with it, so a request is dropped and sent again after this long.
+_REPLY_TIMEOUT_S = 5.0
 
 
 def scale_gyro(msg: Imu, factor: float) -> Imu:
@@ -68,9 +71,15 @@ def connection_of(usb_type_descriptor: str) -> str:
 
 
 def parse_librealsense_version(dpkg_version: str) -> str:
-    """The x.y.z of a Debian package version such as ``2.58.4-1jammy.20250101.000000``."""
-    match = re.match(r"(?:\d+:)?(\d+\.\d+\.\d+)", dpkg_version.strip())
-    return match.group(1) if match else "unknown"
+    """The upstream part of a Debian package version, without its epoch or Debian revision.
+
+    ``2.58.4-1jammy.20250101.000000`` reads ``2.58.4``. ``2.58.4.1-1`` reads ``2.58.4.1``,
+    which the list does not hold, so the relay refuses it and names it.
+    """
+    lines = dpkg_version.strip().splitlines()
+    version = re.sub(r"^\d+:", "", lines[0].strip()) if lines else ""
+    upstream = version.rpartition("-")[0] if "-" in version else version
+    return upstream or "unknown"
 
 
 def installed_librealsense_version() -> str:
@@ -80,7 +89,7 @@ def installed_librealsense_version() -> str:
         return "unknown"
     try:
         result = subprocess.run(
-            ["dpkg-query", "-W", "-f=${Version}", f"ros-{distro}-librealsense2"],
+            ["dpkg-query", "-W", "-f=${Version}\\n", f"ros-{distro}-librealsense2"],
             capture_output=True,
             text=True,
             timeout=10.0,
@@ -119,6 +128,7 @@ class GyroScaleRelay(Node):
         self._factor: Optional[float] = None
         self._decided = False
         self._pending = None
+        self._pending_s = 0.0
         self._waited_s = 0.0
         self._warned = False
 
@@ -135,21 +145,31 @@ class GyroScaleRelay(Node):
         )
 
     def _request_device_info(self) -> None:
-        if self._decided or self._pending is not None:
+        if self._decided:
             return
+        tick_s = self._timer.timer_period_ns / 1e9
+        self._waited_s += tick_s
+        if self._waited_s >= _WAIT_WARN_S and not self._warned:
+            self._warned = True
+            self.get_logger().warning(
+                f"No reply from {DEVICE_INFO_SERVICE} after {_WAIT_WARN_S:.0f} s; "
+                f"still publishing nothing on {SCALED_TOPIC}"
+            )
+        if self._pending is not None:
+            self._pending_s += tick_s
+            if self._pending_s < _REPLY_TIMEOUT_S:
+                return
+            self._device_info.remove_pending_request(self._pending)
+            self._pending = None
         if not self._device_info.service_is_ready():
-            self._waited_s += self._timer.timer_period_ns / 1e9
-            if self._waited_s >= _WAIT_WARN_S and not self._warned:
-                self._warned = True
-                self.get_logger().warning(
-                    f"{DEVICE_INFO_SERVICE} not available after {_WAIT_WARN_S:.0f} s; "
-                    f"still publishing nothing on {SCALED_TOPIC}"
-                )
             return
+        self._pending_s = 0.0
         self._pending = self._device_info.call_async(DeviceInfo.Request())
         self._pending.add_done_callback(self._on_device_info)
 
     def _on_device_info(self, future) -> None:
+        if future is not self._pending:
+            return  # a request already dropped as lost
         self._pending = None
         response = future.result()
         if response is None:

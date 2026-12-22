@@ -18,7 +18,7 @@ talks to these packages through ROS topics, services, and actions.
 |---|---|---|
 | `strafer_msgs` | Interface (action/srv) | Shared ROS interface types: `ExecuteMission.action`, `GetMissionStatus.srv`, `ProjectDetectionToGoalPose.srv` |
 | `strafer_driver` | Python | RoboClaw motor control, odometry, joint states, watchdog |
-| `strafer_perception` | Python | RealSense D555 `*_sync` relay (stamps passed through), depth downsampling, IMU filter, goal projection service |
+| `strafer_perception` | Python | RealSense D555 `*_sync` relay (stamps passed through), gyro scale relay, depth downsampling, IMU filter, goal projection service |
 | `strafer_description` | URDF + Python | Robot URDF, `robot_state_publisher`, TF frames |
 | `strafer_slam` | Launch / config | RTAB-Map SLAM + `depth_to_pointcloud` → `pointcloud_to_laserscan` (no custom nodes) |
 | `strafer_navigation` | Launch / config + Python | Nav2 with MPPI holonomic controller; `start_cell_planner_selector` names the planner for the navigate-to-pose BT from the robot's own costmap cell |
@@ -28,7 +28,7 @@ talks to these packages through ROS topics, services, and actions.
 Sibling packages it interacts with:
 
 - **`strafer_autonomy`** — executor calls `execute_mission` action + `get_mission_status` service + `project_detection_to_goal_pose` service. Executor also consumes streaming topics (`/d555/color/image_sync`, aligned depth, `/strafer/odom`, TF).
-- **`strafer_shared`** — all robot constants (wheel radius, velocity limits, PID values, depth clip range) are imported from `strafer_shared.constants` by `strafer_driver` and `strafer_perception`. Mecanum inverse kinematics use `strafer_shared.mecanum_kinematics`.
+- **`strafer_shared`** — all robot constants (wheel radius, velocity limits, PID values, depth clip range) are imported from `strafer_shared.constants` by `strafer_driver` and `strafer_perception`. Mecanum inverse kinematics use `strafer_shared.mecanum_kinematics`. `strafer_perception`'s `gyro_scale_relay` takes the D555 gyro's scale and the combinations it is listed for from `strafer_shared.d555_gyro_scale`.
 - **`strafer_vlm`** — not a direct consumer. The executor retrieves grounding results from the VLM service and hands bboxes to `goal_projection_node` via the `ProjectDetectionToGoalPose` service.
 
 `strafer_ros` does **not** own mission state, intent parsing, or HTTP transports. Those live in `strafer_autonomy`.
@@ -204,7 +204,7 @@ From the repo root, `make build` runs the colcon build and `make udev` installs 
 | Launch file | Starts |
 |---|---|
 | `base.launch.py` | driver + description |
-| `perception.launch.py` | base + RealSense + timestamp fixer + depth downsampler + IMU filter |
+| `perception.launch.py` | base + RealSense + timestamp fixer + gyro scale relay + depth downsampler + IMU filter |
 | `slam.launch.py` | perception + `depth_to_pointcloud` → `pointcloud_to_laserscan` + RTAB-Map |
 | `navigation.launch.py` | slam + Nav2 (MPPI holonomic) |
 | `autonomy.launch.py` | navigation + `goal_projection_node` + `strafer-executor` (needs `VLM_URL` + `PLANNER_URL`) |

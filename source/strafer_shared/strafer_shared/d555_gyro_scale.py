@@ -2,10 +2,11 @@
 
 librealsense sizes one gyro count at the D555's +/-125 deg/s range as 250/65536 deg/s, and it
 converts HID gyro counts at 1e-4 deg/s each. That second factor expects the HID backend to have
-multiplied each count by 10000 first. librealsense's Linux HID backend does not, so on Linux every
-count reads low by the ratio of the two. ``strafer_perception.gyro_scale_relay`` multiplies the
-wrapper's gyro by that ratio, but only on a combination listed here. A librealsense or camera
-firmware that scales the gyro itself would otherwise be corrected twice.
+multiplied each count by 10000 first. librealsense's Linux HID backend leaves the counts
+unscaled, and on Linux the gyro reads low by the ratio of the two. Whether the camera's firmware
+takes part is not established. ``strafer_perception.gyro_scale_relay`` multiplies the wrapper's
+gyro by that ratio, but only on a combination listed here. A librealsense or camera firmware
+that scales the gyro itself would otherwise be corrected twice.
 """
 
 from __future__ import annotations

@@ -1,6 +1,8 @@
 """Pins the RealSense filter and AE values perception.launch.py passes to
 rs_launch.py, and checks the installed wrapper still declares each name.
-No camera needed.
+Also pins the gyro scale relay's wiring: the wrapper's IMU remapped inside
+the RealSense include's scope, one relay outside it, and the IMU filter's
+remaps. No camera needed.
 """
 
 import importlib.util
@@ -123,6 +125,20 @@ def launch_entities(monkeypatch):
     return list(_top_level_and_grouped(mod.generate_launch_description().entities))
 
 
+@pytest.fixture
+def launch_groups(monkeypatch):
+    """The sub-entities of each top-level GroupAction, one list per group."""
+    from launch.actions import GroupAction
+
+    mod = _load_module(LAUNCH_PATH, "perception_launch_gyro_groups")
+    monkeypatch.setattr(mod, "IncludeLaunchDescription", _CaptureInclude)
+    return [
+        list(entity.get_sub_entities())
+        for entity in mod.generate_launch_description().entities
+        if isinstance(entity, GroupAction)
+    ]
+
+
 def _nodes(entities, executable):
     from launch_ros.actions import Node
 
@@ -140,13 +156,33 @@ class TestGyroScaleRelayWiring:
 
         grouped = [entity for entity, inside in launch_entities if inside]
         remaps = [
-            (_text(e._SetRemap__src), _text(e._SetRemap__dst))
+            (_text(e.src), _text(e.dst))
             for e in grouped if isinstance(e, SetRemap)
         ]
         assert remaps == [("/d555/imu", "/d555/imu/unscaled")]
         assert any(isinstance(e, _CaptureInclude) for e in grouped), (
             "the remap must be scoped with the RealSense include"
         )
+        assert not any(
+            isinstance(e, SetRemap) for e, inside in launch_entities if not inside
+        ), "a remap outside the group would reach the relay and the filter"
+
+    def test_remap_set_before_the_include_in_its_own_scope(self, launch_groups):
+        from launch.actions import PopLaunchConfigurations, PushLaunchConfigurations
+        from launch_ros.actions import SetRemap
+
+        # A Node takes the remaps of its scope when it runs, so the remap must come
+        # first in the include's own group, with no pop between the two.
+        groups = [g for g in launch_groups if any(isinstance(e, _CaptureInclude) for e in g)]
+        assert len(groups) == 1
+        kinds = [type(e) for e in groups[0]]
+        assert SetRemap in kinds
+        remap_at, include_at = kinds.index(SetRemap), kinds.index(_CaptureInclude)
+        assert remap_at < include_at
+        assert PopLaunchConfigurations not in kinds[remap_at:include_at]
+        # The group must open a scope, or the remap stays set for the relay too.
+        assert PushLaunchConfigurations in kinds[:remap_at]
+        assert PopLaunchConfigurations in kinds[include_at:]
 
     def test_one_relay_outside_the_remap(self, launch_entities):
         relays = _nodes(launch_entities, "gyro_scale_relay")

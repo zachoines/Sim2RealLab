@@ -44,6 +44,8 @@ def generate_launch_description():
 
         # ── RealSense D555 camera node ──────────────────────────────────
         # Its united IMU goes to the gyro scale relay, which owns /d555/imu.
+        # rs_launch.py warns that 'ros_remaps' is not supported: that is
+        # SetRemap's own key, and the remap still reaches the camera node.
         GroupAction([
             SetRemap(src="/d555/imu", dst="/d555/imu/unscaled"),
             IncludeLaunchDescription(

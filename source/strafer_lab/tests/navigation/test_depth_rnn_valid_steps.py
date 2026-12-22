@@ -42,7 +42,7 @@ from rsl_rl.storage import RolloutStorage
 from rsl_rl.storage import rollout_storage as rollout_storage_module
 from rsl_rl.utils import split_and_pad_trajectories
 
-from strafer_lab.tasks.navigation.agents import depth_encoders, depth_rnn_model
+from strafer_lab.tasks.navigation.agents import depth_rnn_model
 from strafer_lab.tasks.navigation.agents.depth_encoders import DeFMDepthEncoder, DepthEncoder
 from strafer_lab.tasks.navigation.agents.depth_rnn_model import StraferDepthRNNModel
 from strafer_lab.tasks.navigation.agents.distributions import BetaDistributionCfg
@@ -458,22 +458,15 @@ def test_without_masks_every_row_is_encoded_as_in_the_padded_batch_reference(sta
     assert [c.shape[0] for c in calls] == [_NUM_ENVS] * 3
 
 
-@pytest.mark.parametrize("requested", ["cnn", "defm-fallback"])
-def test_the_cnn_encoder_keeps_the_padded_batch(monkeypatch, requested) -> None:
-    """The CNN's BatchNorm normalizes over its batch, so in the update it sees every padded row, whether it was
-    asked for or is DeFM's fallback when the DeFM backbone cannot load."""
-
-    def no_backbone(model_name):
-        raise RuntimeError("no DeFM backbone in this test")
-
-    monkeypatch.setattr(depth_encoders, "_load_defm_backbone", no_backbone)
+def test_the_cnn_encoder_keeps_the_padded_batch() -> None:
+    """The CNN's BatchNorm normalizes over its batch, so in the update it sees every padded row."""
     generator = torch.Generator().manual_seed(6)
     steps = [_obs(generator) for _ in range(_STEPS)]
     sequence = torch.stack([o["policy"] for o in steps])
     dones = torch.zeros(_STEPS, _NUM_ENVS, 1)
     dones[2, 1] = dones[5, 3] = 1
     padded, masks = split_and_pad_trajectories(sequence, dones)
-    model = _model(steps[0], "actor", encoder_type="cnn" if requested == "cnn" else "defm")
+    model = _model(steps[0], "actor", encoder_type="cnn")
     assert isinstance(model.depth_encoder, DepthEncoder)
     model.train()
     reference = copy.deepcopy(model)

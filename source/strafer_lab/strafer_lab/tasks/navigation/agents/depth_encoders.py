@@ -10,9 +10,12 @@ image (80×45, DEPTH_WIDTH×DEPTH_HEIGHT) into compact embeddings:
         projection head trains (24,704 parameters for EfficientNet-B0 at 128
         outputs).
 
-    "cnn" (fallback):
+    "cnn":
         Custom BN+residual CNN with SpatialSoftArgmax, trained from scratch.
-        ~80K params.  Useful when DeFM is unavailable or for fast iteration.
+        ~80K params.  Useful when DeFM is unavailable or for fast iteration;
+        a run gets it only by asking for it.
+
+A request for DeFM builds DeFM or raises: the factory never substitutes the CNN.
 """
 
 from __future__ import annotations
@@ -208,12 +211,12 @@ class DeFMDepthEncoder(nn.Module):
 
 
 # ---------------------------------------------------------------------------
-# Legacy CNN Depth Encoder (fallback if DeFM unavailable)
+# Legacy CNN Depth Encoder
 # ---------------------------------------------------------------------------
 
 
 class DepthEncoder(nn.Module):
-    """CNN encoder for the single-channel policy depth image (legacy fallback).
+    """CNN encoder for the single-channel policy depth image (the legacy encoder).
 
     Architecture (feature-map sizes shown for the 80×45 policy input; the
     SpatialSoftArgmax grid is derived from the resolution via
@@ -260,23 +263,32 @@ class DepthEncoder(nn.Module):
 # ---------------------------------------------------------------------------
 
 
+class DepthEncoderUnavailableError(RuntimeError):
+    """The requested depth encoder could not be built; the exception it wraps is its ``__cause__``."""
+
+
 def create_depth_encoder(
     encoder_type: str,
     output_dim: int,
     defm_model_name: str,
 ) -> nn.Module:
-    """Create a depth encoder by type, with automatic fallback."""
+    """Create a depth encoder by type.
+
+    ``"defm"`` builds :class:`DeFMDepthEncoder` or raises :class:`DepthEncoderUnavailableError`, naming the cause;
+    it never returns the CNN in DeFM's place, so a run asked for DeFM cannot train the CNN under DeFM's name.
+    ``"cnn"`` builds :class:`DepthEncoder`. Any other type raises ``ValueError``.
+    """
     if encoder_type == "defm":
         try:
             return DeFMDepthEncoder(output_dim=output_dim, model_name=defm_model_name)
         except Exception as e:
-            print(
-                f"[DepthEncoder] WARNING: Failed to load DeFM ({e}). "
-                "Falling back to legacy CNN encoder. Install DeFM for better "
-                "training: pip install -e git+https://github.com/leggedrobotics/defm.git"
-            )
-            return DepthEncoder(output_dim=output_dim)
-    elif encoder_type == "cnn":
+            raise DepthEncoderUnavailableError(
+                f"The DeFM depth encoder ({defm_model_name}) could not be built: {type(e).__name__}: {e}. "
+                f"DeFM needs its pinned code ({_DEFM_CODE_REPO} at {_DEFM_CODE_COMMIT[:8]}, through torch.hub) and "
+                f"weights ({_DEFM_WEIGHTS_REPO} at {_DEFM_WEIGHTS_REVISION[:8]}, from Hugging Face), cached or "
+                "downloadable. To train the CNN encoder instead, ask for it: depth_encoder_type: cnn in the agent "
+                "config, or --depth_encoder cnn."
+            ) from e
+    if encoder_type == "cnn":
         return DepthEncoder(output_dim=output_dim)
-    else:
-        raise ValueError(f"Unknown depth_encoder_type: {encoder_type!r}. Use 'defm' or 'cnn'.")
+    raise ValueError(f"Unknown depth_encoder_type: {encoder_type!r}. Use 'defm' or 'cnn'.")

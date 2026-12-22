@@ -3,7 +3,9 @@
 Each override is asserted where the framework reads it, never where the script writes it: the encoder type a depth
 model hands its encoder factory, the device the runner's networks and storage live on, the config the runner gives
 its logger, and the actions the wrapped environment is stepped with. A write to a key nothing reads passes any test
-that checks the write. ``main()`` itself needs Kit, so its wiring of these helpers is checked from its source.
+that checks the write. The encoder a depth model builds is checked the same way: a request for DeFM that cannot be
+met stops the build rather than getting the CNN, and the manifest's record of each network's encoder is read from the
+built networks. ``main()`` itself needs Kit, so its wiring of these helpers is checked from its source.
 
 The configs come through the script's own pipeline, Kit-free: ``load_cfg_from_registry`` ->
 ``handle_deprecated_rsl_rl_cfg`` -> ``to_dict``. The consumers are the real ones: RSL-RL's ``OnPolicyRunner``, which
@@ -33,8 +35,13 @@ from isaaclab_rl.rsl_rl import handle_deprecated_rsl_rl_cfg
 from isaaclab_tasks.utils import parse_env_cfg
 from isaaclab_tasks.utils.parse_cfg import load_cfg_from_registry
 from rsl_rl.runners import OnPolicyRunner
-from strafer_lab.tasks.navigation.agents import depth_rnn_model
-from strafer_lab.tasks.navigation.agents.depth_encoders import DepthEncoder
+from strafer_lab.tasks.navigation.agents import depth_encoders, depth_rnn_model
+from strafer_lab.tasks.navigation.agents.depth_encoders import (
+    DepthEncoder,
+    DepthEncoderUnavailableError,
+    create_depth_encoder,
+)
+from strafer_lab.tools.train_manifest import built_depth_encoders
 
 DEPTH_ENV = "Isaac-Strafer-Nav-RLDepth-Real-v0"
 NOCAM_ENV = "Isaac-Strafer-Nav-RLNoCam-v0"
@@ -159,6 +166,77 @@ def test_depth_encoder_writes_nothing_unless_both_models_take_it():
 
     assert agent_dict == before
 
+
+
+# -- A DeFM that cannot be built --------------------------------------------------------------------------------
+
+
+@pytest.fixture
+def unloadable_defm(monkeypatch) -> list[nn.Module]:
+    """DeFM's backbone fails to load, as when its package or its weights are missing. Returns the CNNs built."""
+
+    def no_backbone(model_name):
+        raise ModuleNotFoundError("No module named 'defm'")
+
+    monkeypatch.setattr(depth_encoders, "_load_defm_backbone", no_backbone)
+    built: list[nn.Module] = []
+    real_init = DepthEncoder.__init__
+
+    def recording_init(self, *args, **kwargs):
+        built.append(self)
+        real_init(self, *args, **kwargs)
+
+    monkeypatch.setattr(DepthEncoder, "__init__", recording_init)
+    return built
+
+
+def test_a_defm_that_cannot_be_built_raises_with_its_cause_and_the_cnn_request(unloadable_defm):
+    with pytest.raises(DepthEncoderUnavailableError) as raised:
+        create_depth_encoder("defm", 8, "efficientnet_b0")
+
+    message = str(raised.value)
+    assert "ModuleNotFoundError: No module named 'defm'" in message
+    assert "depth_encoder_type: cnn" in message and "--depth_encoder cnn" in message
+    assert isinstance(raised.value.__cause__, ModuleNotFoundError)
+    assert unloadable_defm == []
+
+
+def test_a_defm_that_cannot_be_built_stops_the_runner_build(unloadable_defm):
+    """The shipped depth config asks for DeFM in both networks: the build stops at the first, with no CNN built."""
+    with pytest.raises(DepthEncoderUnavailableError, match="--depth_encoder cnn"):
+        OnPolicyRunner(_depth_env(), _runner_dict(_agent_cfg(DEPTH_ENV)), log_dir=None, device="cpu")
+
+    assert unloadable_defm == []
+
+
+def test_cnn_builds_the_cnn_and_an_unknown_type_is_refused():
+    assert type(create_depth_encoder("cnn", 8, "efficientnet_b0")) is DepthEncoder
+    with pytest.raises(ValueError, match="Unknown depth_encoder_type"):
+        create_depth_encoder("resnet", 8, "efficientnet_b0")
+
+
+@pytest.mark.parametrize(("encoder_type", "built"), [("cnn", "DepthEncoder"), ("defm", "_StandInDeFM")])
+def test_the_manifest_records_the_encoder_each_network_built(requested_encoders, encoder_type, built):
+    """Read from the built networks: the DeFM case's class is the stand-in the factory returned, not the request."""
+    agent_dict = _runner_dict(_agent_cfg(DEPTH_ENV))
+    train_script.select_depth_encoder(agent_dict, encoder_type)
+    runner = OnPolicyRunner(_depth_env(), agent_dict, log_dir=None, device="cpu")
+
+    entry = {"requested": encoder_type, "built": built}
+    assert built_depth_encoders(runner.alg.actor, runner.alg.critic) == {"actor": entry, "critic": entry}
+
+
+def test_the_manifest_records_no_encoder_where_none_was_built(requested_encoders):
+    """A depth model given no depth pixels builds no encoder; a model without a depth stage has none to record."""
+    depth_config, no_camera = (
+        OnPolicyRunner(_proprioceptive_env(), _runner_dict(_agent_cfg(env_id)), log_dir=None, device="cpu")
+        for env_id in (DEPTH_ENV, NOCAM_ENV)
+    )
+
+    entry = {"requested": "defm", "built": None}
+    assert built_depth_encoders(depth_config.alg.actor, depth_config.alg.critic) == {"actor": entry, "critic": entry}
+    assert built_depth_encoders(no_camera.alg.actor, no_camera.alg.critic) == {"actor": None, "critic": None}
+    assert requested_encoders == []
 
 # -- --device ----------------------------------------------------------------------------------------------------
 
@@ -321,18 +399,23 @@ def _calls_in(statement: ast.stmt, func: str) -> list[ast.Call]:
     return [node for node in ast.walk(statement) if isinstance(node, ast.Call) and ast.unparse(node.func) == func]
 
 
-def test_main_ends_a_refused_depth_encoder_with_a_failing_status():
+@pytest.mark.parametrize(
+    ("guarded", "refusal"),
+    [("select_depth_encoder", "ValueError"), ("OnPolicyRunner", "DepthEncoderUnavailableError")],
+)
+def test_main_ends_a_refused_depth_encoder_with_a_failing_status(guarded, refusal):
     """Kit's fast shutdown exits 0 unless ``close`` is given a status, and with one it exits inside ``close``.
 
-    So the handler must hand ``close`` a non-zero status, and print the refusal to stderr before it.
+    So the handler must hand ``close`` a non-zero status, and print the refusal to stderr before it: for a
+    ``--depth_encoder`` the config cannot take, and for a DeFM the runner cannot build.
     """
     handlers = [
         handler
         for node in ast.walk(_main())
-        if isinstance(node, ast.Try) and any(_calls_in(statement, "select_depth_encoder") for statement in node.body)
+        if isinstance(node, ast.Try) and any(_calls_in(statement, guarded) for statement in node.body)
         for handler in node.handlers
     ]
-    assert [ast.unparse(handler.type) for handler in handlers] == ["ValueError"]
+    assert [ast.unparse(handler.type) for handler in handlers] == [refusal]
     body = handlers[0].body
     closing = [index for index, statement in enumerate(body) if _calls_in(statement, "simulation_app.close")]
     printing = [
@@ -345,3 +428,15 @@ def test_main_ends_a_refused_depth_encoder_with_a_failing_status():
     for close in _calls_in(body[min(closing)], "simulation_app.close"):
         (status,) = [keyword.value for keyword in close.keywords if keyword.arg == "exit_code"]
         assert isinstance(status, ast.Constant) and status.value != 0, ast.unparse(status)
+
+
+def test_main_rewrites_the_manifest_with_the_built_encoders_before_training():
+    """The first write precedes the networks; the second, after the runner is built, carries their encoders."""
+    (record,) = _assignments("manifest['depth_encoders']")
+    assert ast.unparse(record.value) == "built_depth_encoders(runner.alg.actor, runner.alg.critic)"
+    writes = _calls("write_train_manifest")
+    assert [_arguments(write) for write in writes] == [["log_dir", "manifest"], ["log_dir", "manifest"]]
+    (runner,) = _calls("OnPolicyRunner")
+    (learn,) = _calls("runner.learn")
+
+    assert writes[0].lineno < runner.lineno < record.lineno < writes[1].lineno < learn.lineno

@@ -741,7 +741,11 @@ def _():
         assert _event(t, "reset_robot")["yaw_range"] == (-math.pi, math.pi)
         free = _event(t, "generate_room", _cfg(CAMERA_FREE[t])).get("robot_spawn_inflation_cells", 0)
         assert free == 0
-        return [_event(t, "generate_room")["robot_spawn_inflation_cells"], proc_room.GRID_RES]
+        # The turning goal draw is the camera stacks' alone.
+        assert not hasattr(_cfg(CAMERA_FREE[t]).commands.goal_command, "turning_goal_prob")
+        g = _c(t).commands.goal_command
+        return [_event(t, "generate_room")["robot_spawn_inflation_cells"], proc_room.GRID_RES, g.turning_goal_prob,
+                g.turning_goal_candidates]
     return {**_tiers(cell), "models": [], "basis": []}
 
 
@@ -989,9 +993,10 @@ COMMAND_FIELDS = {
     "waypoint_noise_std_m": "Path and lookahead", "dwell_radius_m": STRUCTURAL, "dwell_speed_max_m_s": STRUCTURAL,
     "dwell_steps": STRUCTURAL, "max_path_points": STRUCTURAL, "subgoal_sphere_visualizer_cfg": STRUCTURAL,
     "subgoal_heading_visualizer_cfg": STRUCTURAL, "path_points_visualizer_cfg": STRUCTURAL,
+    "turning_goal_prob": "Spawn and goal", "turning_goal_candidates": "Spawn and goal",
 }
 COMMAND_TERMS = {"GoalCommandCfg": "GoalCommand", "GoalCommandProcRoomCfg": "GoalCommandProcRoom",
-                 "SubgoalCommandCfg": "SubgoalCommand"}
+                 "SubgoalCommandCfg": "SubgoalCommand", "TurningGoalSubgoalCommandCfg": "TurningGoalSubgoalCommand"}
 
 
 def test_every_command_field_is_documented():
@@ -1077,7 +1082,7 @@ ANCHORS = {
     "noise_models.py#L511": "class DepthNoiseModel(", "d555_noise.py#L91": "class D555NoiseCfg",
     "d555_sensor.py#L111": "def stereo_validity",
     "observations.py#L47": "def reduce_depth_to_policy_grid", "d555_cfg.py#L150": "focal_length=",
-    "composed_env_cfg.py#L598": "num_rerenders_on_reset = 1", "planner.py#L251": "def perturb_waypoints(",
+    "composed_env_cfg.py#L604": "num_rerenders_on_reset = 1", "planner.py#L251": "def perturb_waypoints(",
     "proc_room.py#L1052": "def generate_proc_room", "sim_real_cfg.py#L884": "IDEAL_SIM_CONTRACT",
 }
 

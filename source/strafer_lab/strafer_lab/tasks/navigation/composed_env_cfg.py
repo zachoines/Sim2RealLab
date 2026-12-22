@@ -56,6 +56,7 @@ from .strafer_env_cfg import (
     CommandsCfg_Infinigen,
     CommandsCfg_ProcRoom,
     CommandsCfg_ProcRoom_Subgoal,
+    CommandsCfg_ProcRoom_Subgoal_Enclosed,
     CurriculumCfg,
     CurriculumCfg_Infinigen,
     CurriculumCfg_ProcRoom,
@@ -554,7 +555,12 @@ class _ComposedStraferNavEnvCfg(base._BaseStraferNavEnvCfg):
         fit_sensor_outages(self.events, self.realism, profile)
         if objective == "subgoal":
             try:
-                self.commands = _COMMANDS_BY_SOURCE_SUBGOAL[kind]()
+                # The enclosed room's goal draw (the depth path) has its own command cfg; every other stack keeps
+                # the source's.
+                if enclosed:
+                    self.commands = CommandsCfg_ProcRoom_Subgoal_Enclosed()
+                else:
+                    self.commands = _COMMANDS_BY_SOURCE_SUBGOAL[kind]()
                 # Profile-aware reward: a depth stack gets the depth-sensed
                 # obstacle penalty on top of the shared subgoal rewards; every
                 # other profile falls through to the source-only base table

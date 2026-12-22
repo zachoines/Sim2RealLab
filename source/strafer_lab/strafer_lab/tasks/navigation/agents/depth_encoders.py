@@ -12,10 +12,7 @@ image (80×45, DEPTH_WIDTH×DEPTH_HEIGHT) into compact embeddings:
 
     "cnn":
         Custom BN+residual CNN with SpatialSoftArgmax, trained from scratch.
-        ~80K params.  Useful when DeFM is unavailable or for fast iteration;
-        a run gets it only by asking for it.
-
-A request for DeFM builds DeFM or raises: the factory never substitutes the CNN.
+        ~80K params.  Useful when DeFM is unavailable or for fast iteration.
 """
 
 from __future__ import annotations
@@ -283,11 +280,12 @@ def create_depth_encoder(
             return DeFMDepthEncoder(output_dim=output_dim, model_name=defm_model_name)
         except Exception as e:
             raise DepthEncoderUnavailableError(
-                f"The DeFM depth encoder ({defm_model_name}) could not be built: {type(e).__name__}: {e}. "
+                f"The DeFM depth encoder ({defm_model_name}) could not be built ({type(e).__name__}: {e}). "
                 f"DeFM needs its pinned code ({_DEFM_CODE_REPO} at {_DEFM_CODE_COMMIT[:8]}, through torch.hub) and "
                 f"weights ({_DEFM_WEIGHTS_REPO} at {_DEFM_WEIGHTS_REVISION[:8]}, from Hugging Face), cached or "
-                "downloadable. To train the CNN encoder instead, ask for it: depth_encoder_type: cnn in the agent "
-                "config, or --depth_encoder cnn."
+                "downloadable; a checkpoint trained with DeFM needs them to load. To train the CNN encoder instead, "
+                "ask for it: depth_encoder_type: cnn in the agent config, or --depth_encoder cnn to "
+                "train_strafer_navigation.py."
             ) from e
     if encoder_type == "cnn":
         return DepthEncoder(output_dim=output_dim)

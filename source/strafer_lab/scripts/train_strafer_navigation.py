@@ -13,8 +13,9 @@ Video recording (overhead view):
 
 Each run directory (``<log_dir>/run_<timestamp>``) gets ``train_manifest.json`` before the first iteration: the
 task ID, the git SHA and a dirty flag, the seed, env count and iterations, the wheel frame the weights trained in,
-the command line and the resume chain. A resume keeps the wheel frame only from a checkpoint in its own run directory,
-beside its manifest: a copied checkpoint resumes with none.
+the command line, the resume chain, and the depth encoder the actor and the critic each built (written again once the
+runner has built them). A resume keeps the wheel frame only from a checkpoint in its own run directory, beside its
+manifest: a copied checkpoint resumes with none.
 
 Usage:
     $ISAACLAB -p source/strafer_lab/scripts/train_strafer_navigation.py --num_envs 512
@@ -26,6 +27,7 @@ import argparse
 import math
 import os
 import sys
+import traceback
 from datetime import datetime
 
 
@@ -415,8 +417,11 @@ def main():
     try:
         runner = OnPolicyRunner(env, agent_dict, log_dir=log_dir, device=agent_cfg.device)
     except DepthEncoderUnavailableError as refusal:
-        # As for a refused --depth_encoder above: the message goes out first, then a failing status.
+        # As for a refused --depth_encoder above: the message goes out first, then a failing status. A non-zero
+        # close exits inside close(), so the traceback, with the cause chained, is printed here or never.
         print(f"[ERROR] {refusal}", file=sys.stderr, flush=True)
+        traceback.print_exception(refusal, file=sys.stderr)
+        sys.stderr.flush()
         simulation_app.close(exit_code=2)
         raise
     # The networks exist only now: the manifest gets the depth encoder each one built.

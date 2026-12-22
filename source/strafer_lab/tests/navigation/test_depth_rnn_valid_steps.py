@@ -15,7 +15,7 @@ padded rollouts built by rsl_rl's own ``act`` and ``process_env_step``:
   of the same model by an ulp, so the parameters after the step are held to a
   stated bound;
 - values at padded steps cannot reach the loss;
-- without masks, and with the CNN encoder however it is built, every row is
+- without masks, and with the CNN encoder, every row is
   encoded as in the reference.
 
 The DeFM backbone is a frozen, deterministic, DeFM-shaped stand-in (per-image

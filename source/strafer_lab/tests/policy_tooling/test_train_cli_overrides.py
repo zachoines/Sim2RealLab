@@ -17,6 +17,7 @@ stand-in records every request and builds the real CNN encoder for ``"cnn"``.
 from __future__ import annotations
 
 import ast
+import builtins
 import copy
 import importlib.metadata
 import inspect
@@ -25,6 +26,7 @@ from types import SimpleNamespace
 
 import pytest
 import torch
+from huggingface_hub.errors import LocalEntryNotFoundError
 from tensordict import TensorDict
 from torch import nn
 
@@ -167,16 +169,24 @@ def test_depth_encoder_writes_nothing_unless_both_models_take_it():
     assert agent_dict == before
 
 
+# -- A DeFM that cannot be built ---------------------------------------------------------------------------------
 
-# -- A DeFM that cannot be built --------------------------------------------------------------------------------
+# One stand-in failure per cause: the package missing, the weights neither cached nor downloadable, a model name the
+# pinned code does not define.
+_DEFM_LOAD_FAILURES = {
+    "package-missing": lambda: ModuleNotFoundError("No module named 'defm'"),
+    "weights-unreachable": lambda: LocalEntryNotFoundError("defm_efficientnet_b0.pth is not in the local cache"),
+    "model-name-unknown": lambda: RuntimeError("Cannot find callable defm_efficientnet_b9 in hubconf"),
+}
 
 
-@pytest.fixture
-def unloadable_defm(monkeypatch) -> list[nn.Module]:
-    """DeFM's backbone fails to load, as when its package or its weights are missing. Returns the CNNs built."""
+@pytest.fixture(params=sorted(_DEFM_LOAD_FAILURES))
+def unloadable_defm(request, monkeypatch) -> SimpleNamespace:
+    """DeFM's backbone fails to load with one of the causes above. ``built`` records each CNN constructed."""
+    cause = _DEFM_LOAD_FAILURES[request.param]()
 
     def no_backbone(model_name):
-        raise ModuleNotFoundError("No module named 'defm'")
+        raise cause
 
     monkeypatch.setattr(depth_encoders, "_load_defm_backbone", no_backbone)
     built: list[nn.Module] = []
@@ -187,7 +197,7 @@ def unloadable_defm(monkeypatch) -> list[nn.Module]:
         real_init(self, *args, **kwargs)
 
     monkeypatch.setattr(DepthEncoder, "__init__", recording_init)
-    return built
+    return SimpleNamespace(cause=cause, built=built)
 
 
 def test_a_defm_that_cannot_be_built_raises_with_its_cause_and_the_cnn_request(unloadable_defm):
@@ -195,10 +205,10 @@ def test_a_defm_that_cannot_be_built_raises_with_its_cause_and_the_cnn_request(u
         create_depth_encoder("defm", 8, "efficientnet_b0")
 
     message = str(raised.value)
-    assert "ModuleNotFoundError: No module named 'defm'" in message
+    assert f"{type(unloadable_defm.cause).__name__}: {unloadable_defm.cause}" in message
     assert "depth_encoder_type: cnn" in message and "--depth_encoder cnn" in message
-    assert isinstance(raised.value.__cause__, ModuleNotFoundError)
-    assert unloadable_defm == []
+    assert raised.value.__cause__ is unloadable_defm.cause
+    assert unloadable_defm.built == []
 
 
 def test_a_defm_that_cannot_be_built_stops_the_runner_build(unloadable_defm):
@@ -206,11 +216,14 @@ def test_a_defm_that_cannot_be_built_stops_the_runner_build(unloadable_defm):
     with pytest.raises(DepthEncoderUnavailableError, match="--depth_encoder cnn"):
         OnPolicyRunner(_depth_env(), _runner_dict(_agent_cfg(DEPTH_ENV)), log_dir=None, device="cpu")
 
-    assert unloadable_defm == []
+    assert unloadable_defm.built == []
 
 
-def test_cnn_builds_the_cnn_and_an_unknown_type_is_refused():
-    assert type(create_depth_encoder("cnn", 8, "efficientnet_b0")) is DepthEncoder
+def test_cnn_builds_the_cnn_without_defm_and_an_unknown_type_is_refused(unloadable_defm):
+    """The route the refusal names works with DeFM unloadable, and the recorder above sees the CNN it builds."""
+    encoder = create_depth_encoder("cnn", 8, "efficientnet_b0")
+
+    assert type(encoder) is DepthEncoder and unloadable_defm.built == [encoder]
     with pytest.raises(ValueError, match="Unknown depth_encoder_type"):
         create_depth_encoder("resnet", 8, "efficientnet_b0")
 
@@ -226,6 +239,18 @@ def test_the_manifest_records_the_encoder_each_network_built(requested_encoders,
     assert built_depth_encoders(runner.alg.actor, runner.alg.critic) == {"actor": entry, "critic": entry}
 
 
+def test_the_manifest_records_each_network_from_itself(requested_encoders):
+    """The two networks' configs name their encoders separately, so each entry is read from its own network."""
+    agent_dict = _runner_dict(_agent_cfg(DEPTH_ENV))
+    agent_dict["actor"]["depth_encoder_type"] = "cnn"
+    runner = OnPolicyRunner(_depth_env(), agent_dict, log_dir=None, device="cpu")
+
+    assert built_depth_encoders(runner.alg.actor, runner.alg.critic) == {
+        "actor": {"requested": "cnn", "built": "DepthEncoder"},
+        "critic": {"requested": "defm", "built": "_StandInDeFM"},
+    }
+
+
 def test_the_manifest_records_no_encoder_where_none_was_built(requested_encoders):
     """A depth model given no depth pixels builds no encoder; a model without a depth stage has none to record."""
     depth_config, no_camera = (
@@ -237,6 +262,7 @@ def test_the_manifest_records_no_encoder_where_none_was_built(requested_encoders
     assert built_depth_encoders(depth_config.alg.actor, depth_config.alg.critic) == {"actor": entry, "critic": entry}
     assert built_depth_encoders(no_camera.alg.actor, no_camera.alg.critic) == {"actor": None, "critic": None}
     assert requested_encoders == []
+
 
 # -- --device ----------------------------------------------------------------------------------------------------
 
@@ -416,7 +442,13 @@ def test_main_ends_a_refused_depth_encoder_with_a_failing_status(guarded, refusa
         for handler in node.handlers
     ]
     assert [ast.unparse(handler.type) for handler in handlers] == [refusal]
+    if refusal not in dir(builtins):
+        imported = {
+            alias.name for node in ast.walk(_main()) if isinstance(node, ast.ImportFrom) for alias in node.names
+        }
+        assert refusal in imported, f"main() catches {refusal} without importing it"
     body = handlers[0].body
+    assert isinstance(body[-1], ast.Raise) and body[-1].exc is None, "the handler must re-raise the refusal"
     closing = [index for index, statement in enumerate(body) if _calls_in(statement, "simulation_app.close")]
     printing = [
         index
@@ -440,3 +472,6 @@ def test_main_rewrites_the_manifest_with_the_built_encoders_before_training():
     (learn,) = _calls("runner.learn")
 
     assert writes[0].lineno < runner.lineno < record.lineno < writes[1].lineno < learn.lineno
+    # Both run on every path to training: statements of main()'s own body, as the call to runner.learn is.
+    top_level = {statement.lineno for statement in _main().body}
+    assert {record.lineno, writes[1].lineno, learn.lineno} <= top_level

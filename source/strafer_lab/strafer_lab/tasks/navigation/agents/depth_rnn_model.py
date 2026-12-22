@@ -194,7 +194,8 @@ class StraferDepthRNNModel(RNNModel):
 
     @property
     def depth_encoder_type(self) -> str:
-        """The encoder type this model asked ``create_depth_encoder`` for: its config's ``depth_encoder_type``."""
+        """The encoder type its config names (``depth_encoder_type``), handed to ``create_depth_encoder`` when its
+        observation carries depth."""
         return self._depth_encoder_type
 
     @property

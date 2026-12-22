@@ -12,10 +12,11 @@ and writes one or both of:
 A sidecar ``<output>.json`` records the policy variant, observation/action
 dimensions, the step period the policy was trained at, source checkpoint,
 repo commit, export timestamp, and -- for ONNX -- the opset version. The
-Jetson inference node reads the sidecar at launch and refuses to start if
-the recorded variant disagrees with its configured ``PolicyVariant``. That
-is the cross-host invariant the export records: the sidecar's variant must
-match the variant the node is configured for.
+Jetson inference node reads the sidecar at launch; if the recorded variant
+disagrees with its configured ``PolicyVariant``, it loads no policy and does
+not advertise its navigate_to_pose action server. That is the cross-host
+invariant the export records: the sidecar's variant must match the variant
+the node is configured for.
 
 CLI examples (sim host, under the Isaac Sim conda env)::
 
@@ -261,10 +262,10 @@ def write_metadata_sidecar(
 ) -> Path:
     """Write the ``<output_stem>.json`` sidecar describing the export.
 
-    The Jetson inference node reads this on launch and asserts the
-    recorded variant + obs_dim match its configured ``PolicyVariant``.
-    Mismatch is fatal at startup -- see the strafer-inference-package
-    brief's cross-brief invariant.
+    The Jetson inference node reads this on launch and checks the
+    recorded variant + obs_dim against its configured ``PolicyVariant``.
+    On a mismatch it loads no policy and does not advertise its
+    navigate_to_pose action server.
 
     Args:
         output_stem: Path stem (no extension, or any extension -- only the

@@ -206,7 +206,7 @@ def test_a_defm_that_cannot_be_built_raises_with_its_cause_and_the_cnn_request(u
 
     message = str(raised.value)
     assert f"{type(unloadable_defm.cause).__name__}: {unloadable_defm.cause}" in message
-    assert "depth_encoder_type: cnn" in message and "--depth_encoder cnn" in message
+    assert "depth_encoder_type: cnn" in message and "--depth_encoder cnn to train_strafer_navigation.py" in message
     assert raised.value.__cause__ is unloadable_defm.cause
     assert unloadable_defm.built == []
 
@@ -460,6 +460,15 @@ def test_main_ends_a_refused_depth_encoder_with_a_failing_status(guarded, refusa
     for close in _calls_in(body[min(closing)], "simulation_app.close"):
         (status,) = [keyword.value for keyword in close.keywords if keyword.arg == "exit_code"]
         assert isinstance(status, ast.Constant) and status.value != 0, ast.unparse(status)
+    if guarded == "OnPolicyRunner":
+        # The cause's traceback goes out before the close too: a non-zero close never returns to the raise.
+        tracebacks = [
+            index
+            for index, statement in enumerate(body)
+            for call in _calls_in(statement, "traceback.print_exception")
+            if any(keyword.arg == "file" and ast.unparse(keyword.value) == "sys.stderr" for keyword in call.keywords)
+        ]
+        assert tracebacks and min(tracebacks) < min(closing), (tracebacks, closing)
 
 
 def test_main_rewrites_the_manifest_with_the_built_encoders_before_training():

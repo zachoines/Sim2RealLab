@@ -419,7 +419,7 @@ def main():
     except DepthEncoderUnavailableError as refusal:
         # As for a refused --depth_encoder above: the message goes out first, then a failing status. A non-zero
         # close exits inside close(), so the traceback, with the cause chained, is printed here or never.
-        print(f"[ERROR] {refusal}", file=sys.stderr, flush=True)
+        print("[ERROR] The runner could not build its depth encoder:", file=sys.stderr, flush=True)
         traceback.print_exception(refusal, file=sys.stderr)
         sys.stderr.flush()
         simulation_app.close(exit_code=2)

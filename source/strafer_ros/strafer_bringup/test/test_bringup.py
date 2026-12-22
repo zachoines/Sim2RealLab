@@ -513,6 +513,59 @@ class TestSimBringupBackendGating:
         ), "expected a launch-time ERROR when a policy backend has no model_path"
 
 
+class TestSimLaunchesStartNoGyroScaleRelay:
+    """The sim bridge publishes /d555/imu/filtered at the sim's true rate, so
+    neither sim launch may start the gyro scale relay, or include a
+    perception.launch.py that would.
+    """
+
+    def _flatten(self, entities):
+        from launch.actions import GroupAction
+
+        for entity in entities:
+            yield entity
+            if isinstance(entity, GroupAction):
+                yield from self._flatten(entity.get_sub_entities())
+
+    def _assert_no_relay(self, entities):
+        from launch import LaunchContext
+        from launch.utilities import perform_substitutions
+        from launch_ros.actions import Node
+
+        flat = list(self._flatten(entities))
+        executables = []
+        for entity in flat:
+            if isinstance(entity, Node):
+                exe = entity.node_executable
+                if not isinstance(exe, str):
+                    exe = perform_substitutions(LaunchContext(), list(exe))
+                executables.append(exe)
+        assert "gyro_scale_relay" not in executables
+        assert "perception.launch.py" not in _include_basenames(flat)
+
+    def test_sim_bridge_support(self, pkg_dir):
+        mod = _load_module(
+            pkg_dir, "sim_bridge_support.launch.py", "sim_support_no_relay"
+        )
+        self._assert_no_relay(mod.generate_launch_description().entities)
+
+    @pytest.mark.parametrize(
+        "backend", ["nav2", "strafer_direct", "hybrid_nav2_strafer"]
+    )
+    def test_bringup_sim_in_the_loop(self, pkg_dir, backend):
+        from launch import LaunchContext
+
+        mod = _load_module(
+            pkg_dir, "bringup_sim_in_the_loop.launch.py", f"sim_no_relay_{backend}"
+        )
+        self._assert_no_relay(mod.generate_launch_description().entities)
+        ctx = LaunchContext()
+        configs = dict(TestSimBringupBackendGating._BASE_CONFIGS)
+        configs["nav_backend"] = backend
+        ctx.launch_configurations.update(configs)
+        self._assert_no_relay(mod._launch_setup(ctx))
+
+
 # =============================================================================
 # Container stop: launch is PID 1, so the compose stop signal is SIGINT
 # =============================================================================

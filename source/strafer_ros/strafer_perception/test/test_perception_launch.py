@@ -92,3 +92,82 @@ class TestRealsenseFilterContract:
                      "rgb_camera.global_time_enabled",
                      "motion_module.global_time_enabled"):
             assert name not in rs_launch_args
+
+
+def _text(value):
+    """A launch value as text, whether a string or a list of substitutions."""
+    from launch import LaunchContext
+    from launch.utilities import perform_substitutions
+
+    if isinstance(value, str):
+        return value
+    return perform_substitutions(LaunchContext(), list(value))
+
+
+def _top_level_and_grouped(entities):
+    """(entity, inside_group) for each entity, one GroupAction level deep."""
+    from launch.actions import GroupAction
+
+    for entity in entities:
+        if isinstance(entity, GroupAction):
+            for sub in entity.get_sub_entities():
+                yield sub, True
+        else:
+            yield entity, False
+
+
+@pytest.fixture
+def launch_entities(monkeypatch):
+    mod = _load_module(LAUNCH_PATH, "perception_launch_gyro")
+    monkeypatch.setattr(mod, "IncludeLaunchDescription", _CaptureInclude)
+    return list(_top_level_and_grouped(mod.generate_launch_description().entities))
+
+
+def _nodes(entities, executable):
+    from launch_ros.actions import Node
+
+    return [
+        (entity, grouped) for entity, grouped in entities
+        if isinstance(entity, Node) and _text(entity.node_executable) == executable
+    ]
+
+
+class TestGyroScaleRelayWiring:
+    """The wrapper's united IMU reaches /d555/imu only through the gyro scale relay."""
+
+    def test_wrapper_imu_remapped_to_the_unscaled_topic(self, launch_entities):
+        from launch_ros.actions import SetRemap
+
+        grouped = [entity for entity, inside in launch_entities if inside]
+        remaps = [
+            (_text(e._SetRemap__src), _text(e._SetRemap__dst))
+            for e in grouped if isinstance(e, SetRemap)
+        ]
+        assert remaps == [("/d555/imu", "/d555/imu/unscaled")]
+        assert any(isinstance(e, _CaptureInclude) for e in grouped), (
+            "the remap must be scoped with the RealSense include"
+        )
+
+    def test_one_relay_outside_the_remap(self, launch_entities):
+        relays = _nodes(launch_entities, "gyro_scale_relay")
+        assert len(relays) == 1
+        node, grouped = relays[0]
+        assert _text(node.node_package) == "strafer_perception"
+        # Inside the group its own /d555/imu output would be remapped too.
+        assert not grouped
+
+    def test_filter_remaps_unchanged(self, launch_entities):
+        filters = _nodes(launch_entities, "imu_filter_madgwick_node")
+        assert len(filters) == 1
+        node, grouped = filters[0]
+        assert not grouped
+        remaps = [(_text(src), _text(dst)) for src, dst in node._Node__remappings]
+        assert remaps == [
+            ("imu/data_raw", "/d555/imu"),
+            ("imu/data", "/d555/imu/filtered"),
+        ]
+
+    def test_console_script_declared(self):
+        with open(os.path.join(PKG_SRC, "setup.py")) as f:
+            setup_py = f.read()
+        assert '"gyro_scale_relay = strafer_perception.gyro_scale_relay:main"' in setup_py

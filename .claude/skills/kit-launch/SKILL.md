@@ -39,6 +39,11 @@ systemctl --user status kit-noise-models --no-pager      # the main PID
 journalctl --user -u kit-noise-models --no-pager | tail -20
 ```
 
+**From a clone or worktree.** There `env_setup.sh` finds no `.env`, and the editable installs import the main
+checkout's code. Set both up as `kit-free-suite` does (its clone-or-worktree note in step 1, and step 3), inside
+the unit's command: `ISAACLAB`, `CONDA_ROOT` and `CONDA_ENV` from the main checkout's `.env`, and `PYTHONPATH`
+naming the worktree's packages. Read the imported `__file__` paths before any result.
+
 Record the unit name and the main PID when it starts; they are how the run is stopped (step 5).
 
 ## 3. Kit suites

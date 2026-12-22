@@ -13,8 +13,9 @@ A sidecar ``<output>.json`` records the policy variant, observation/action
 dimensions, the step period the policy was trained at, source checkpoint,
 repo commit, export timestamp, and -- for ONNX -- the opset version. The
 Jetson inference node reads the sidecar at launch and refuses to start if
-the recorded variant disagrees with its configured ``PolicyVariant`` --
-that's the cross-host invariant this brief anchors at export time.
+the recorded variant disagrees with its configured ``PolicyVariant``. That
+is the cross-host invariant the export records: the sidecar's variant must
+match the variant the node is configured for.
 
 CLI examples (sim host, under the Isaac Sim conda env)::
 

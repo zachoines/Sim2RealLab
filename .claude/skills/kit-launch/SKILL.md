@@ -44,8 +44,9 @@ checkout's code instead of the worktree's. Set both up as `kit-free-suite` does 
 step 1, and its step 3), inside the unit's command: load the main checkout's `.env`
 (`set -a; . <main>/.env; set +a`) before `env_setup.sh`, and export `PYTHONPATH` naming the worktree's packages.
 Then, in the same command and before the run, print the `__file__` paths with `kit-free-suite`'s step 3 print
-under `$ISAACLAB -p`, without its `PYTHONPATH=` prefix so it shows what the export imports; append it (`>>`) to
-the unit's log or write it to its own, and read the paths before any result.
+under `$ISAACLAB -p`, without its `PYTHONPATH=` prefix so it shows what the exported `PYTHONPATH` imports, into a
+log of its own (`> logs/<unit>-imports.log 2>&1`: the run's redirect truncates its log), and read the paths before
+any result.
 
 Record the unit name and the main PID when it starts; they are how the run is stopped (step 5).
 

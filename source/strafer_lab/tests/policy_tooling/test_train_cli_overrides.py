@@ -462,7 +462,7 @@ def test_main_ends_a_refused_depth_encoder_with_a_failing_status(guarded, refusa
         assert isinstance(status, ast.Constant) and status.value != 0, ast.unparse(status)
     if guarded == "OnPolicyRunner":
         # The refusal's own traceback, cause chained, goes out before the close: a non-zero close never returns to
-        # the raise. It carries the message, so no stderr print repeats the refusal.
+        # the raise. It carries the message, so no print in the handler names the refusal.
         caught = handlers[0].name
         tracebacks = [
             index

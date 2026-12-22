@@ -461,14 +461,22 @@ def test_main_ends_a_refused_depth_encoder_with_a_failing_status(guarded, refusa
         (status,) = [keyword.value for keyword in close.keywords if keyword.arg == "exit_code"]
         assert isinstance(status, ast.Constant) and status.value != 0, ast.unparse(status)
     if guarded == "OnPolicyRunner":
-        # The cause's traceback goes out before the close too: a non-zero close never returns to the raise.
+        # The refusal's own traceback, cause chained, goes out before the close: a non-zero close never returns to
+        # the raise. It carries the message, so no stderr print repeats the refusal.
+        caught = handlers[0].name
         tracebacks = [
             index
             for index, statement in enumerate(body)
             for call in _calls_in(statement, "traceback.print_exception")
-            if any(keyword.arg == "file" and ast.unparse(keyword.value) == "sys.stderr" for keyword in call.keywords)
+            if _arguments(call) == [caught]
+            and {keyword.arg: ast.unparse(keyword.value) for keyword in call.keywords} == {"file": "sys.stderr"}
         ]
         assert tracebacks and min(tracebacks) < min(closing), (tracebacks, closing)
+        repeats = [
+            ast.unparse(call) for statement in body for call in _calls_in(statement, "print")
+            if caught in {node.id for node in ast.walk(call) if isinstance(node, ast.Name)}
+        ]
+        assert repeats == [], repeats
 
 
 def test_main_rewrites_the_manifest_with_the_built_encoders_before_training():

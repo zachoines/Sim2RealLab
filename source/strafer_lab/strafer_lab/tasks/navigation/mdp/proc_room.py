@@ -1384,7 +1384,7 @@ def generate_proc_room(
             furn_sy = OBJECT_SIZES[slot, 1].item()
 
             # In a walled room, one coin per piece, before its attempts, chooses mid-room over wall-flush. It is
-            # drawn only when 0 < mid_room_furniture_prob < 1, so without the lever the stream is unchanged.
+            # drawn only when 0 < mid_room_furniture_prob < 1: an unset or zero lever consumes no draw.
             mid_room = False
             if mid_room_prob > 0.0 and not is_open_field:
                 mid_room = mid_room_prob >= 1.0 or torch.rand(1, device=device).item() < mid_room_prob

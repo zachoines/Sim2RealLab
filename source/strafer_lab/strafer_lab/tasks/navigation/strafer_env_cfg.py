@@ -1555,8 +1555,8 @@ _ENCLOSED_PLACEMENT = PlacementCfg(
     # the primitive-cluster machinery is available but unused on this arm.
     furniture_aabb_reject=True,
     # Part of the furniture stands mid-room, at any yaw, instead of against a wall, so paths have to go around it.
-    # Mid-room pieces take reachable floor that a wall-flush piece leaves free, so more resets find no goal
-    # min_goal_distance away and fall back to the farthest point.
+    # Mid-room pieces take reachable floor that a wall-flush piece leaves free, so the subgoal command more often finds
+    # no spawn point at least min_goal_distance from the robot and takes the farthest one.
     mid_room_furniture_prob=0.35,
 )
 

@@ -8,9 +8,9 @@ of envs at the origin, with no health sink. Neither reaches: the compound catalo
 call on an env without curriculum difficulty, the enclosed room's arguments at levels 0-3, non-zero env origins
 with partial resets, the health sink, custom furniture and clutter sequences, the column phase's early exit, the
 robot pool's fallback to the shared pool, and the mid-room furniture lever at 1 (where it draws no coin) and in rooms
-too small to seat a piece mid-room (the enclosed sweep runs the lever at its shipped share). Each case below drives one
-of them and pins one digest per seed of the generator's output, its health sink where one is passed, and its RNG
-stream position.
+too small to seat a piece mid-room. Each case below drives one of them, but for the ``mid-room`` case: the enclosed
+sweep reaches the lever's coin at its shipped share, and that case pins it at another. Each case pins one digest per
+seed of the generator's output, its health sink where one is passed, and its RNG stream position.
 
 A diff is a change to the generator, not a test to update.
 

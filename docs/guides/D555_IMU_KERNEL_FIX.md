@@ -38,7 +38,7 @@ The Tegra kernel has `CONFIG_HID_SENSOR_HUB` unset, so the interface binds
 `hid-generic` and no IIO device appears. The symptoms:
 - `/sys/bus/iio/devices/` is empty;
 - librealsense logs `No HID info provided, IMU is disabled`;
-- `/d555/imu/unscaled` has no publisher, and `/d555/imu` carries no messages.
+- `/d555/imu` has no publisher.
 
 `CONFIG_IIO`, `IIO_BUFFER`, `IIO_TRIGGER`, `IIO_KFIFO_BUF=m` and
 `IIO_TRIGGERED_BUFFER=m` are present. Only the HID-sensor drivers are missing.
@@ -240,7 +240,7 @@ Read back on the deployed launch, over windows of at least 60 s:
 | `/d555/depth/image_rect_raw` | ~30 Hz, header stamps advancing ~33.3 ms, one message per frame apart from one or two repeats at each depth/colour crossing, about every 29 s (see below) |
 | `/d555/depth/metadata` | `clock_domain global_time`; `hw_timestamp`, `actual_exposure`, `gain_level` present; `frame_timestamp` distinct per frame |
 | `/d555/aligned_depth_to_color/image_raw`, `.../image_sync` | ~30 Hz |
-| `/d555/imu/unscaled`, `/d555/imu`, `/d555/imu/filtered` | ~200 Hz, stamps every 5 ms; `/d555/imu` has one publisher, `gyro_scale_relay` |
+| `/d555/imu`, `/d555/imu/filtered` | ~200 Hz, stamps every 5 ms |
 | `strafer_inference` cadence line | `imu` absent from `stale_sources` |
 | `depth_to_pointcloud` (in `slam`) | no "do not appear to be synchronized" warnings; `/d555/aligned_depth_to_color/points` publishing. This needs `timestamp_fixer` to pass stamps through; an image whose perception log reads `TimestampFixer ready (restamp)` re-stamps and must be rebuilt. `/scan` also needs `base_link`, which `base` publishes |
 | `systemctl is-enabled iio-sensor-proxy` | `masked` |
@@ -253,9 +253,7 @@ Read back on the deployed launch, over windows of at least 60 s:
 | Gyroscope | 200 Hz, 400 Hz | MOTION_XYZ32F |
 
 The perception launch uses the unified IMU (`unite_imu_method: 2`): gyro at 200 Hz,
-accel at 100 Hz, published together at 200 Hz. `perception.launch.py` remaps that topic to
-`/d555/imu/unscaled`, and `gyro_scale_relay` republishes it on `/d555/imu` with the gyro at its
-true rate (the `strafer_ros` README's Design section says how).
+accel at 100 Hz, published together on `/d555/imu` at 200 Hz.
 
 ## Known issues
 

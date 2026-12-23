@@ -18,7 +18,7 @@ talks to these packages through ROS topics, services, and actions.
 |---|---|---|
 | `strafer_msgs` | Interface (action/srv) | Shared ROS interface types: `ExecuteMission.action`, `GetMissionStatus.srv`, `ProjectDetectionToGoalPose.srv` |
 | `strafer_driver` | Python | RoboClaw motor control, odometry, joint states, watchdog |
-| `strafer_perception` | Python | RealSense D555 `*_sync` relay (stamps passed through), gyro scale relay, depth downsampling, IMU filter, goal projection service |
+| `strafer_perception` | Python | RealSense D555 `*_sync` relay (stamps passed through), depth downsampling, IMU filter, goal projection service |
 | `strafer_description` | URDF + Python | Robot URDF, `robot_state_publisher`, TF frames |
 | `strafer_slam` | Launch / config | RTAB-Map SLAM + `depth_to_pointcloud` → `pointcloud_to_laserscan` (no custom nodes) |
 | `strafer_navigation` | Launch / config + Python | Nav2 with MPPI holonomic controller; `start_cell_planner_selector` names the planner for the navigate-to-pose BT from the robot's own costmap cell |
@@ -28,7 +28,7 @@ talks to these packages through ROS topics, services, and actions.
 Sibling packages it interacts with:
 
 - **`strafer_autonomy`** — executor calls `execute_mission` action + `get_mission_status` service + `project_detection_to_goal_pose` service. Executor also consumes streaming topics (`/d555/color/image_sync`, aligned depth, `/strafer/odom`, TF).
-- **`strafer_shared`** — all robot constants (wheel radius, velocity limits, PID values, depth clip range) are imported from `strafer_shared.constants` by `strafer_driver` and `strafer_perception`. Mecanum inverse kinematics use `strafer_shared.mecanum_kinematics`. `strafer_perception`'s `gyro_scale_relay` takes the D555 gyro's scale and the combinations it is listed for from `strafer_shared.d555_gyro_scale`.
+- **`strafer_shared`** — all robot constants (wheel radius, velocity limits, PID values, depth clip range) are imported from `strafer_shared.constants` by `strafer_driver` and `strafer_perception`. Mecanum inverse kinematics use `strafer_shared.mecanum_kinematics`.
 - **`strafer_vlm`** — not a direct consumer. The executor retrieves grounding results from the VLM service and hands bboxes to `goal_projection_node` via the `ProjectDetectionToGoalPose` service.
 
 `strafer_ros` does **not** own mission state, intent parsing, or HTTP transports. Those live in `strafer_autonomy`.
@@ -36,7 +36,7 @@ Sibling packages it interacts with:
 ## What ships today
 
 - **RoboClaw driver** (`strafer_driver/roboclaw_node.py`) — single-threaded executor, 50 Hz timer for all serial I/O, auto-writes PID/QPPS from `strafer_shared.constants` at startup, dual-controller addressing (0x80 front, 0x81 rear), `/cmd_vel` → per-wheel mecanum IK, 500 ms watchdog. The first `cmd_vel` taken within 500 ms after an executor stall longer than the watchdog window is dropped, as the message that waited through the stall; a stall after which nothing is taken for 500 ms drops nothing. Ten consecutive serial failures, or a failure more than 500 ms after the last good exchange, stop both controllers and enter the error state; a single failure that follows an executor delay of about 0.3 s counts. The driver reads its gains back at startup, and until both controllers hold them it stays in the error state. From there it reopens the ports it opened at start every 2 s, probes each at its controller's address, re-writes the gains and reads them back before driving again. When a reopened port does not answer, the driver closes both ports and detects the controllers again by address on `/dev/roboclaw*`, as at startup, and reopens each on the path its address answers on. So a swap in the controllers' enumeration order recovers without a restart of `base`, and the scan also finds a controller replugged under a new `ttyACM` number. A re-detection that finds an address missing, or both addresses on one device, adopts nothing, and the driver stays in the error state until the next attempt. With `auto_detect` false it reopens only the configured ports. `make teleop` publishes once per key read, with no repeat of its own, so the watchdog stops the motors 500 ms after a released key's last repeat.
-- **RealSense D555 stack** (`strafer_perception/`) — launch wiring for the RealSense ROS 2 node (stream profiles, depth alignment, and the four post-processing filters off plus depth auto-exposure on, pinned as `rs_launch.py` arguments and asserted by `test_perception_launch.py`), `timestamp_fixer` (relays colour and aligned depth as the `*_sync` topics, stamps unchanged), `gyro_scale_relay` (republishes the wrapper's united IMU on `/d555/imu` with the gyro at its true rate, for a librealsense version, camera firmware and connection that `strafer_shared.d555_gyro_scale` lists; on any other it publishes nothing and logs what it found), `depth_downsampler` (640×360 depth → 80×45 float32 meters; diagnostic, not the policy input), `imu_filter_madgwick` for filtered `/d555/imu/filtered`.
+- **RealSense D555 stack** (`strafer_perception/`) — launch wiring for the RealSense ROS 2 node (stream profiles, depth alignment, and the four post-processing filters off plus depth auto-exposure on, pinned as `rs_launch.py` arguments and asserted by `test_perception_launch.py`), `timestamp_fixer` (relays colour and aligned depth as the `*_sync` topics, stamps unchanged), `depth_downsampler` (640×360 depth → 80×45 float32 meters; diagnostic, not the policy input), `imu_filter_madgwick` for filtered `/d555/imu/filtered`.
 - **Goal projection service** (`strafer_perception/goal_projection_node.py`) — implements `ProjectDetectionToGoalPose.srv`: VLM bbox (Qwen normalized `[0, 1000]`) → pixel → depth lookup (5×5 median) → 3D camera frame → TF to map → standoff offset → reachability check.
 - **URDF + TF tree** (`strafer_description/`) — URDF with chassis, 4 wheels, `d555_link` and `d555_color_optical_frame`, its xacro arguments set from `strafer_shared.constants` by `strafer_description.xacro_args`; `robot_state_publisher` broadcasts `base_link → {chassis, wheels, d555_link}` and `d555_link → d555_color_optical_frame` from joint states and URDF.
 - **RTAB-Map SLAM** (`strafer_slam/`) — launch composition for `depth_to_pointcloud` (point cloud from aligned depth) + `pointcloud_to_laserscan` (virtual 2D `/scan`, height-filtered in `base_link`) + `rtabmap` (RGB-D SLAM with odom + IMU fusion, 2 Hz detection rate, 5 cm grid).
@@ -86,8 +86,6 @@ Streaming inputs the autonomy layer and RL runtime consume:
 | `/d555/aligned_depth_to_color/image_sync` | `sensor_msgs/Image` | Aligned depth in the RGB frame, relayed by `timestamp_fixer` |
 | `/d555/aligned_depth_to_color/camera_info_sync` | `sensor_msgs/CameraInfo` | Aligned-depth camera info |
 | `/d555/depth/downsampled` | `sensor_msgs/Image` (32FC1, meters) | 80×45 (diagnostic, not the policy input) |
-| `/d555/imu/unscaled` | `sensor_msgs/Imu` | The wrapper's united IMU, the gyro as librealsense reads it |
-| `/d555/imu` | `sensor_msgs/Imu` | Accel + gyro at 200 Hz, the gyro at its true rate (`gyro_scale_relay`); no orientation |
 | `/d555/imu/filtered` | `sensor_msgs/Imu` | Madgwick-filtered IMU with orientation quaternion |
 | `/strafer/odom` | `nav_msgs/Odometry` | Wheel odometry at 50 Hz |
 | `/strafer/joint_states` | `sensor_msgs/JointState` | Wheel states at 50 Hz: velocity in rad/s; position in rad, from each controller's signed encoder count since its power-up |
@@ -204,7 +202,7 @@ From the repo root, `make build` runs the colcon build and `make udev` installs 
 | Launch file | Starts |
 |---|---|
 | `base.launch.py` | driver + description |
-| `perception.launch.py` | base + RealSense + timestamp fixer + gyro scale relay + depth downsampler + IMU filter |
+| `perception.launch.py` | base + RealSense + timestamp fixer + depth downsampler + IMU filter |
 | `slam.launch.py` | perception + `depth_to_pointcloud` → `pointcloud_to_laserscan` + RTAB-Map |
 | `navigation.launch.py` | slam + Nav2 (MPPI holonomic) |
 | `autonomy.launch.py` | navigation + `goal_projection_node` + `strafer-executor` (needs `VLM_URL` + `PLANNER_URL`) |
@@ -293,8 +291,7 @@ python3 source/strafer_ros/tune_pid.py --tune         # set + measure
 python3 source/strafer_ros/diagnose_roboclaw.py
 python3 source/strafer_ros/diagnose_roboclaw.py --set-gains --write-nvm --front-only
 
-# D555 camera + IMU standalone check. It reads librealsense directly, so where the
-# gyro scale relay applies its factor, these gyro figures read low by it (see Design)
+# D555 camera + IMU standalone check
 python3 source/strafer_ros/test_d555_camera.py
 
 # SLAM + motion verification (requires navigation.launch.py running)
@@ -334,8 +331,6 @@ cat /proc/sys/net/core/rmem_max   # expect 16777216
 **The autonomy layer is not a ROS package.** `strafer_autonomy` is a pip-installed Python package that uses `rclpy` at runtime for the command server and ROS client. This keeps the mission runner, schemas, and HTTP clients testable in plain Python environments while still running inside the ROS 2 graph on the Jetson.
 
 **The `*_sync` topics are authoritative for grounding and projection.** `timestamp_fixer` relays the four camera topics as `*_sync` with their stamps unchanged: with the host modules in [`docs/guides/D555_IMU_KERNEL_FIX.md`](../../docs/guides/D555_IMU_KERNEL_FIX.md) the D555 stamps on librealsense's global time, about 25 ms behind receive time, and a frame's image and camera_info share one stamp, which `depth_to_pointcloud`'s exact sync needs. Consumers (RTAB-Map, `depth_to_pointcloud`, `goal_projection_node`, the executor's ROS client) subscribe to the `*_sync` versions, never to the raw topics; the Foxglove layout's colour panels do too.
-
-**The D555 gyro is scaled once, by `gyro_scale_relay`.** With librealsense 2.58.4 on Linux the gyro reads low by `strafer_shared.d555_gyro_scale.D555_GYRO_SCALE`, about 38: on the HID path that release converts the counts of every D500 firmware at 1e-4 °/s each, a factor that expects the host backend to have multiplied them by 10000 first, and its Linux backend leaves them unscaled. From 2.59.1, librealsense applies that factor only to firmware 7.58.40672.12546 and later. `perception.launch.py` remaps the wrapper's united IMU to `/d555/imu/unscaled`; the relay multiplies `angular_velocity` by the factor and republishes it on `/d555/imu` with every other field unchanged, so `/d555/imu/filtered` and every consumer read the true rate and none applies a factor of its own. The factor holds only for the librealsense version, camera firmware and connection in `D555_GYRO_SCALE_COMBINATIONS`, since a librealsense or firmware that scales the gyro itself would otherwise be corrected twice. On anything else the relay logs an error naming what it found and what is listed, and publishes nothing on `/d555/imu`; at start the perception log names the factor and the combination. The list holds librealsense by its upstream version, so a rebuild under a new Debian revision reads as the same version. To list a combination, take the median per-axis standard deviation of `/d555/imu/unscaled` over 20 s at rest, the first 2 s dropped: below 2.5e-4 rad/s it is listed with the factor, from 5e-4 to 6e-3 rad/s with factor 1, and anything else stays unlisted until understood. Bags from a build without the relay hold the low gyro, and so, on a combination listed with the factor, do `/d555/imu/unscaled` and direct librealsense reads such as `test_d555_camera.py`: their noise and bias read about 38 times below the IMU's own.
 
 **URDF is the single source of truth for `base_link → d555_link`.** `robot_state_publisher` publishes it, and the URDF places the mount at `CAMERA_OFFSET_X/Y/Z` from `strafer_shared.constants`.
 

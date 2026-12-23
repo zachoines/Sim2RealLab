@@ -87,7 +87,7 @@ services:
       - /dev:/dev                                   # RoboClaw serial; needs controllers connected
     command: ros2 launch strafer_bringup base.launch.py
 
-  # --- perception: RealSense D555 + gyro scale relay + IMU filter + depth relays
+  # --- perception: RealSense D555 + IMU filter + depth relays -----------------
   perception:
     <<: *cpu-svc
     container_name: strafer_perception

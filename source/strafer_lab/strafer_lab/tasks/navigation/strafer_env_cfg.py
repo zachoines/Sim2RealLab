@@ -1554,7 +1554,9 @@ _ENCLOSED_PLACEMENT = PlacementCfg(
     # compound catalogue lever (compounds/compound_prob) stays at its default —
     # the primitive-cluster machinery is available but unused on this arm.
     furniture_aabb_reject=True,
-    # A third of the furniture stands mid-room, at any yaw, instead of against a wall, so paths have to go around it.
+    # Part of the furniture stands mid-room, at any yaw, instead of against a wall, so paths have to go around it.
+    # Mid-room pieces take reachable floor that a wall-flush piece leaves free, so more resets find no goal
+    # min_goal_distance away and fall back to the farthest point.
     mid_room_furniture_prob=0.35,
 )
 

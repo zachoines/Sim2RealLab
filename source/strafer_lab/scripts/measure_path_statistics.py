@@ -14,6 +14,10 @@ read off the reference's tightest doorway would read flat across every
 corridor wider than that doorway, which is useless for gating a lever that
 widens corridors.
 
+Every arm plans on its rooms' free cells alone. The enclosed room's command also
+holds its clearance as a distance, so its training paths keep farther from
+obstacles than this script's paths on the same rooms.
+
 Run with a python that carries numpy + torch + the package::
 
     <python> source/strafer_lab/scripts/measure_path_statistics.py \
@@ -109,7 +113,7 @@ def _generate_rooms(num_envs, seed, difficulty_range, params):
         "spawn_count": env._proc_room_spawn_count.numpy(),
         "grid_res": proc_room.GRID_RES,
         "grid_origin_xy": (origin, origin),
-        "inflation_radius_m": proc_room.INFLATION_CELLS * proc_room.GRID_RES,
+        "inflation_radius_m": env._proc_room_clearance_m or proc_room.INFLATION_CELLS * proc_room.GRID_RES,
     }
 
 

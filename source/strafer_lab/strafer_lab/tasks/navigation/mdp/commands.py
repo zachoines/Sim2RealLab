@@ -641,6 +641,7 @@ class SubgoalCommand(CommandTerm):
         origins_np = env_origins[env_ids].cpu().numpy()
 
         free_grids = self._env._proc_room_free_space[env_ids].cpu().numpy()
+        clearance = self._clearance_args(env_ids)
         spawn_pts = self._env._proc_room_spawn_pts[env_ids].cpu().numpy()
         spawn_count = self._env._proc_room_spawn_count[env_ids].cpu().numpy()
 
@@ -654,7 +655,7 @@ class SubgoalCommand(CommandTerm):
             if len(far_idx) == 0:
                 far_idx = np.array([int(dists.argmax())])
             shuffled = self._np_rng.permutation(far_idx)
-            path, goal = self._plan_goal(start_local[k], candidates, shuffled, free_grids[k])
+            path, goal = self._plan_goal(start_local[k], candidates, shuffled, free_grids[k], **clearance[k])
 
             if path is None:
                 # Straight-segment fallback; flagged for monitoring.
@@ -671,6 +672,7 @@ class SubgoalCommand(CommandTerm):
                     grid_res=GRID_RES,
                     grid_origin_xy=_PROC_ROOM_GRID_ORIGIN,
                     rng=self._np_rng,
+                    **clearance[k],
                 )
 
             paths_world.append(torch.as_tensor(path + origins_np[k], dtype=torch.float32))
@@ -705,8 +707,27 @@ class SubgoalCommand(CommandTerm):
         self._subgoal[env_ids, 2] = state.subgoal_heading
         self.cross_track_error[env_ids] = state.cross_track
 
-    def _plan(self, start: np.ndarray, goal: np.ndarray, free_grid: np.ndarray) -> np.ndarray:
-        """Plan on one env's free grid at the command's spacing; raises ``PathPlanningError`` when no path exists."""
+    def _clearance_args(self, env_ids: torch.Tensor) -> list[dict]:
+        """Each env's extra arguments for the planner and the waypoint noise: the grid before inflation and the
+        clearance, or nothing when the command sets no clearance.
+
+        Raises:
+            ValueError: the room was generated with another clearance than the command's, so its free cells and the
+                planner's distance test would disagree on where a path may go.
+        """
+        # The field is on the enclosed room's command cfg only; the base command has no clearance to set.
+        clearance_m = getattr(self.cfg, "clearance_m", None)
+        room_m = getattr(self._env, "_proc_room_clearance_m", None)
+        if clearance_m != room_m:
+            raise ValueError(f"the command's clearance_m {clearance_m!r} is not the room placement's, {room_m!r}")
+        if clearance_m is None:
+            return [{}] * len(env_ids)
+        occupancy = self._env._proc_room_occupancy[env_ids].cpu().numpy()
+        return [{"occupancy": grid, "clearance_m": clearance_m} for grid in occupancy]
+
+    def _plan(self, start: np.ndarray, goal: np.ndarray, free_grid: np.ndarray, **clearance) -> np.ndarray:
+        """Plan on one env's free grid at the command's spacing; raises ``PathPlanningError`` when no path exists.
+        ``clearance`` is the env's ``_clearance_args``."""
         return plan_path(
             start,
             goal,
@@ -714,10 +735,11 @@ class SubgoalCommand(CommandTerm):
             grid_res=GRID_RES,
             grid_origin_xy=_PROC_ROOM_GRID_ORIGIN,
             discretization_m=self.cfg.path_spacing_m,
+            **clearance,
         )
 
     def _plan_goal(
-        self, start: np.ndarray, candidates: np.ndarray, shuffled: np.ndarray, free_grid: np.ndarray
+        self, start: np.ndarray, candidates: np.ndarray, shuffled: np.ndarray, free_grid: np.ndarray, **clearance
     ) -> tuple[np.ndarray | None, np.ndarray]:
         """The goal draw: plan to the first of the shuffled candidates that plans, trying at most
         ``max_goal_attempts``.
@@ -727,6 +749,7 @@ class SubgoalCommand(CommandTerm):
             candidates: The spawn pool's points, in the env's frame.
             shuffled: Indices into ``candidates`` of the points far enough from the robot, in a random order.
             free_grid: The env's free grid, as the planner reads it.
+            clearance: The env's ``_clearance_args``.
 
         Returns:
             The path, or None when no candidate plans; and its goal, or the last candidate tried.
@@ -736,7 +759,7 @@ class SubgoalCommand(CommandTerm):
         for cand_idx in order:
             goal = candidates[cand_idx]
             try:
-                return self._plan(start, goal, free_grid), goal
+                return self._plan(start, goal, free_grid, **clearance), goal
             except PathPlanningError:
                 continue
         return None, goal
@@ -754,10 +777,11 @@ class SubgoalCommand(CommandTerm):
         start_local = (robot_xy_w[due] - env_origins[due]).cpu().numpy()
         origins_np = env_origins[due].cpu().numpy()
         free_grids = self._env._proc_room_free_space[due].cpu().numpy()
+        clearance = self._clearance_args(due)
         replanned, paths_world = [], []
         for k, env_idx in enumerate(due.tolist()):
             try:
-                path = self._plan(start_local[k], self._goal_local[env_idx], free_grids[k])
+                path = self._plan(start_local[k], self._goal_local[env_idx], free_grids[k], **clearance[k])
             except PathPlanningError:
                 continue
             path = perturb_waypoints(
@@ -767,6 +791,7 @@ class SubgoalCommand(CommandTerm):
                 grid_res=GRID_RES,
                 grid_origin_xy=_PROC_ROOM_GRID_ORIGIN,
                 rng=self._np_rng,
+                **clearance[k],
             )
             replanned.append(env_idx)
             paths_world.append(torch.as_tensor(path + origins_np[k], dtype=torch.float32))
@@ -849,6 +874,8 @@ class TurningGoalSubgoalCommand(SubgoalCommand):
     ``turning_goal_candidates`` shuffled candidates that plan, the first of them on a tie. Otherwise, and when none of
     them plans, it is the base command's draw. The coin is drawn only when its outcome is uncertain (0 < p < 1), so with
     the two fields unset, or at p = 0, the draw and its random stream are the base command's.
+
+    With ``clearance_m`` set, every path it installs is planned and noised under that clearance.
     """
 
     cfg: TurningGoalSubgoalCommandCfg
@@ -865,23 +892,23 @@ class TurningGoalSubgoalCommand(SubgoalCommand):
         super().__init__(cfg, env)
 
     def _plan_goal(
-        self, start: np.ndarray, candidates: np.ndarray, shuffled: np.ndarray, free_grid: np.ndarray
+        self, start: np.ndarray, candidates: np.ndarray, shuffled: np.ndarray, free_grid: np.ndarray, **clearance
     ) -> tuple[np.ndarray | None, np.ndarray]:
         p = self.cfg.turning_goal_prob
         if p is None or p == 0.0 or (p < 1.0 and self._np_rng.random() >= p):
-            return super()._plan_goal(start, candidates, shuffled, free_grid)
+            return super()._plan_goal(start, candidates, shuffled, free_grid, **clearance)
         best = None
         for cand_idx in shuffled[: self.cfg.turning_goal_candidates]:
             goal = candidates[cand_idx]
             try:
-                path = self._plan(start, goal, free_grid)
+                path = self._plan(start, goal, free_grid, **clearance)
             except PathPlanningError:
                 continue
             turning = total_turning(path[: self.cfg.max_path_points])
             if best is None or turning > best[0]:
                 best = (turning, path, goal)
         if best is None:
-            return super()._plan_goal(start, candidates, shuffled, free_grid)
+            return super()._plan_goal(start, candidates, shuffled, free_grid, **clearance)
         return best[1], best[2]
 
 
@@ -987,3 +1014,8 @@ class TurningGoalSubgoalCommandCfg(SubgoalCommandCfg):
     turning_goal_candidates: int | None = None
     """How many candidates the turning draw plans: the first this many of the shuffled spawn points far enough from the
     robot. Set together with ``turning_goal_prob``."""
+
+    clearance_m: float | None = None
+    """Distance in metres a planned path keeps from every occupied cell of the room's grid: the planner's line-of-sight
+    shortcuts hold it at their samples, and the waypoint noise scales a shift back until it holds. It must be the room
+    placement's ``PlacementCfg.clearance_m``; a mismatch raises. Unset, both ask only that a point's cell is free."""

@@ -143,6 +143,102 @@ def _astar(
     )
 
 
+# Slack of the clearance test, in cells. A free cell's centre can sit at exactly the clearance from an occupied cell,
+# and waypoints are float32, so without it rounding alone would refuse a point the grid allows.
+_CLEARANCE_TOL_CELLS = 1e-5
+
+
+class _ClearanceTest:
+    """Whether points lie on free cells and at least ``clearance_m`` from every occupied cell's square.
+
+    A free cell answers only for its centre: a point elsewhere in it can be half a cell nearer to an obstacle. Cells
+    whose whole square keeps the clearance are found once, so only points in the others are measured.
+    """
+
+    def __init__(
+        self,
+        free: np.ndarray,
+        occupancy: np.ndarray,
+        clearance_m: float,
+        grid_origin_xy: tuple[float, float],
+        grid_res: float,
+    ):
+        occupied = np.asarray(occupancy, dtype=bool)
+        if occupied.shape != free.shape:
+            raise ValueError(f"occupancy {occupied.shape} and free space {free.shape} are different grids")
+        if not clearance_m > 0.0:
+            raise ValueError(f"clearance_m must be above 0, got {clearance_m!r}")
+        self._origin = np.asarray(grid_origin_xy, dtype=np.float64)
+        self._res = grid_res
+        self._shape = np.array(free.shape)
+        self._limit = clearance_m / grid_res - _CLEARANCE_TOL_CELLS
+        self._reach = math.ceil(clearance_m / grid_res)
+        self._offsets = np.arange(-self._reach, self._reach + 1)
+        # Occupied cells, with a margin of free ones so that a window around any cell stays inside the array.
+        self._occupied = np.pad(occupied, self._reach)
+        # Cells some point of which can be nearer than the clearance to an occupied one, a row offset at a time: over
+        # the columns that offset reaches, any occupied cell, counted by a difference of running sums.
+        rows, cols = occupied.shape
+        count = np.cumsum(np.pad(self._occupied, ((0, 0), (1, 0))), axis=1, dtype=np.int32)
+        near = np.zeros_like(occupied)
+        for dr in range(-self._reach, self._reach + 1):
+            left = self._limit**2 - max(abs(dr) - 1, 0) ** 2
+            if left > 0.0:
+                width = min(math.ceil(math.sqrt(left)), self._reach)  # the farthest column still nearer
+                row = count[self._reach + dr : self._reach + dr + rows]
+                first, last = self._reach - width, self._reach + width + 1
+                near |= row[:, last : last + cols] > row[:, first : first + cols]
+        # Per cell, with a border of blocked cells standing for everything off the grid.
+        self._clear = np.pad(free & ~near, 1)
+        self._measure = np.pad(free & near, 1)
+
+    def holds(self, points: np.ndarray) -> np.ndarray:
+        """The test for each of ``points`` (N, 2), shape (N,) bool."""
+        q = (np.asarray(points, dtype=np.float64) - self._origin) / self._res
+        cell = np.floor(q)
+        r, c = (np.clip(cell, -1, self._shape).astype(np.int64) + 1).T
+        ok = self._clear[r, c]
+        near = np.flatnonzero(self._measure[r, c])
+        if len(near):
+            window = cell[near, :, None].astype(np.int64) + self._offsets
+            gap = np.maximum(np.abs(q[near, :, None] - (window + 0.5)) - 0.5, 0.0)
+            dist2 = gap[:, 0, :, None] ** 2 + gap[:, 1, None, :] ** 2
+            window += self._reach
+            occupied = self._occupied[window[:, 0, :, None], window[:, 1, None, :]]
+            ok[near] = ~(occupied & (dist2 < self._limit**2)).any(axis=(1, 2))
+        return ok
+
+    def last_in_sight(self, points: np.ndarray, i: int) -> int:
+        """The last of ``points`` that a straight line from point ``i`` reaches with every sample holding the test, at
+        ``_segment_is_free``'s spacing; or ``i + 1``, the next point, untested."""
+        step = points[i + 2 :] - points[i]
+        if len(step) == 0:
+            return i + 1
+        n = np.maximum(2, (np.hypot(step[:, 0], step[:, 1]) / (self._res / 2.0)).astype(np.int64) + 1)
+        line = np.repeat(np.arange(len(step)), n + 1)
+        k = np.arange(len(line)) - np.repeat(np.cumsum(n + 1) - (n + 1), n + 1)
+        samples = points[i] + (k / n[line])[:, None] * step[line]
+        in_sight = np.ones(len(step), dtype=bool)
+        in_sight[line[~self.holds(samples)]] = False
+        seen = np.flatnonzero(in_sight)
+        return i + 2 + int(seen[-1]) if len(seen) else i + 1
+
+
+def _clearance_test(
+    free: np.ndarray,
+    occupancy: np.ndarray | None,
+    clearance_m: float | None,
+    grid_origin_xy: tuple[float, float],
+    grid_res: float,
+) -> _ClearanceTest | None:
+    """The clearance test when the caller asks for one; its two arguments come together or not at all."""
+    if (occupancy is None) != (clearance_m is None):
+        raise ValueError("occupancy and clearance_m are given together or not at all")
+    if clearance_m is None:
+        return None
+    return _ClearanceTest(free, occupancy, clearance_m, grid_origin_xy, grid_res)
+
+
 def _segment_is_free(
     free: np.ndarray,
     a_xy: tuple[float, float],
@@ -172,14 +268,25 @@ def _shortcut(
     free: np.ndarray,
     grid_origin_xy: tuple[float, float],
     grid_res: float,
+    clearance: _ClearanceTest | None = None,
 ) -> list[tuple[float, float]]:
     """Greedy line-of-sight shortcutting. Removes the grid-quantization
     zigzag from raw A* cell paths, bringing the output closer to the smooth
-    gradient-following paths a deployed costmap planner emits."""
+    gradient-following paths a deployed costmap planner emits.
+
+    With ``clearance`` every sample of a shortcut also keeps it. A step to
+    the next point is taken untested, so a path can always leave a start that
+    is nearer to an obstacle than that."""
     if len(points) <= 2:
         return points
     out = [points[0]]
     i = 0
+    if clearance is not None:
+        xy = np.asarray(points, dtype=np.float64)
+        while i < len(points) - 1:
+            i = clearance.last_in_sight(xy, i)
+            out.append(points[i])
+        return out
     while i < len(points) - 1:
         j = len(points) - 1
         while j > i + 1:
@@ -248,6 +355,10 @@ def total_turning(path: np.ndarray) -> float:
     return float(turn.sum())
 
 
+# With a clearance, a waypoint's shift is scaled back in steps of one part in this many.
+_SHIFT_STEPS = 8
+
+
 def perturb_waypoints(
     path: np.ndarray,
     noise_std_m: float,
@@ -257,6 +368,8 @@ def perturb_waypoints(
     grid_origin_xy: tuple[float, float],
     rng: np.random.Generator,
     correlation_length_m: float = 0.5,
+    occupancy: np.ndarray | None = None,
+    clearance_m: float | None = None,
 ) -> np.ndarray:
     """Apply bounded, spatially correlated noise to a path's waypoints.
 
@@ -273,7 +386,14 @@ def perturb_waypoints(
     ``2 * noise_std_m * sqrt(2)``. Endpoints stay exact, and a perturbed
     waypoint is kept only if it remains in free space — otherwise the
     original waypoint is retained.
+
+    With ``occupancy`` (the grid before inflation) and ``clearance_m``, given
+    together, a moved waypoint also keeps that distance from every occupied
+    cell. One that would not takes the largest eighth of its shift that does,
+    down to none: dropping the whole shift would leave a jag between it and
+    its shifted neighbours.
     """
+    clearance = _clearance_test(np.asarray(free_space, dtype=bool), occupancy, clearance_m, grid_origin_xy, grid_res)
     out = np.asarray(path, dtype=np.float32).copy()
     n = len(out)
     if noise_std_m <= 0.0 or n <= 2:
@@ -302,6 +422,17 @@ def perturb_waypoints(
         axis=1,
     ).astype(np.float32)
 
+    if clearance is not None:
+        todo = np.arange(1, n - 1)
+        for part in range(_SHIFT_STEPS, 0, -1):
+            moved = out[todo] + noise[todo] * np.float32(part / _SHIFT_STEPS)
+            ok = clearance.holds(moved)
+            out[todo[ok]] = moved[ok]
+            todo = todo[~ok]
+            if len(todo) == 0:
+                break
+        return out
+
     # Apply per interior waypoint, keeping the perturbed position only if it
     # stays in free space.
     candidate = out + noise
@@ -322,6 +453,8 @@ def plan_path(
     grid_origin_xy: tuple[float, float],
     discretization_m: float = 0.05,
     snap_radius_m: float = 0.3,
+    occupancy: np.ndarray | None = None,
+    clearance_m: float | None = None,
 ) -> np.ndarray:
     """Plan a collision-free path from ``start_xy`` to ``goal_xy``.
 
@@ -335,6 +468,13 @@ def plan_path(
         discretization_m: arc-length spacing of the output waypoints.
         snap_radius_m: endpoints falling on an occupied cell are snapped to
             the nearest free cell within this radius before planning.
+        occupancy: (rows, cols) grid before inflation, True or nonzero =
+            occupied. Given together with ``clearance_m``, or not at all.
+        clearance_m: least distance in meters a line-of-sight shortcut keeps
+            from every occupied cell's square, tested at half-cell samples.
+            A limit, not a cost: beyond it the planner has no preference.
+            Without it a shortcut asks only that its samples' cells are free,
+            and can pass half a cell nearer than those cells' centres.
 
     Returns:
         (N, 2) float32 waypoints (env-local), N >= 2, first == start,
@@ -350,6 +490,7 @@ def plan_path(
     goal_xy = np.asarray(goal_xy, dtype=np.float64).reshape(2)
     free = np.asarray(free_space, dtype=bool)
     rows, cols = free.shape
+    clearance = _clearance_test(free, occupancy, clearance_m, grid_origin_xy, grid_res)
 
     if float(np.hypot(*(goal_xy - start_xy))) < discretization_m:
         raise InvalidEndpointError(
@@ -384,5 +525,5 @@ def plan_path(
     ]
     pts.append(tuple(goal_xy))
 
-    pts = _shortcut(pts, free, grid_origin_xy, grid_res)
+    pts = _shortcut(pts, free, grid_origin_xy, grid_res, clearance)
     return resample_polyline(np.asarray(pts), discretization_m)

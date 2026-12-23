@@ -7,7 +7,8 @@ guarantee a solvable path between robot spawn and goal.
 Architecture:
     - 44 objects per env in a single RigidObjectCollectionCfg
     - 20 wall segments, 8 furniture pieces, 16 clutter items
-    - GPU BFS on 80x80 occupancy grids with robot-radius inflation
+    - GPU BFS on 80x80 occupancy grids, inflated by the robot radius or by the
+      placement's own clearance
     - Spawn points extracted from BFS reachable mask
 """
 
@@ -50,7 +51,7 @@ FURNITURE_SHELF_SLOTS = list(range(22, 24))
 FURNITURE_CABINET_SLOTS = list(range(24, 26))
 CLUTTER_TALL_CYL_SLOTS = list(range(42, 44))
 
-# Object sizes (X, Y, Z) for AABB computation
+# Object sizes (X, Y, Z) for the occupancy raster and the AABB tests
 # Must match the spawner configs in build_proc_room_collection_cfg().
 # Occupancy and the geometric proximity reward read only [:, :2] (XY), so the
 # Z entries here are not load-bearing: in the enclosed room the wall height is
@@ -89,6 +90,18 @@ OBJECT_SIZES = torch.tensor([
 ], dtype=torch.float32)  # (44, 3)
 
 assert OBJECT_SIZES.shape[0] == NUM_OBJECTS
+
+# Whether each slot's footprint is a disc, of radius ``OBJECT_SIZES`` x / 2, rather than its rectangle at its yaw.
+# Must match the spawner shapes in build_proc_room_collection_cfg(). ``PlacementCfg.true_footprints`` reads it.
+OBJECT_IS_ROUND = torch.tensor([
+    *[False] * (NUM_WALLS + NUM_FURNITURE),
+    *[False] * 4,  # Clutter - boxes
+    *[True] * 2,   # Clutter - cylinders
+    *[False] * 2,  # Clutter - flat boxes
+    *[True] * 8,   # Clutter - spheres, cones, capsules, tall cylinders (2 each)
+])  # (44,)
+
+assert OBJECT_IS_ROUND.shape[0] == NUM_OBJECTS
 
 # Category -> the slots a ``tall_object_heights`` map may raise. The palette builds
 # these and the generator poses them from the same map, so the rendered geometry
@@ -156,9 +169,10 @@ MID_ROOM_FURNITURE_WALL_CLEARANCE = 0.5
 def _rotated_aabb_half_extents(size_x: float, size_y: float, yaw: float) -> tuple[float, float]:
     """Half-extents of a footprint's axis-aligned bounding box after a yaw.
 
-    The scalar twin of ``_build_occupancy_grid``'s rasterization math, so a
-    placement-time overlap test rejects exactly the interpenetrations the
-    occupancy grid would union into one obstacle.
+    The scalar twin of ``_build_occupancy_grid``'s bounding-box math, so a
+    placement-time overlap test rejects exactly the interpenetrations that
+    raster would union into one obstacle. Under ``true_footprints`` the test
+    is the wider of the two: boxes can meet where the footprints do not.
     """
     c = abs(math.cos(yaw))
     s = abs(math.sin(yaw))
@@ -293,6 +307,16 @@ class PlacementCfg:
             piece does. Open-field levels already scatter furniture at a random
             yaw. Unset (``None``) or 0, no coin is drawn and the wall-flush path is
             unchanged; at 1 every piece is attempted mid-room without a coin.
+        true_footprints: Mark each object's true footprint in the occupancy grid
+            (``OBJECT_IS_ROUND``: a disc, or the rectangle at its yaw) instead of
+            the axis-aligned box around it, which also marks the floor beside a
+            turned piece. Which floor is reachable follows; how objects are placed
+            does not change.
+        clearance_m: The planner's hard clearance: a cell is free when its centre
+            is at least this far from every occupied cell's square. The subgoal
+            command holds planned paths to the same distance, and the two values
+            must agree. Unset (``None``), a cell is blocked by any occupied cell
+            whose centre is within ``INFLATION_CELLS``.
     """
 
     furniture_sequence: tuple[int, ...] | None = None
@@ -309,6 +333,8 @@ class PlacementCfg:
     compounds: tuple[CompoundCfg, ...] = ()
     compound_prob: float = 0.0
     mid_room_furniture_prob: float | None = None
+    true_footprints: bool = False
+    clearance_m: float | None = None
 
     def __post_init__(self) -> None:
         _validate_sequence(self.furniture_sequence, FURNITURE_SLOTS, "furniture_sequence")
@@ -337,6 +363,10 @@ class PlacementCfg:
         q = self.mid_room_furniture_prob
         if q is not None and (isinstance(q, bool) or not isinstance(q, numbers.Real) or not 0.0 <= q <= 1.0):
             raise ValueError(f"mid_room_furniture_prob must be a number in [0, 1], got {q!r}")
+        # ``BFS_SEED_CLEARANCE`` keeps the seed cell free at up to the default inflation's radius.
+        c, c_max = self.clearance_m, INFLATION_CELLS * GRID_RES
+        if c is not None and (isinstance(c, bool) or not isinstance(c, numbers.Real) or not 0.0 < c <= c_max):
+            raise ValueError(f"clearance_m must be a number above 0 and at most {c_max:g} m, got {c!r}")
         seen_members: set[int] = set()
         for comp in self.compounds:
             shared = sorted(seen_members & set(comp.members))
@@ -543,6 +573,107 @@ def _rounded(fn, *args: torch.Tensor) -> torch.Tensor:
     return fn(*(a.double() for a in args)).to(args[0].dtype)
 
 
+def _mark_aabbs(
+    occupancy: torch.Tensor, poses: torch.Tensor, active_mask: torch.Tensor, sizes: torch.Tensor
+) -> None:
+    """Mark, in place, the cells each active object's axis-aligned bounding box covers.
+
+    Args:
+        occupancy: (B, GRID_SIZE, GRID_SIZE) float — 1.0 where occupied.
+        poses: (B, N, 7) env-local poses (XYZW).
+        active_mask: (B, N) bool.
+        sizes: (B, N, 3) object dimensions.
+    """
+    G = GRID_SIZE
+    grid_origin_x = -G * GRID_RES / 2.0  # -4.0 for 80 cells
+    grid_origin_y = -G * GRID_RES / 2.0
+
+    # Extract XY positions and yaw from poses (XYZW convention)
+    cx = poses[:, :, 0]  # (B, N)
+    cy = poses[:, :, 1]  # (B, N)
+    qz = poses[:, :, 5]  # (B, N) — XYZW: index 5 is qz
+    qw = poses[:, :, 6]  # (B, N) — XYZW: index 6 is qw
+    yaw = 2.0 * _rounded(torch.atan2, qz, qw)  # (B, N)
+
+    # Object half-sizes
+    wx = sizes[:, :, 0] / 2.0  # (B, N)
+    wy = sizes[:, :, 1] / 2.0  # (B, N)
+
+    # Rotated AABB half-extents
+    cos_yaw = torch.abs(_rounded(torch.cos, yaw))
+    sin_yaw = torch.abs(_rounded(torch.sin, yaw))
+    hx = wx * cos_yaw + wy * sin_yaw  # (B, N)
+    hy = wx * sin_yaw + wy * cos_yaw  # (B, N)
+
+    # Convert to grid cell ranges
+    x_min = ((cx - hx - grid_origin_x) / GRID_RES).long().clamp(0, G - 1)
+    x_max = ((cx + hx - grid_origin_x) / GRID_RES).long().clamp(0, G - 1)
+    y_min = ((cy - hy - grid_origin_y) / GRID_RES).long().clamp(0, G - 1)
+    y_max = ((cy + hy - grid_origin_y) / GRID_RES).long().clamp(0, G - 1)
+
+    # Rasterize each object (loop over objects — 44 is small)
+    for j in range(poses.shape[1]):
+        mask = active_mask[:, j]  # (B,)
+        if not mask.any():
+            continue
+        batch_idx = torch.where(mask)[0]
+        for b in batch_idx:
+            bi = b.item()
+            occupancy[bi, x_min[bi, j]:x_max[bi, j] + 1, y_min[bi, j]:y_max[bi, j] + 1] = 1.0
+
+
+def _mark_footprints(
+    occupancy: torch.Tensor,
+    poses: torch.Tensor,
+    active_mask: torch.Tensor,
+    sizes: torch.Tensor,
+    is_round: torch.Tensor,
+) -> None:
+    """Mark, in place, every cell whose closed square touches an active object's true footprint.
+
+    The footprint is a disc of radius x / 2 where ``is_round``, tested by the distance from its centre to the square,
+    and otherwise the rectangle at its yaw, tested on the square's two axes and its own. In float64, so that which
+    cells an edge reaches is decided by the poses and not by rounding.
+
+    Args:
+        occupancy: (B, GRID_SIZE, GRID_SIZE) float — 1.0 where occupied.
+        poses: (B, N, 7) env-local poses (XYZW).
+        active_mask: (B, N) bool.
+        sizes: (B, N, 3) object dimensions.
+        is_round: (B, N) bool.
+    """
+    half = GRID_RES / 2.0
+    centres = (torch.arange(GRID_SIZE, device=occupancy.device, dtype=torch.float64) + 0.5) * GRID_RES
+    centres = centres - GRID_SIZE * GRID_RES / 2.0
+    yaw = 2.0 * _rounded(torch.atan2, poses[:, :, 5], poses[:, :, 6])
+    cos = _rounded(torch.cos, yaw).double()
+    sin = _rounded(torch.sin, yaw).double()
+    wx = (sizes[:, :, 0] / 2.0).double()
+    wy = (sizes[:, :, 1] / 2.0).double()
+    # From each object's centre to each row's and each column's centre line, (B, N, G).
+    dx = centres - poses[:, :, 0:1].double()
+    dy = centres - poses[:, :, 1:2].double()
+
+    for j in range(poses.shape[1]):
+        envs = torch.where(active_mask[:, j] & is_round[:, j])[0]
+        if len(envs) > 0:
+            gap_x = (dx[envs, j].abs() - half).clamp(min=0.0)
+            gap_y = (dy[envs, j].abs() - half).clamp(min=0.0)
+            touch = gap_x.unsqueeze(2) ** 2 + gap_y.unsqueeze(1) ** 2 <= wx[envs, j].view(-1, 1, 1) ** 2
+            occupancy[envs] = occupancy[envs].masked_fill(touch, 1.0)
+        envs = torch.where(active_mask[:, j] & ~is_round[:, j])[0]
+        if len(envs) > 0:
+            c, s = cos[envs, j].view(-1, 1), sin[envs, j].view(-1, 1)
+            w, h = wx[envs, j].view(-1, 1), wy[envs, j].view(-1, 1)
+            x, y = dx[envs, j], dy[envs, j]  # (M, G)
+            square = half * (c.abs() + s.abs())  # the square's half-extent along either of the rectangle's axes
+            touch = (x.abs() <= w * c.abs() + h * s.abs() + half).unsqueeze(2)
+            touch = touch & (y.abs() <= w * s.abs() + h * c.abs() + half).unsqueeze(1)
+            touch &= ((x * c).unsqueeze(2) + (y * s).unsqueeze(1)).abs() <= (w + square).unsqueeze(2)
+            touch &= ((y * c).unsqueeze(1) - (x * s).unsqueeze(2)).abs() <= (h + square).unsqueeze(2)
+            occupancy[envs] = occupancy[envs].masked_fill(touch, 1.0)
+
+
 def _build_occupancy_grid(
     poses: torch.Tensor,
     active_mask: torch.Tensor,
@@ -551,18 +682,21 @@ def _build_occupancy_grid(
     room_h: torch.Tensor,
     device: torch.device,
     has_room_walls: torch.Tensor | None = None,
+    is_round: torch.Tensor | None = None,
 ) -> torch.Tensor:
-    """Rasterize object AABBs onto an occupancy grid.
+    """Rasterize objects onto an occupancy grid: their AABBs, or with ``is_round`` their true footprints.
 
     Args:
         poses: (B, N, 7) object poses in env-local frame [x, y, z, qx, qy, qz, qw] (XYZW).
         active_mask: (B, N) bool — True if object is placed (not parked).
-        sizes: (N, 3) object dimensions (X, Y, Z) — same for all envs.
+        sizes: (N, 3) object dimensions (X, Y, Z), or (B, N, 3) per env.
         room_w: (B,) room width.
         room_h: (B,) room height.
         device: torch device.
         has_room_walls: (B,) long — 1 if env has perimeter walls, 0 for open field.
             When None, all envs are treated as having room walls.
+        is_round: (N,) or (B, N) bool — True where an object's footprint is a disc, False where it is a
+            rectangle. When given, each object marks its true footprint; when None, its AABB.
 
     Returns:
         occupancy: (B, GRID_SIZE, GRID_SIZE) float — 1.0 = occupied, 0.0 = free.
@@ -578,38 +712,10 @@ def _build_occupancy_grid(
     grid_origin_x = -G * GRID_RES / 2.0  # -4.0 for 80 cells
     grid_origin_y = -G * GRID_RES / 2.0
 
-    # Extract XY positions and yaw from poses (XYZW convention)
-    cx = poses[:, :, 0]  # (B, N)
-    cy = poses[:, :, 1]  # (B, N)
-    qz = poses[:, :, 5]  # (B, N) — XYZW: index 5 is qz
-    qw = poses[:, :, 6]  # (B, N) — XYZW: index 6 is qw
-    yaw = 2.0 * _rounded(torch.atan2, qz, qw)  # (B, N)
-
-    # Object half-sizes
-    wx = sizes[:, 0].unsqueeze(0).expand(B, -1) / 2.0  # (B, N)
-    wy = sizes[:, 1].unsqueeze(0).expand(B, -1) / 2.0  # (B, N)
-
-    # Rotated AABB half-extents
-    cos_yaw = torch.abs(_rounded(torch.cos, yaw))
-    sin_yaw = torch.abs(_rounded(torch.sin, yaw))
-    hx = wx * cos_yaw + wy * sin_yaw  # (B, N)
-    hy = wx * sin_yaw + wy * cos_yaw  # (B, N)
-
-    # Convert to grid cell ranges
-    x_min = ((cx - hx - grid_origin_x) / GRID_RES).long().clamp(0, G - 1)
-    x_max = ((cx + hx - grid_origin_x) / GRID_RES).long().clamp(0, G - 1)
-    y_min = ((cy - hy - grid_origin_y) / GRID_RES).long().clamp(0, G - 1)
-    y_max = ((cy + hy - grid_origin_y) / GRID_RES).long().clamp(0, G - 1)
-
-    # Rasterize each object (loop over objects — 44 is small)
-    for j in range(N):
-        mask = active_mask[:, j]  # (B,)
-        if not mask.any():
-            continue
-        batch_idx = torch.where(mask)[0]
-        for b in batch_idx:
-            bi = b.item()
-            occupancy[bi, x_min[bi, j]:x_max[bi, j] + 1, y_min[bi, j]:y_max[bi, j] + 1] = 1.0
+    if is_round is not None:
+        _mark_footprints(occupancy, poses, active_mask, sizes.expand(B, N, 3), is_round.expand(B, N))
+    else:
+        _mark_aabbs(occupancy, poses, active_mask, sizes.expand(B, N, 3))
 
     # Mark cells outside the room bounding box as occupied.
     # Without this, BFS floods through doorway gaps into unbounded exterior,
@@ -640,6 +746,10 @@ def _build_occupancy_grid(
 # out by the radius, box corners round off — so the robot can legitimately
 # round obstacle corners instead of being pushed back a full diagonal.
 _DISC_KERNEL_CACHE: dict[torch.device, torch.Tensor] = {}
+_CLEARANCE_KERNEL_CACHE: dict[tuple[torch.device, float], torch.Tensor] = {}
+
+# Slack, in cells, for a cell centre at exactly the clearance from an occupied square: it stays free on every device.
+_CLEARANCE_TOL_CELLS = 1e-5
 
 
 def _disc_kernel(device: torch.device) -> torch.Tensor:
@@ -654,23 +764,43 @@ def _disc_kernel(device: torch.device) -> torch.Tensor:
     return kern
 
 
-def _inflate_obstacles(occupancy: torch.Tensor) -> torch.Tensor:
+def _clearance_kernel(device: torch.device, clearance_m: float) -> torch.Tensor:
+    """The cells whose centre is nearer than ``clearance_m`` to the square of the cell in the middle."""
+    kern = _CLEARANCE_KERNEL_CACHE.get((device, clearance_m))
+    if kern is None:
+        cells = clearance_m / GRID_RES
+        reach = math.ceil(cells + 0.5)
+        gap = [max(abs(k) - 0.5, 0.0) for k in range(-reach, reach + 1)]
+        kern = torch.tensor(
+            [[float(math.hypot(a, b) < cells - _CLEARANCE_TOL_CELLS) for b in gap] for a in gap], device=device
+        ).view(1, 1, len(gap), len(gap))
+        _CLEARANCE_KERNEL_CACHE[(device, clearance_m)] = kern
+    return kern
+
+
+def _inflate_obstacles(occupancy: torch.Tensor, clearance_m: float | None = None) -> torch.Tensor:
     """Dilate the occupancy grid by the robot radius with a DISC structuring
     element — the Minkowski sum of obstacles with the robot's footprint circle.
 
     A cell is blocked iff any obstacle cell lies within ``INFLATION_CELLS`` of
     it in Euclidean distance (conv2d with the 0/1 disc kernel counts obstacle
-    cells inside the disc; >0 means blocked).
+    cells inside the disc; >0 means blocked). With ``clearance_m`` it is blocked
+    iff its centre is nearer than that to an obstacle cell's square, so every
+    free centre keeps the clearance.
 
     Args:
         occupancy: (B, Gx, Gy) float — 1.0 = occupied.
+        clearance_m: Hard clearance in metres; ``None`` keeps the ``INFLATION_CELLS`` disc.
 
     Returns:
         free_space: (B, Gx, Gy) bool — True = passable after inflation.
     """
-    kern = _disc_kernel(occupancy.device)
+    if clearance_m is None:
+        kern = _disc_kernel(occupancy.device)
+    else:
+        kern = _clearance_kernel(occupancy.device, clearance_m)
     inflated = F.conv2d(
-        occupancy.unsqueeze(1), kern, padding=INFLATION_CELLS
+        occupancy.unsqueeze(1), kern, padding=kern.shape[-1] // 2
     ).squeeze(1)
     return inflated < 0.5
 
@@ -1154,6 +1284,8 @@ def generate_proc_room(
     compounds: tuple[CompoundCfg, ...] = ()
     compound_prob = 0.0
     mid_room_prob = 0.0
+    is_round = None
+    clearance_m = None
     if placement is not None:
         if placement.furniture_sequence is not None:
             furn_seq = placement.furniture_sequence
@@ -1167,6 +1299,8 @@ def generate_proc_room(
         compounds = placement.compounds
         compound_prob = placement.compound_prob
         mid_room_prob = placement.mid_room_furniture_prob or 0.0
+        is_round = OBJECT_IS_ROUND.to(device) if placement.true_footprints else None
+        clearance_m = placement.clearance_m
         if placement.column_prob > 0.0 and placement.column_count > 0:
             column_prob = placement.column_prob
             column_count = placement.column_count
@@ -1578,8 +1712,10 @@ def generate_proc_room(
 
     # --- Phase 5: BFS solvability check ---
     placed_mask = active_mask.clone() if health_sink is not None else None
-    occupancy = _build_occupancy_grid(poses, active_mask, sizes, room_w, room_h, device, has_room_walls)
-    free_space = _inflate_obstacles(occupancy)
+    occupancy = _build_occupancy_grid(
+        poses, active_mask, sizes, room_w, room_h, device, has_room_walls, is_round
+    )
+    free_space = _inflate_obstacles(occupancy, clearance_m)
 
     # BFS from room center (0, 0)
     center_r, center_c = _xy_to_grid(
@@ -1615,8 +1751,10 @@ def generate_proc_room(
                         break
 
             # Rebuild and re-check
-            occupancy = _build_occupancy_grid(poses, active_mask, sizes, room_w, room_h, device, has_room_walls)
-            free_space = _inflate_obstacles(occupancy)
+            occupancy = _build_occupancy_grid(
+                poses, active_mask, sizes, room_w, room_h, device, has_room_walls, is_round
+            )
+            free_space = _inflate_obstacles(occupancy, clearance_m)
             start_cells = center_cells
             if relocate_seed:
                 start_cells, moved = _relocate_blocked_seeds(free_space, center_cells)
@@ -1628,7 +1766,7 @@ def generate_proc_room(
 
     # --- Phase 6: Extract spawn points ---
     # The shared pool feeds robot reset, the goal command, and the subgoal
-    # planner endpoints (0.3 m robot-radius inflation).
+    # planner endpoints, all on free cells of the inflated grid.
     spawn_xy, spawn_count = _extract_spawn_points(reachable)
 
     # Store on env for robot reset, goal command, and path planning
@@ -1645,11 +1783,15 @@ def generate_proc_room(
         env._proc_room_free_space = torch.zeros(
             env.num_envs, GRID_SIZE, GRID_SIZE, dtype=torch.bool, device=device
         )
+        env._proc_room_occupancy = torch.zeros_like(env._proc_room_free_space)
 
     env._proc_room_spawn_pts[env_ids] = spawn_xy
     env._proc_room_spawn_count[env_ids] = spawn_count
     env._proc_room_active_mask[env_ids] = active_mask
     env._proc_room_free_space[env_ids] = free_space
+    # The grid before inflation and the clearance it was inflated by, for the subgoal command's distance test.
+    env._proc_room_occupancy[env_ids] = occupancy > 0.5
+    env._proc_room_clearance_m = clearance_m
 
     # Robot-spawn-only pool: a more-eroded interior read solely by the robot
     # reset event, so the robot starts with more clearance than the goal /

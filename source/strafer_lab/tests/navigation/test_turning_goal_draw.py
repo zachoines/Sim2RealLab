@@ -8,13 +8,15 @@ an env stand-in holding real enclosed rooms (the depth stacks' generator argumen
 A frozen digest pins the base draw's output and both random streams on those rooms. It hashes only what is exact on
 every CPU kernel family (the paths, goals, turning, lookahead and stream positions, not the float32 arc or command), and
 it also pins the rooms themselves and the planner: a diff is a change to the draw, the enclosed room or the planner,
-not a test to update.
+not a test to update. The base command sets no clearance, so its rooms leave the placement's clearance and true
+footprints unset; a second digest pins the enclosed room's own command on its own rooms, with both.
 
 No Kit, no GPU. Run with the pure-Python lab tests.
 """
 from __future__ import annotations
 
 import copy
+import dataclasses
 import hashlib
 import math
 from types import SimpleNamespace
@@ -72,12 +74,17 @@ def _env(seed, num_envs=_NUM_ENVS):
     return env, root
 
 
-def _new_rooms(env, root):
-    """Generate every env's room with the enclosed arguments and put the robot on a point of its robot pool."""
-    ids = torch.arange(env.num_envs)
-    _proc_room.generate_proc_room(env, ids, **dict(_env_cfg._GENERATE_PROC_ROOM_ENCLOSED.params))
-    pick = (torch.rand(env.num_envs) * env._proc_room_robot_spawn_count.clamp(min=1).float()).long()
-    root[:, :2] = env._proc_room_robot_spawn_pts[ids, pick] + env.scene.env_origins[:, :2]
+def _new_rooms(env, root, as_shipped=False, ids=None):
+    """Generate the envs' rooms (every env's by default) with the enclosed arguments and put each robot on a point of
+    its robot pool. Unless ``as_shipped``, the placement's clearance and true footprints are unset, as a command
+    without a clearance needs."""
+    ids = torch.arange(env.num_envs) if ids is None else torch.tensor(ids)
+    params = dict(_env_cfg._GENERATE_PROC_ROOM_ENCLOSED.params)
+    if not as_shipped:
+        params["placement"] = dataclasses.replace(params["placement"], true_footprints=False, clearance_m=None)
+    _proc_room.generate_proc_room(env, ids, **params)
+    pick = (torch.rand(len(ids)) * env._proc_room_robot_spawn_count[ids].clamp(min=1).float()).long()
+    root[ids, :2] = env._proc_room_robot_spawn_pts[ids, pick] + env.scene.env_origins[ids, :2]
 
 
 def _cfg(cls=SubgoalCommandCfg, **kwargs):
@@ -91,13 +98,13 @@ def _feed(h, t):
     h.update(c.numpy().tobytes())
 
 
-def _draw_digest(cfg, seed):
+def _draw_digest(cfg, seed, as_shipped=False):
     """The command's reset output over ``_RESETS`` resets of fresh rooms, and both random streams' positions after."""
     env, root = _env(seed)
     term = cfg.class_type(cfg, env)
     h = hashlib.sha256()
     for _ in range(_RESETS):
-        _new_rooms(env, root)
+        _new_rooms(env, root, as_shipped)
         term.reset(env_ids=list(range(env.num_envs)))
         cursor = term.path_cursor
         for t in (cursor.paths, cursor.path_len, term._goal_local, term._path_fallback, term._path_turning,
@@ -289,3 +296,141 @@ def test_the_enclosed_room_composes_the_turning_draw_and_the_open_top_room_does_
     assert type(nocam) is SubgoalCommandCfg and nocam.class_type is SubgoalCommand
     shared = {k: v for k, v in vars(nocam).items() if k != "class_type"}
     assert {k: v for k, v in vars(depth).items() if k in shared} == shared
+
+
+# ---------------------------------------------------------------------------
+# The enclosed room's clearance
+# ---------------------------------------------------------------------------
+
+
+def _shipped_cfg():
+    shipped = _composed.StraferNavCfg_RLDepthSubgoal_Robust().commands.goal_command
+    return _cfg(TurningGoalSubgoalCommandCfg, turning_goal_prob=shipped.turning_goal_prob,
+                turning_goal_candidates=shipped.turning_goal_candidates, clearance_m=shipped.clearance_m)
+
+
+_ENCLOSED_DRAW_GOLDEN = {
+    20261221: "654d26c75182b5b27ff095b1db3567c961d4c91d17c64c2604861cbc68ce9f38",
+    20261222: "c9704d448f71cb7520f69fcdd69150694aa73a23a1bb0a9dcb8480332d24d77d",
+}
+
+
+@pytest.mark.parametrize("seed", sorted(_ENCLOSED_DRAW_GOLDEN))
+def test_the_enclosed_rooms_draw_matches_its_golden(seed):
+    assert _draw_digest(_shipped_cfg(), seed, as_shipped=True) == _ENCLOSED_DRAW_GOLDEN[seed]
+
+
+def test_the_enclosed_command_and_its_room_share_one_clearance():
+    clearance = _env_cfg._ENCLOSED_PLACEMENT.clearance_m
+    assert clearance is not None and _env_cfg._ENCLOSED_PLACEMENT.true_footprints
+    assert _shipped_cfg().clearance_m == clearance
+
+
+@pytest.mark.parametrize("cfg_clearance, as_shipped", ((None, True), (0.25, False), (0.2, True)))
+def test_a_command_and_a_room_with_different_clearances_are_refused(cfg_clearance, as_shipped):
+    """At the reset draw and at a replan alike."""
+    env, root = _env(20261224, num_envs=2)
+    cfg = _cfg(TurningGoalSubgoalCommandCfg, clearance_m=cfg_clearance)
+    term = cfg.class_type(cfg, env)
+    _new_rooms(env, root, as_shipped)
+    with pytest.raises(ValueError, match="clearance_m"):
+        term.reset(env_ids=[0, 1])
+    term._replan_steps = 1
+    with pytest.raises(ValueError, match="clearance_m"):
+        term._replan(root[:, :2])
+
+
+def _distance_to_occupied(points, occupancy):
+    """Each point's distance to the nearest occupied cell's square, by direct search over all of them."""
+    centres = (np.argwhere(occupancy) + 0.5) * GRID_RES + np.array(_PROC_ROOM_GRID_ORIGIN)
+    gap = np.maximum(np.abs(points[:, None] - centres[None]) - GRID_RES / 2.0, 0.0)
+    return np.hypot(gap[..., 0], gap[..., 1]).min(axis=1)
+
+
+def _followed(env, term, env_idx, samples_per_step):
+    """The path the policy follows, in the env's frame: its waypoints and points between them."""
+    n = int(term.path_cursor.path_len[env_idx])
+    path = term.path_cursor.paths[env_idx, :n].double().numpy() - env.scene.env_origins[env_idx, :2].double().numpy()
+    t = np.arange(samples_per_step)[:, None, None] / samples_per_step
+    return np.concatenate([(path[None, :-1] * (1 - t) + path[None, 1:] * t).reshape(-1, 2), path[-1:]])
+
+
+def _least_distance(env, term, ids, away_from_start_m=0.0):
+    """The nearest any of the envs' followed paths comes to an occupied cell of its own room, beyond a distance from
+    the path's start."""
+    least = math.inf
+    for b in ids:
+        points = _followed(env, term, b, samples_per_step=5)
+        points = points[np.hypot(*(points - points[0]).T) >= away_from_start_m]
+        least = min(least, float(_distance_to_occupied(points, env._proc_room_occupancy[b].numpy()).min()))
+    return least
+
+
+# What a followed path may lose between two samples of a straight stretch, or between two waypoints the noise moved.
+_BETWEEN_WAYPOINTS_M = 0.0075
+
+
+def test_followed_paths_keep_the_clearance_after_the_noise():
+    """On the enclosed room's own rooms no point of a followed path is nearer to an occupied cell than the clearance,
+    less the few millimetres it can lose between waypoints. The same command without the distance test, on the same
+    rooms, does come nearer: the bound is the test's doing."""
+    cfg = _shipped_cfg()
+    least = {}
+    for with_test in (True, False):
+        env, root = _env(20261228)
+        term = cfg.class_type(cfg, env)
+        if not with_test:
+            term._clearance_args = lambda env_ids: [{}] * len(env_ids)
+        least[with_test] = math.inf
+        for _ in range(_RESETS):
+            _new_rooms(env, root, as_shipped=True)
+            term.reset(env_ids=list(range(env.num_envs)))
+            assert float(term._path_fallback.sum()) == 0.0
+            least[with_test] = min(least[with_test], _least_distance(env, term, range(env.num_envs)))
+    assert least[True] >= cfg.clearance_m - _BETWEEN_WAYPOINTS_M
+    assert least[False] < cfg.clearance_m - 0.02
+
+
+def test_a_reset_of_some_envs_plans_each_on_its_own_grid():
+    env, root = _env(20261230)
+    cfg = _shipped_cfg()
+    term = cfg.class_type(cfg, env)
+    _new_rooms(env, root, as_shipped=True)
+    term.reset(env_ids=list(range(env.num_envs)))
+    for ids in ([6, 1, 4], [7, 3], [5, 2, 6]):
+        _new_rooms(env, root, as_shipped=True, ids=ids)
+        term.reset(env_ids=ids)
+        assert float(term._path_fallback[ids].sum()) == 0.0
+        assert _least_distance(env, term, ids) >= cfg.clearance_m - _BETWEEN_WAYPOINTS_M
+
+
+def test_a_replan_from_inside_the_clearance_plans_and_keeps_the_clearance_after_its_first_step():
+    """A robot that has drifted nearer to an obstacle than the clearance gets a path out: the first step of its replan
+    is not tested. The path it installs starts at the robot, and past that step it keeps the clearance as a reset's
+    path does, its noise included."""
+    env, root = _env(20261229)
+    cfg = _shipped_cfg()
+    term = cfg.class_type(cfg, env)
+    _new_rooms(env, root, as_shipped=True)
+    term.reset(env_ids=list(range(env.num_envs)))
+    for b in range(env.num_envs):
+        free, occupancy = env._proc_room_free_space[b].numpy(), env._proc_room_occupancy[b].numpy()
+        # A blocked cell beside a cell of the goal's own pool, so that the way out reaches the goal.
+        pool = env._proc_room_spawn_pts[b, : int(env._proc_room_spawn_count[b])].numpy()
+        cells = np.floor((pool - np.array(_PROC_ROOM_GRID_ORIGIN)) / GRID_RES).astype(int)
+        beside = [(r + dr, c) for r, c in cells for dr in (-1, 1) if not free[r + dr, c] and not occupancy[r + dr, c]]
+        r, c = beside[0]
+        start = (np.array([r, c]) + 0.5) * GRID_RES + np.array(_PROC_ROOM_GRID_ORIGIN)
+        assert _distance_to_occupied(start[None], occupancy)[0] < cfg.clearance_m
+        root[b, :2] = torch.from_numpy(start).float() + env.scene.env_origins[b, :2]
+    term._replan_steps = 1
+    for _ in range(4):
+        before = term.path_cursor.paths.clone()
+        term._replan(root[:, :2])
+        for b in range(env.num_envs):
+            assert not torch.equal(term.path_cursor.paths[b], before[b])
+            assert torch.allclose(term.path_cursor.paths[b, 0], root[b, :2], atol=1e-5)
+        # The first step is not tested. It ends one cell past the free cell beside the robot, up to 0.224 m away, so
+        # two cells leave out all of it but its end.
+        least = _least_distance(env, term, range(env.num_envs), away_from_start_m=2 * GRID_RES)
+        assert least >= cfg.clearance_m - _BETWEEN_WAYPOINTS_M

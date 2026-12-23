@@ -241,7 +241,6 @@ Read back on the deployed launch, over windows of at least 60 s:
 | `/d555/depth/metadata` | `clock_domain global_time`; `hw_timestamp`, `actual_exposure`, `gain_level` present; `frame_timestamp` distinct per frame |
 | `/d555/aligned_depth_to_color/image_raw`, `.../image_sync` | ~30 Hz |
 | `/d555/imu/unscaled`, `/d555/imu`, `/d555/imu/filtered` | ~200 Hz, stamps every 5 ms; `/d555/imu` has one publisher, `gyro_scale_relay` |
-| `gyro_scale_relay` in the perception log | `D555 gyro scale <factor> for librealsense <version>, firmware <version>, USB`; an error that names what it found means the combination is not listed (see "The gyro's scale") |
 | `strafer_inference` cadence line | `imu` absent from `stale_sources` |
 | `depth_to_pointcloud` (in `slam`) | no "do not appear to be synchronized" warnings; `/d555/aligned_depth_to_color/points` publishing. This needs `timestamp_fixer` to pass stamps through; an image whose perception log reads `TimestampFixer ready (restamp)` re-stamps and must be rebuilt. `/scan` also needs `base_link`, which `base` publishes |
 | `systemctl is-enabled iio-sensor-proxy` | `masked` |
@@ -255,46 +254,8 @@ Read back on the deployed launch, over windows of at least 60 s:
 
 The perception launch uses the unified IMU (`unite_imu_method: 2`): gyro at 200 Hz,
 accel at 100 Hz, published together at 200 Hz. `perception.launch.py` remaps that topic to
-`/d555/imu/unscaled`, and `gyro_scale_relay` republishes it on `/d555/imu`.
-
-### The gyro's scale
-
-On Linux the gyro reads low. librealsense sizes one gyro count at the ±125 °/s range as
-250/65536 °/s, but it converts the counts on its HID path at 1e-4 °/s each, a factor that
-assumes the HID backend has already multiplied them by 10000. Its Linux HID backend leaves
-the counts unscaled, and the gyro reads low by the ratio of the two, about 38 times. Whether
-the camera's firmware takes part is not established.
-
-`gyro_scale_relay` multiplies `angular_velocity` by that ratio
-(`strafer_shared.d555_gyro_scale.D555_GYRO_SCALE`) and passes every other field through
-unchanged: the stamp, the frame, the acceleration, the orientation and the covariances. So
-`/d555/imu` and `/d555/imu/filtered` carry the true rate, and the IMU filter's orientation
-integrates it. No consumer applies a factor of its own.
-
-The factor holds only for what it was read on, which `D555_GYRO_SCALE_COMBINATIONS` lists:
-the librealsense version, the camera's firmware and its connection. At start the relay
-reads the installed `ros-<distro>-librealsense2` package's version and, from
-`/d555/device_info`, the firmware and the USB type descriptor (a camera on Ethernet reports
-none). On a combination that is not listed it logs an error naming what it found and what is
-listed, and publishes nothing on `/d555/imu`. A librealsense version or firmware that scales
-the gyro itself is therefore refused, not corrected twice, until a read lists it with factor 1.
-The list holds librealsense by its upstream version, so a rebuild of 2.58.4 under a new Debian
-revision reads as 2.58.4.
-
-To list a new combination, read the gyro at rest on `/d555/imu/unscaled`, which the wrapper
-keeps publishing while the relay refuses: the median per-axis standard deviation over 20 s,
-with the first 2 s dropped.
-- Below 2.5e-4 rad/s, the gyro reads low: list the combination with the factor.
-- From 5e-4 to 6e-3 rad/s, it reads at its true rate: list it with factor 1.
-- Anything else is not listed until it is understood.
-
-A listing is a change to that list plus an image rebuild.
-
-A gyro recorded on a build without the relay reads about 38 times low, on `/d555/imu` and
-`/d555/imu/filtered` alike. On a combination listed with the factor, `/d555/imu/unscaled` and
-any read of librealsense itself, `source/strafer_ros/test_d555_camera.py` included, read low
-too, with the relay or without it. Their noise and bias compared with the training model's
-figures would read about 38 times lower than the IMU's own.
+`/d555/imu/unscaled`, and `gyro_scale_relay` republishes it on `/d555/imu` with the gyro at its
+true rate (the `strafer_ros` README's Design section says how).
 
 ## Known issues
 

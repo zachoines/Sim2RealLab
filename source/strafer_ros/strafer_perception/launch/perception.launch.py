@@ -64,8 +64,7 @@ def generate_launch_description():
                     "enable_gyro": "true",
                     "enable_accel": "true",
 
-                    # Stream profiles: WIDTHxHEIGHTxFPS
-                    # D555 native resolutions: 640x360 (not 640x480)
+                    # Stream profiles: WIDTHxHEIGHTxFPS, at the D555's native 640x360
                     "depth_module.depth_profile": "640x360x30",
                     "rgb_camera.color_profile": "640x360x30",
 

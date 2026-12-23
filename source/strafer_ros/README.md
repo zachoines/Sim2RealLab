@@ -293,7 +293,8 @@ python3 source/strafer_ros/tune_pid.py --tune         # set + measure
 python3 source/strafer_ros/diagnose_roboclaw.py
 python3 source/strafer_ros/diagnose_roboclaw.py --set-gains --write-nvm --front-only
 
-# D555 camera + IMU standalone check
+# D555 camera + IMU standalone check. It reads librealsense directly, so where the
+# gyro scale relay applies its factor, these gyro figures read low by it (see Design)
 python3 source/strafer_ros/test_d555_camera.py
 
 # SLAM + motion verification (requires navigation.launch.py running)
@@ -333,6 +334,8 @@ cat /proc/sys/net/core/rmem_max   # expect 16777216
 **The autonomy layer is not a ROS package.** `strafer_autonomy` is a pip-installed Python package that uses `rclpy` at runtime for the command server and ROS client. This keeps the mission runner, schemas, and HTTP clients testable in plain Python environments while still running inside the ROS 2 graph on the Jetson.
 
 **The `*_sync` topics are authoritative for grounding and projection.** `timestamp_fixer` relays the four camera topics as `*_sync` with their stamps unchanged: with the host modules in [`docs/guides/D555_IMU_KERNEL_FIX.md`](../../docs/guides/D555_IMU_KERNEL_FIX.md) the D555 stamps on librealsense's global time, about 25 ms behind receive time, and a frame's image and camera_info share one stamp, which `depth_to_pointcloud`'s exact sync needs. Consumers (RTAB-Map, `depth_to_pointcloud`, `goal_projection_node`, the executor's ROS client) subscribe to the `*_sync` versions, never to the raw topics; the Foxglove layout's colour panels do too.
+
+**The D555 gyro is scaled once, by `gyro_scale_relay`.** With librealsense 2.58.4 on Linux the gyro reads low by `strafer_shared.d555_gyro_scale.D555_GYRO_SCALE`, about 38: on the HID path that release converts the counts of every D500 firmware at 1e-4 °/s each, a factor that expects the host backend to have multiplied them by 10000 first, and its Linux backend leaves them unscaled. From 2.59.1, librealsense applies that factor only to firmware 7.58.40672.12546 and later. `perception.launch.py` remaps the wrapper's united IMU to `/d555/imu/unscaled`; the relay multiplies `angular_velocity` by the factor and republishes it on `/d555/imu` with every other field unchanged, so `/d555/imu/filtered` and every consumer read the true rate and none applies a factor of its own. The factor holds only for the librealsense version, camera firmware and connection in `D555_GYRO_SCALE_COMBINATIONS`, since a librealsense or firmware that scales the gyro itself would otherwise be corrected twice. On anything else the relay logs an error naming what it found and what is listed, and publishes nothing on `/d555/imu`; at start the perception log names the factor and the combination. The list holds librealsense by its upstream version, so a rebuild under a new Debian revision reads as the same version. To list a combination, take the median per-axis standard deviation of `/d555/imu/unscaled` over 20 s at rest, the first 2 s dropped: below 2.5e-4 rad/s it is listed with the factor, from 5e-4 to 6e-3 rad/s with factor 1, and anything else stays unlisted until understood. Bags from a build without the relay hold the low gyro, and so, on a combination listed with the factor, do `/d555/imu/unscaled` and direct librealsense reads such as `test_d555_camera.py`: their noise and bias read about 38 times below the IMU's own.
 
 **URDF is the single source of truth for `base_link → d555_link`.** `robot_state_publisher` publishes it, and the URDF places the mount at `CAMERA_OFFSET_X/Y/Z` from `strafer_shared.constants`.
 

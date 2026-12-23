@@ -147,7 +147,7 @@ def test_hole_rate_on_wall_pixels(depth_env):
     print(f"      Hole prob (measured): {result.observed_rate:.6f}")
     print(f"      Binomial p-value: {result.p_value:.4f} (alpha={1 - CONFIDENCE_LEVEL})")
 
-    if not result.reject_null:
+    if result.reject_null:
         debug_camera_orientation(depth_env)
 
     # Pass if we fail to reject H0 (rates are consistent)

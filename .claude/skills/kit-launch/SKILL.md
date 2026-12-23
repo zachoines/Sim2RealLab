@@ -39,6 +39,13 @@ systemctl --user status kit-noise-models --no-pager      # the main PID
 journalctl --user -u kit-noise-models --no-pager | tail -20
 ```
 
+**From a clone or worktree.** There is no `.env`, and the editable installs can import the main checkout's code
+(`kit-free-suite`'s step 1 note and its step 3). Inside the unit's command, before the run: load the main
+checkout's `.env` (`set -a; . <main>/.env; set +a`) ahead of `env_setup.sh`; export `PYTHONPATH` as that skill's
+step 3 gives it; and run that step's `__file__` print under `$ISAACLAB -p`, without its `PYTHONPATH=` prefix and
+with its `-c` string double-quoted, into a log of its own (`> logs/<unit>-imports.log 2>&1`, since the run's
+redirect truncates the run's log). Read the paths there before any result.
+
 Record the unit name and the main PID when it starts; they are how the run is stopped (step 5).
 
 ## 3. Kit suites

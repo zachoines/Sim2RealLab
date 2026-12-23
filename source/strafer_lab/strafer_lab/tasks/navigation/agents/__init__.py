@@ -18,7 +18,13 @@ import it by module path.
 from .rsl_rl_ppo_cfg import STRAFER_PPO_RUNNER_CFG, STRAFER_PPO_RECURRENT_RUNNER_CFG, STRAFER_PPO_DEPTH_RUNNER_CFG
 from .distributions import AffineBetaDistribution, BetaDistributionCfg
 from .depth_rnn_model import StraferDepthRNNModel, StraferDepthRNNModelCfg
-from .depth_encoders import SpatialSoftArgmax, DeFMDepthEncoder, DepthEncoder, create_depth_encoder
+from .depth_encoders import (
+    SpatialSoftArgmax,
+    DeFMDepthEncoder,
+    DepthEncoder,
+    DepthEncoderUnavailableError,
+    create_depth_encoder,
+)
 
 
 __all__ = [
@@ -32,5 +38,6 @@ __all__ = [
     "SpatialSoftArgmax",
     "DeFMDepthEncoder",
     "DepthEncoder",
+    "DepthEncoderUnavailableError",
     "create_depth_encoder",
 ]

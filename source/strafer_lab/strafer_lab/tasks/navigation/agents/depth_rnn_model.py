@@ -193,6 +193,12 @@ class StraferDepthRNNModel(RNNModel):
     # -- Depth encoding -------------------------------------------------------
 
     @property
+    def depth_encoder_type(self) -> str:
+        """The encoder type its config names (``depth_encoder_type``), handed to ``create_depth_encoder`` when its
+        observation carries depth."""
+        return self._depth_encoder_type
+
+    @property
     def encoded_obs_dim(self) -> int:
         """Dimension of the encoded observation (after depth compression).
 

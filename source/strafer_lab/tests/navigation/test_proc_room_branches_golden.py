@@ -189,10 +189,11 @@ CASES = {
         (20315534, 20323453, 20331372), 8, _ALL8, 7, _zero_origins, _enclosed(robot_spawn_inflation_cells=40),
         False,
     ),
-    # An erosion that empties some envs' robot pool and not others: the fallback is per env.
+    # An erosion that empties some envs' robot pool and not others: the fallback is per env. The furniture stays
+    # against the walls, so these seeds keep both kinds of env.
     "robot-pool-fallback-mixed": (
-        (20315534, 20323453, 20331372), 8, _ALL8, 7, _zero_origins, _enclosed(robot_spawn_inflation_cells=8),
-        False,
+        (20315534, 20323453, 20331372), 8, _ALL8, 7, _zero_origins,
+        _enclosed(robot_spawn_inflation_cells=8, placement=_mid_room(None)), False,
     ),
     # Negative budgets on an env without curriculum difficulty take no prefix of the sequences.
     "no-difficulty-negative-budgets": (
@@ -283,11 +284,11 @@ _SWEEP_GOLDEN = {
     "enclosed-args-levels-0-1-s20331372": "045a8ec61a56f5114ca40fc1e13fc47b1f35a74fbc11df280af5b726aeb82024",
     "enclosed-args-levels-0-1-s20339291": "b8e36e1a834095e8e498901009fd6548946f5c01ed2909d03c946dad0038cdb8",
     "enclosed-args-levels-0-1-s20347210": "0e83dace014c85218c2fe4a2f30afc251b216e53db82c00a7f487441424b38e7",
-    "enclosed-args-levels-2-3-s20260101": "11d3607f920a34c2ebb593977830ae657738d5224a58cbe3dab5455e79afa59f",
-    "enclosed-args-levels-2-3-s20268020": "d36d6bdb22b604e2564593b443d65367f1fc45a012485b5c81dd3e7e4e3d4555",
-    "enclosed-args-levels-2-3-s20275939": "1d0c11287384210de01b3623e467fe721abd73cf45000f7f3e15fc74fdc2172a",
-    "origins-partial-resets-sink-s20283858": "28a6e74cf00d6325b06ea67a6f682f61fc4162b534e54832e5cb7265401f8880",
-    "origins-partial-resets-sink-s20291777": "4a19aa31dda57caa485e8e9bd9ea1542a8c6d41315e1a78d2a8f93c9a3fec9a3",
+    "enclosed-args-levels-2-3-s20260101": "7182c7bd67c26e6b36e62cc4bddd6af349595128721c5e7e4898730739b9af50",
+    "enclosed-args-levels-2-3-s20268020": "76d2b31709db5ce3d7a1318645614e3c976088fb10c146fff18c39bef7004aff",
+    "enclosed-args-levels-2-3-s20275939": "da7aeffd2830b758eeea7905f1505c0cb3f011e21797d29c40101f78bd150058",
+    "origins-partial-resets-sink-s20283858": "db1fc0150a4d38b1e0820b6282401d63376afff16dcca0193121bbb67ea80bc9",
+    "origins-partial-resets-sink-s20291777": "d7d96c72cd791cdeb10c6645d52e3f239d042a05d861c8bc590a0fbb1e7196de",
     "custom-sequences-s20291777": "cccf943f8f3acb1986a43543c2b79ecccb90afa9e565d89a65f9450586b1ebe7",
     "custom-sequences-s20299696": "a5d7fa22598e1df1608bc974b28d3b5bb4fbee07ab37a925dc331f4724cde0bd",
     "custom-sequences-s20307615": "a9bb9cb2dd3346ae7750497f48be58ae88e21f57d1b897b29590f25a5153bb21",
@@ -297,9 +298,9 @@ _SWEEP_GOLDEN = {
     "column-exit-just-below-sink-s20363048": "f9662f3bc7719b6d92aa96166d292a9e10b9f98a6146bdad9522e2b150d55db4",
     "column-exit-just-above-sink-s20370967": "81ce84542cd75939d12058a6423a30df97e1892b5bc23eedea58229c5266cbd0",
     "column-exit-just-above-sink-s20378886": "eea67274b464b56c4468bb3747cba97dc8c83eb0178b15a36b8818169bfdb2f7",
-    "robot-pool-fallback-s20315534": "4de9ff683e38cb0208c869ec655f2fb59931bf922513ff46719239f0bcbbd831",
-    "robot-pool-fallback-s20323453": "068c9d24b5711e64d96ecb591c4ebd8185556d64abdb39fa86d395c27eec4853",
-    "robot-pool-fallback-s20331372": "f206ff001043935418fcbe5e22cf72a76091d84cc5f4f15afaef527a48a0919e",
+    "robot-pool-fallback-s20315534": "d6ffa0d913f05a7830ad746b3022422b16f9d38603d1bf18e0a19b8adcd67dad",
+    "robot-pool-fallback-s20323453": "6fc55b99b9eab7115f75e3273aa69b6c642a33eed3f0dde9f1ce7ba43bb3a905",
+    "robot-pool-fallback-s20331372": "1dab14cf4476ea63b3a9c5ad16cfcd8d5898706a1cc687acfe1ab08c2775e9c8",
     "robot-pool-fallback-mixed-s20315534": "d3c6bdee9741e4eb9ce0302b0464bafba23f1125c354080263ce71097e0b29d1",
     "robot-pool-fallback-mixed-s20323453": "5ab5671c12c459dab824ec44e58fa6f0c87fbe010dca1417bf9e7c48f3d1ef49",
     "robot-pool-fallback-mixed-s20331372": "34bef3ed7660d15fcb3764cb00a2bce8a51d3270307d85fb46437401ffc54d80",

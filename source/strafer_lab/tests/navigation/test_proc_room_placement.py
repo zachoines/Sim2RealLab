@@ -936,14 +936,15 @@ def _furniture_wall_clearances(env, entities):
 
 @pytest.mark.parametrize("difficulty", (1, 4, 7))
 def test_mid_room_furniture_unset_or_at_zero_draws_nothing(difficulty):
-    """Unset or at 0 the lever draws no coin, so the room and the stream are the enclosed placement's."""
-    base = _digest(*_run(num_envs=16, difficulty=difficulty, placement=_env_cfg._ENCLOSED_PLACEMENT, **_ENCLOSED_KW))
+    """Unset or at 0 the lever draws no coin, so the room and the stream are those of the enclosed placement with the
+    lever unset."""
+    base = _digest(*_run(num_envs=16, difficulty=difficulty, placement=_mid_room(None), **_ENCLOSED_KW))
     assert _digest(*_run(num_envs=16, difficulty=difficulty, placement=_mid_room(0.0), **_ENCLOSED_KW)) == base
 
 
 def test_mid_room_furniture_draws_no_coin_on_the_open_field():
     """Open-field levels already scatter furniture at a random yaw; the lever leaves them, and their stream, alone."""
-    base = _digest(*_run(num_envs=16, difficulty=1, placement=_env_cfg._ENCLOSED_PLACEMENT, **_ENCLOSED_KW))
+    base = _digest(*_run(num_envs=16, difficulty=1, placement=_mid_room(None), **_ENCLOSED_KW))
     assert _digest(*_run(num_envs=16, difficulty=1, placement=_mid_room(0.5), **_ENCLOSED_KW)) == base
 
 
@@ -959,7 +960,7 @@ def test_mid_room_furniture_keeps_its_footprint_off_every_wall_at_any_yaw():
 
 
 def test_without_the_lever_furniture_stands_flush_against_a_wall():
-    clearances = _furniture_wall_clearances(*_run(num_envs=64, difficulty=7, placement=_env_cfg._ENCLOSED_PLACEMENT,
+    clearances = _furniture_wall_clearances(*_run(num_envs=64, difficulty=7, placement=_mid_room(None),
                                                   **_ENCLOSED_KW))
     assert clearances and max(abs(face) for face, _ in clearances) < 1e-5
 
@@ -1018,9 +1019,11 @@ def test_mid_room_furniture_rooms_stay_solvable():
     assert sink["bfs_failed"] == 0 and sink["placed_furniture"] > 64
 
 
-def test_the_enclosed_placement_leaves_mid_room_furniture_unset():
+def test_only_the_enclosed_placement_places_furniture_mid_room():
+    """Off by default; on in the enclosed room's placement (whose term passes it, and the open-top room's none, as the
+    corner-rule test checks)."""
     assert PlacementCfg().mid_room_furniture_prob is None
-    assert _env_cfg._ENCLOSED_PLACEMENT.mid_room_furniture_prob is None
+    assert _env_cfg._ENCLOSED_PLACEMENT.mid_room_furniture_prob > 0.0
 
 
 @pytest.fixture(autouse=True)

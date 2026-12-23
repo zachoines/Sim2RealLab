@@ -7,8 +7,10 @@ The vanilla sweep runs the defaults and the enclosed-room sweep the enclosed roo
 of envs at the origin, with no health sink. Neither reaches: the compound catalogue (the seat and the phase), a
 call on an env without curriculum difficulty, the enclosed room's arguments at levels 0-3, non-zero env origins
 with partial resets, the health sink, custom furniture and clutter sequences, the column phase's early exit, the
-robot pool's fallback to the shared pool, and the mid-room furniture lever. Each case below drives one of them and
-pins one digest per seed of the generator's output, its health sink where one is passed, and its RNG stream position.
+robot pool's fallback to the shared pool, and the mid-room furniture lever at 1 (where it draws no coin) and in rooms
+too small to seat a piece mid-room (the enclosed sweep runs the lever at its shipped share). Each case below drives one
+of them and pins one digest per seed of the generator's output, its health sink where one is passed, and its RNG
+stream position.
 
 A diff is a change to the generator, not a test to update.
 
@@ -211,6 +213,12 @@ CASES = {
         (20402643,), 8, _ALL8, (4, 5, 6, 7, 7, 6, 5, 4), _zero_origins,
         lambda: {**_enclosed()(), "placement": _mid_room(1.0)}, True,
     ),
+    # 2.5 m square rooms: a long piece's centre bound goes non-positive at some yaws, and no piece finds a mid-room
+    # seat.
+    "mid-room-small-rooms-sink": (
+        (20410562,), 8, _ALL8, 7, _zero_origins,
+        lambda: {**_enclosed()(), "placement": _mid_room(1.0), "span_max": 4.0, "max_span_sum": 5.0}, True,
+    ),
 }
 
 
@@ -309,6 +317,7 @@ _SWEEP_GOLDEN = {
     "mid-room-s20386805": "6a79958e0849442b2ac8a14aaf233ff957fce9e82d2efcaf212087012b057c2a",
     "mid-room-s20394724": "3887306598e7ffae99de0c46d9c0c202fa265fb5ced9b977546a8e6247b472a0",
     "mid-room-all-sink-s20402643": "6481ac0edc1b40ffc41e350e1c2520da71c8930009f079084d4ce66f04d46324",
+    "mid-room-small-rooms-sink-s20410562": "27424157185610b34d6919018f77c7ccb13f1a10cdaeed77f0eef55253150507",
 }
 
 
@@ -320,7 +329,7 @@ def _sinks(name):
     return out
 
 
-def test_each_case_reaches_its_branch():
+def test_each_case_reaches_its_branch(monkeypatch):
     """Each case drives the branch it is named for, read from the health sink, so a golden cannot pass on a case
     that silently stopped reaching its path."""
     assert sum(s["compound_phase_fired"] for s in _sinks("compound")) > 0
@@ -373,6 +382,18 @@ def test_each_case_reaches_its_branch():
         poses, active = outputs[-1][0], env._proc_room_active_mask[:, _proc_room.FURNITURE_SLOTS]
         yaw = 2.0 * torch.atan2(poses[:, _proc_room.FURNITURE_SLOTS, 5], poses[:, _proc_room.FURNITURE_SLOTS, 6])
         assert bool((active & (torch.sin(2.0 * yaw).abs() > 0.1)).any()), name
+
+    # In the small rooms the mid-room law's centre bound goes non-positive for some piece at some yaw (its guard), and
+    # no piece seats.
+    half_extents = []
+    rotated = _proc_room._rotated_aabb_half_extents
+    monkeypatch.setattr(_proc_room, "_rotated_aabb_half_extents",
+                        lambda sx, sy, yaw: half_extents.append(rotated(sx, sy, yaw)) or half_extents[-1])
+    small = _sinks("mid-room-small-rooms-sink")
+    monkeypatch.undo()
+    bound = 2.5 / 2 - 0.075 - _proc_room.MID_ROOM_FURNITURE_WALL_CLEARANCE
+    assert any(min(bound - hx, bound - hy) <= 0.0 for hx, hy in half_extents)
+    assert sum(s["placed_furniture"] for s in small) == 0
 
     seeds, n, calls, difficulty, origins, make_params, _ = CASES["origins-partial-resets-sink"]
     assert len(calls) > 1 and any(len(c) < n for c in calls)

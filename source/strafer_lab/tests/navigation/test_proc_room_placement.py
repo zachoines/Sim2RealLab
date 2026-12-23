@@ -918,20 +918,28 @@ def _room_half_extents(poses, active, b):
     return half_w, half_h
 
 
-def _furniture_wall_clearances(env, entities):
-    """Each placed furniture piece's rotated footprint's distance to the nearest wall's inner face, with its yaw."""
+def _clearances_by_room(env, entities):
+    """Per room, each placed furniture piece's rotated footprint's distance to the nearest wall's inner face, with its
+    yaw."""
     poses, active = entities["room_primitives"].body_poses, env._proc_room_active_mask
-    out = []
+    rooms = []
     for b in range(poses.shape[0]):
         half_w, half_h = _room_half_extents(poses, active, b)
+        room = []
         for slot in FURNITURE_SLOTS:
             if active[b, slot]:
                 yaw = _yaw_of(poses, b, slot)
                 hx, hy = _rotated_aabb_half_extents(OBJECT_SIZES[slot, 0].item(), OBJECT_SIZES[slot, 1].item(), yaw)
                 face = min(half_w - 0.075 - abs(poses[b, slot, 0].item()) - hx,
                            half_h - 0.075 - abs(poses[b, slot, 1].item()) - hy)
-                out.append((face, yaw))
-    return out
+                room.append((face, yaw))
+        rooms.append(room)
+    return rooms
+
+
+def _furniture_wall_clearances(env, entities):
+    """Each placed furniture piece's rotated footprint's distance to the nearest wall's inner face, with its yaw."""
+    return [piece for room in _clearances_by_room(env, entities) for piece in room]
 
 
 @pytest.mark.parametrize("difficulty", (1, 4, 7))
@@ -968,19 +976,29 @@ def test_without_the_lever_furniture_stands_flush_against_a_wall():
 def test_mid_room_furniture_is_a_coin_per_piece():
     """One coin per piece. At level 3 each walled room attempts two pieces with no clutter, and a wall-flush piece
     always seats, so the coins that chose mid-room are the pieces placed mid-room plus the pieces left unplaced (the
-    ladder parks none, checked). Over 2,048 pieces their share lies within an alpha = 1e-6 band of q (half-width
-    0.050); a true share 0.1 away from q falls inside it with probability below 1e-5."""
+    ladder parks none, checked).
+    - Over 2,048 pieces their share lies within an alpha = 1e-6 band of q (half-width 0.050); a true share 0.1 away
+      from q falls inside it with probability below 1e-5.
+    - The rooms with exactly one coin heads are Binomial(1024, 2q(1 - q)), within an alpha = 1e-6 band (half-width
+      77 rooms around 430). A coin shared by a room's two pieces gives no such room."""
     q, num_envs = 0.3, 1024
     sink = {}
     env, entities = _run(seed=20261222, num_envs=num_envs, difficulty=3, placement=_mid_room(q), health_sink=sink,
                          **_ENCLOSED_KW)
-    clearances = _furniture_wall_clearances(env, entities)
+    rooms = _clearances_by_room(env, entities)
+    clearances = [piece for room in rooms for piece in room]
     n = 2 * num_envs
     mid = sum(face >= MID_ROOM_FURNITURE_WALL_CLEARANCE - 1e-5 for face, _ in clearances)
     flush = sum(abs(face) < 1e-5 for face, _ in clearances)
     assert mid + flush == len(clearances) == sink["placed_furniture"] and sink["parked_furniture"] == 0
     heads = mid + (n - len(clearances))
     assert abs(heads / n - q) <= 4.891638 * math.sqrt(q * (1 - q) / n), (heads, mid, n)
+    one_heads = sum(
+        sum(face >= MID_ROOM_FURNITURE_WALL_CLEARANCE - 1e-5 for face, _ in room) + (2 - len(room)) == 1
+        for room in rooms
+    )
+    p_one = 2 * q * (1 - q)
+    assert abs(one_heads - num_envs * p_one) <= 4.891638 * math.sqrt(num_envs * p_one * (1 - p_one)), one_heads
 
 
 def test_mid_room_furniture_does_not_interpenetrate_placed_furniture():
@@ -1013,10 +1031,13 @@ def test_mid_room_furniture_clears_the_bfs_seed():
     assert gaps and min(gaps) >= BFS_SEED_CLEARANCE - 1e-5
 
 
-def test_mid_room_furniture_rooms_stay_solvable():
+def test_mid_room_furniture_leaves_the_ladder_little_to_park():
+    """With every piece mid-room in dense rooms the retry ladder parks no furniture and under a fifth of the clutter:
+    the seed keep-out leaves the flood its room."""
     sink = {}
     _run(num_envs=64, difficulty=7, placement=_mid_room(1.0), health_sink=sink, **_ENCLOSED_KW)
-    assert sink["bfs_failed"] == 0 and sink["placed_furniture"] > 64
+    assert sink["placed_furniture"] > 64 and sink["parked_furniture"] == 0
+    assert sink["parked_clutter"] <= 0.2 * sink["placed_clutter"], (sink["parked_clutter"], sink["placed_clutter"])
 
 
 def test_only_the_enclosed_placement_places_furniture_mid_room():

@@ -2,10 +2,12 @@
 
 ``train_strafer_navigation.py`` writes ``<log_dir>/train_manifest.json`` before its first iteration. It records the
 task ID, the code's git SHA and whether the tree had uncommitted changes, the seed, the env count, the iteration
-budget, the wheel frame the run's weights trained in, the command line, and the resume chain. The chain is the
-checkpoint a resumed run continued from, followed by that run's own chain, so a multi-leg run names every leg back to
-its first. ``export_policy.py`` reads the manifest of the run a checkpoint belongs to and records its task and wheel
-frame in the sidecar.
+budget, the wheel frame the run's weights trained in, the command line, the resume chain, and the depth encoder the
+actor and the critic each built. The chain is the checkpoint a resumed run continued from, followed by that run's own
+chain, so a multi-leg run names every leg back to its first. The script writes the manifest once before it builds the
+networks, with ``depth_encoders`` null, and again once the runner has built them, with the encoders filled in; a run
+that stops while building them keeps the first. ``export_policy.py`` reads the manifest of the run a checkpoint
+belongs to and records its task and wheel frame in the sidecar.
 
 Pure Python: importable without Isaac Sim.
 """
@@ -125,11 +127,35 @@ def warn_if_wheel_frame_unknown(manifest: dict) -> str | None:
     return note
 
 
+def built_depth_encoders(actor, critic) -> dict:
+    """The depth encoder each network built, read from the networks once the runner has built them.
+
+    ``{"actor": ..., "critic": ...}``. For a depth model, each entry is ``{"requested": <its depth_encoder_type>,
+    "built": <the encoder's class name>}``, with ``built`` null where its observation carries no depth and it built
+    none. For a network without a depth encoder (an MLP or a plain recurrent model) the entry is null.
+    """
+
+    def record(model) -> dict | None:
+        if not hasattr(model, "depth_encoder"):
+            return None
+        encoder = model.depth_encoder
+        return {
+            "requested": getattr(model, "depth_encoder_type", None),
+            "built": None if encoder is None else type(encoder).__name__,
+        }
+
+    return {"actor": record(actor), "critic": record(critic)}
+
+
 def build_train_manifest(*, task_id: str, seed: int, num_envs: int, max_iterations: int,
                          num_steps_per_env: int | None = None, resume: str | Path | None = None,
                          argv: list[str] | None = None, code_path: str | Path | None = None,
                          started_at: str | None = None) -> dict:
-    """The manifest of one training run, as ``write_train_manifest`` stores it."""
+    """The manifest of one training run, as ``write_train_manifest`` stores it.
+
+    ``depth_encoders`` starts null: the networks do not exist yet. The caller sets it from ``built_depth_encoders``
+    once the runner has built them.
+    """
     sha, dirty = code_revision(code_path)
     return {
         "schema_version": SCHEMA_VERSION,
@@ -145,6 +171,7 @@ def build_train_manifest(*, task_id: str, seed: int, num_envs: int, max_iteratio
         "resume_chain": resume_chain(resume),
         "argv": list(argv) if argv is not None else None,
         "started_at": started_at or datetime.now(timezone.utc).isoformat(),
+        "depth_encoders": None,
     }
 
 

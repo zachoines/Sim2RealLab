@@ -13,8 +13,9 @@ Video recording (overhead view):
 
 Each run directory (``<log_dir>/run_<timestamp>``) gets ``train_manifest.json`` before the first iteration: the
 task ID, the git SHA and a dirty flag, the seed, env count and iterations, the wheel frame the weights trained in,
-the command line and the resume chain. A resume keeps the wheel frame only from a checkpoint in its own run directory,
-beside its manifest: a copied checkpoint resumes with none.
+the command line, the resume chain, and the depth encoder the actor and the critic each built (written again once the
+runner has built them). A resume keeps the wheel frame only from a checkpoint in its own run directory, beside its
+manifest: a copied checkpoint resumes with none.
 
 Usage:
     $ISAACLAB -p source/strafer_lab/scripts/train_strafer_navigation.py --num_envs 512
@@ -26,6 +27,7 @@ import argparse
 import math
 import os
 import sys
+import traceback
 from datetime import datetime
 
 
@@ -385,7 +387,13 @@ def main():
         log_dir = os.path.join(log_root, f"run_{timestamp}")
         os.makedirs(log_dir, exist_ok=True)
     print(f"Logging to: {log_dir}")
-    from strafer_lab.tools.train_manifest import build_train_manifest, warn_if_wheel_frame_unknown, write_train_manifest
+    from strafer_lab.tasks.navigation.agents.depth_encoders import DepthEncoderUnavailableError
+    from strafer_lab.tools.train_manifest import (
+        build_train_manifest,
+        built_depth_encoders,
+        warn_if_wheel_frame_unknown,
+        write_train_manifest,
+    )
 
     manifest = build_train_manifest(
         task_id=env_name,
@@ -406,7 +414,20 @@ def main():
     # Read before construction: the runner mutates the dict it is handed, and
     # RSL-RL can overwrite alg.learning_rate from a loaded checkpoint.
     lr_cfg = agent_dict["algorithm"]["learning_rate"]
-    runner = OnPolicyRunner(env, agent_dict, log_dir=log_dir, device=agent_cfg.device)
+    try:
+        runner = OnPolicyRunner(env, agent_dict, log_dir=log_dir, device=agent_cfg.device)
+    except DepthEncoderUnavailableError as refusal:
+        # As for a refused --depth_encoder above: the message goes out first, then a failing status. A non-zero
+        # close exits inside close(), so the traceback, with the cause chained, is printed here or never.
+        print("[ERROR] The runner could not build its depth encoder:", file=sys.stderr, flush=True)
+        traceback.print_exception(refusal, file=sys.stderr)
+        sys.stderr.flush()
+        simulation_app.close(exit_code=2)
+        raise
+    # The networks exist only now: the manifest gets the depth encoder each one built.
+    manifest["depth_encoders"] = built_depth_encoders(runner.alg.actor, runner.alg.critic)
+    write_train_manifest(log_dir, manifest)
+    print(f"Depth encoders built: {manifest['depth_encoders']}")
 
     if args.lr_schedule is not None:
         attach_lr_schedule(

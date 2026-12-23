@@ -59,6 +59,7 @@ def test_the_manifest_records_the_run_at_its_start(tmp_path):
     assert m["argv"][-1] == "Isaac-Strafer-Nav-RLDepth-Subgoal-Robust-v0" and m["schema_version"] == 1
     assert {"git_sha", "git_dirty", "started_at"} <= set(m)
     assert m["wheel_frame"] == POLICY_WHEEL_FRAME == "motor"  # the frame this run's wheel observations are in
+    assert m["depth_encoders"] is None  # set once the runner has built the networks
 
 
 def test_the_resume_chain_names_every_leg_back_to_the_first(tmp_path):

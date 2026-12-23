@@ -765,7 +765,8 @@ def _():
         assert free.get("p_ceil", _signature_default(proc_room.generate_proc_room, "p_ceil")) == 0.0  # open top
         free_wall = free.get("wall_height", _signature_default(proc_room.generate_proc_room, "wall_height"))
         return [level["min_level"], level["max_level"], p["wall_height"], p["span_max"], p["max_span_sum"],
-                p["door_width_max"], place.column_count, 100 * place.column_prob, 100 * p["clutter_wall_bias_prob"],
+                p["door_width_max"], place.column_count, 100 * place.column_prob, 100 * place.mid_room_furniture_prob,
+                100 * p["clutter_wall_bias_prob"],
                 100 * p["p_ceil"], *p["ceiling_height_range"], free_level["min_level"], free_wall]
     return {**_tiers(cell), "models": [], "basis": []}
 
@@ -1083,7 +1084,7 @@ ANCHORS = {
     "d555_sensor.py#L111": "def stereo_validity",
     "observations.py#L47": "def reduce_depth_to_policy_grid", "d555_cfg.py#L150": "focal_length=",
     "composed_env_cfg.py#L604": "num_rerenders_on_reset = 1", "planner.py#L251": "def perturb_waypoints(",
-    "proc_room.py#L1052": "def generate_proc_room", "sim_real_cfg.py#L884": "IDEAL_SIM_CONTRACT",
+    "proc_room.py#L1072": "def generate_proc_room", "sim_real_cfg.py#L884": "IDEAL_SIM_CONTRACT",
 }
 
 

@@ -1554,6 +1554,10 @@ _ENCLOSED_PLACEMENT = PlacementCfg(
     # compound catalogue lever (compounds/compound_prob) stays at its default —
     # the primitive-cluster machinery is available but unused on this arm.
     furniture_aabb_reject=True,
+    # Part of the furniture stands mid-room, at any yaw, instead of against a wall, so paths have to go around it.
+    # Mid-room pieces take reachable floor that a wall-flush piece leaves free, so more resets find no goal
+    # min_goal_distance away and fall back to the farthest point.
+    mid_room_furniture_prob=0.35,
 )
 
 
@@ -2036,9 +2040,8 @@ class CommandsCfg_ProcRoom_Subgoal_Enclosed:
     paths."""
     goal_command = mdp.TurningGoalSubgoalCommandCfg(
         **_PROC_ROOM_SUBGOAL_COMMAND,
-        # On 57 % of resets the goal is the most-turning of 8 planned candidates. Chosen from a sweep of the two over
-        # the enclosed rooms: about 23 % of paths do not turn (42 % with the base draw) and about 30 % turn 90 degrees
-        # or more (14 %), at about 4.4 times the base draw's CPU per reset.
+        # On 57 % of resets the goal is the most-turning of 8 planned candidates, so that more of the enclosed room's
+        # paths bend around something than a uniform goal gives.
         turning_goal_prob=0.57,
         turning_goal_candidates=8,
     )

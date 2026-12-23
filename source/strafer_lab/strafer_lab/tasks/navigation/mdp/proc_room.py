@@ -14,6 +14,7 @@ Architecture:
 from __future__ import annotations
 
 import math
+import numbers
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
@@ -146,6 +147,11 @@ FURNITURE_MIN_SEPARATION = 0.5           # furniture vs placed furniture
 CLUTTER_FURNITURE_MIN_SEPARATION = 0.4   # clutter / column vs placed furniture
 CLUTTER_MIN_SEPARATION = 0.3             # clutter / column vs placed clutter
 
+# A furniture piece placed mid-room in a walled room keeps its rotated footprint this far from every wall's inner
+# face: the open-field scatter's 0.5 m inset, taken from the footprint rather than the centre, so a long piece at any
+# yaw stays clear of the walls.
+MID_ROOM_FURNITURE_WALL_CLEARANCE = 0.5
+
 
 def _rotated_aabb_half_extents(size_x: float, size_y: float, yaw: float) -> tuple[float, float]:
     """Half-extents of a footprint's axis-aligned bounding box after a yaw.
@@ -277,6 +283,16 @@ class PlacementCfg:
             park-rank group so the compound parks atomically.
         compound_prob: Per-episode probability the compound phase runs. The phase
             draws nothing when this is zero, so the non-compound path is unchanged.
+        mid_room_furniture_prob: In a walled room, the probability per ordinary
+            furniture piece that it is attempted mid-room instead of flush against
+            a wall: at a uniform random yaw, its rotated footprint kept
+            ``MID_ROOM_FURNITURE_WALL_CLEARANCE`` from every wall face and, as the
+            column phase keeps a column, ``BFS_SEED_CLEARANCE`` from the
+            solvability seed at the room centre, under the same overlap reject,
+            BFS and retry ladder; a piece that finds no seat stays parked, as any
+            piece does. Open-field levels already scatter furniture at a random
+            yaw. Unset (``None``) or 0, no coin is drawn and the wall-flush path is
+            unchanged; at 1 every piece is attempted mid-room without a coin.
     """
 
     furniture_sequence: tuple[int, ...] | None = None
@@ -292,6 +308,7 @@ class PlacementCfg:
     furniture_aabb_reject: bool = False
     compounds: tuple[CompoundCfg, ...] = ()
     compound_prob: float = 0.0
+    mid_room_furniture_prob: float | None = None
 
     def __post_init__(self) -> None:
         _validate_sequence(self.furniture_sequence, FURNITURE_SLOTS, "furniture_sequence")
@@ -317,6 +334,9 @@ class PlacementCfg:
             )
         if not 0.0 <= self.compound_prob <= 1.0:
             raise ValueError(f"compound_prob must be in [0, 1], got {self.compound_prob}")
+        q = self.mid_room_furniture_prob
+        if q is not None and (isinstance(q, bool) or not isinstance(q, numbers.Real) or not 0.0 <= q <= 1.0):
+            raise ValueError(f"mid_room_furniture_prob must be a number in [0, 1], got {q!r}")
         seen_members: set[int] = set()
         for comp in self.compounds:
             shared = sorted(seen_members & set(comp.members))
@@ -1133,6 +1153,7 @@ def generate_proc_room(
     reject_furn_overlap = False
     compounds: tuple[CompoundCfg, ...] = ()
     compound_prob = 0.0
+    mid_room_prob = 0.0
     if placement is not None:
         if placement.furniture_sequence is not None:
             furn_seq = placement.furniture_sequence
@@ -1145,6 +1166,7 @@ def generate_proc_room(
         reject_furn_overlap = placement.furniture_aabb_reject
         compounds = placement.compounds
         compound_prob = placement.compound_prob
+        mid_room_prob = placement.mid_room_furniture_prob or 0.0
         if placement.column_prob > 0.0 and placement.column_count > 0:
             column_prob = placement.column_prob
             column_count = placement.column_count
@@ -1361,6 +1383,12 @@ def generate_proc_room(
             furn_sx = OBJECT_SIZES[slot, 0].item()
             furn_sy = OBJECT_SIZES[slot, 1].item()
 
+            # In a walled room, one coin per piece, before its attempts, chooses mid-room over wall-flush. It is
+            # drawn only when 0 < mid_room_furniture_prob < 1, so without the lever the stream is unchanged.
+            mid_room = False
+            if mid_room_prob > 0.0 and not is_open_field:
+                mid_room = mid_room_prob >= 1.0 or torch.rand(1, device=device).item() < mid_room_prob
+
             for _ in range(10):
                 if is_open_field:
                     # Open field: scatter randomly within the area
@@ -1368,6 +1396,22 @@ def generate_proc_room(
                     fx = (torch.rand(1, device=device).item() - 0.5) * (w - 2 * inset_f)
                     fy = (torch.rand(1, device=device).item() - 0.5) * (h - 2 * inset_f)
                     fyaw = torch.rand(1, device=device).item() * 2.0 * math.pi - math.pi
+                elif mid_room:
+                    # Mid-room: a uniform yaw, then a centre that keeps the rotated footprint the clearance off every
+                    # wall's inner face (0.075 m in from the wall line, as the wall-flush law seats it).
+                    fyaw = torch.rand(1, device=device).item() * 2.0 * math.pi - math.pi
+                    hx_m, hy_m = _rotated_aabb_half_extents(furn_sx, furn_sy, fyaw)
+                    x_lim = w / 2 - 0.075 - hx_m - MID_ROOM_FURNITURE_WALL_CLEARANCE
+                    y_lim = h / 2 - 0.075 - hy_m - MID_ROOM_FURNITURE_WALL_CLEARANCE
+                    if x_lim <= 0.0 or y_lim <= 0.0:
+                        continue
+                    fx = (torch.rand(1, device=device).item() - 0.5) * 2.0 * x_lim
+                    fy = (torch.rand(1, device=device).item() - 0.5) * 2.0 * y_lim
+                    # Clear of the solvability seed, as the column law keeps a column: the flood starts at the room
+                    # centre, so a footprint over it or beside it walls the flood into a pocket. The disc bounds the
+                    # rotated footprint the occupancy grid rasterizes.
+                    if math.hypot(fx, fy) < BFS_SEED_CLEARANCE + math.hypot(hx_m, hy_m):
+                        continue
                 else:
                     # Room: align against a wall
                     wall_side = torch.randint(0, 4, (1,), device=device).item()

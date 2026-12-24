@@ -135,8 +135,8 @@ _PARK_INIT_STATE = RigidObjectCfg.InitialStateCfg(pos=(100.0, 100.0, -10.0))
 # Placement configuration
 # ===========================================================================
 
-# The order the retry ladder parks slots in, highest index first: the ordinary clutter, then the columns, so that the
-# ladder does not take first what the column phase placed, then furniture.
+# The order the retry ladder parks slots in: the ordinary clutter, then the columns, so that it does not first take what
+# the column phase placed, then furniture; highest index first within each.
 PARK_ORDER = tuple(reversed(FURNITURE_SLOTS + CLUTTER_TALL_CYL_SLOTS + CLUTTER_ORDINARY_SLOTS))
 
 # How far a mid-room object's footprint keeps from the room's centre, where the BFS starts. At this distance the seed
@@ -144,10 +144,14 @@ PARK_ORDER = tuple(reversed(FURNITURE_SLOTS + CLUTTER_TALL_CYL_SLOTS + CLUTTER_O
 # PLANNER_CLEARANCE_M needs 0.46 m.
 BFS_SEED_CLEARANCE = 0.5
 
-# Upper bound of the column phase's centre-radius sampler; the room's own inset bounds it further.
+# Bounds of the column phase's centre-radius sampler: the seed clearance from the column's footprint, and an upper bound
+# that the room's own inset tightens.
+COLUMN_RADIUS_MIN = BFS_SEED_CLEARANCE + max(
+    math.hypot(OBJECT_SIZES[s, 0].item(), OBJECT_SIZES[s, 1].item()) / 2.0 for s in CLUTTER_TALL_CYL_SLOTS
+)
 COLUMN_RADIUS_MAX = 2.5
 
-# Below this depth a between-unit AABB overlap is flush placement (a shared face),
+# Below this depth an overlap of two pieces' boxes is flush placement (a shared face),
 # not interpenetration; the rejection ignores it so touching pieces still seat.
 FURNITURE_OVERLAP_EPS = 0.001  # 1 mm
 
@@ -799,7 +803,7 @@ def generate_proc_room(
             instead of the uniform interior scatter.
         column_prob: Per-episode probability of mid-room columns, which come on
             top of the level's clutter budget.
-        column_count: Columns placed on those episodes, at most the two
+        column_count: Columns attempted on those episodes, at most the two
             tall-cylinder slots.
         mid_room_furniture_prob: In a walled room, the probability per furniture
             piece that it is attempted mid-room, at a uniform random yaw, instead
@@ -828,11 +832,7 @@ def generate_proc_room(
     sizes = OBJECT_SIZES.to(device)
     wall_z = wall_height / 2.0
 
-    column_r_min = BFS_SEED_CLEARANCE + max(
-        math.hypot(OBJECT_SIZES[s, 0].item(), OBJECT_SIZES[s, 1].item()) / 2.0
-        for s in CLUTTER_TALL_CYL_SLOTS
-    )
-    n_column_promotions = 0
+    n_column_phases = 0
     ladder_passes = 0
     seed_relocations = 0
 
@@ -981,9 +981,7 @@ def generate_proc_room(
                         cursor += seg_len
 
         # --- Phase 3: Furniture placement ---
-        placed_furn_xy = []
-        # Rotated-AABB records (px, py, hx, hy) for the overlap test.
-        placed_furn_aabb = []
+        placed_furn = []  # (x, y, hx, hy): each placed piece's centre and its rotated AABB's half-extents
         is_open_field = has_room_walls[b_idx].item() == 0
 
         for slot in FURNITURE_SLOTS[:max_furn[b_idx].item()]:
@@ -1000,13 +998,14 @@ def generate_proc_room(
                     fx = (torch.rand(1, device=device).item() - 0.5) * (w - 2 * inset_f)
                     fy = (torch.rand(1, device=device).item() - 0.5) * (h - 2 * inset_f)
                     fyaw = torch.rand(1, device=device).item() * 2.0 * math.pi - math.pi
+                    hx, hy = _rotated_aabb_half_extents(furn_sx, furn_sy, fyaw)
                 elif mid_room:
                     # Mid-room: a uniform yaw, then a centre that keeps the rotated footprint the clearance off every
                     # wall's inner face (0.075 m in from the wall line, as the wall-flush law seats it).
                     fyaw = torch.rand(1, device=device).item() * 2.0 * math.pi - math.pi
-                    hx_m, hy_m = _rotated_aabb_half_extents(furn_sx, furn_sy, fyaw)
-                    x_lim = w / 2 - 0.075 - hx_m - MID_ROOM_FURNITURE_WALL_CLEARANCE
-                    y_lim = h / 2 - 0.075 - hy_m - MID_ROOM_FURNITURE_WALL_CLEARANCE
+                    hx, hy = _rotated_aabb_half_extents(furn_sx, furn_sy, fyaw)
+                    x_lim = w / 2 - 0.075 - hx - MID_ROOM_FURNITURE_WALL_CLEARANCE
+                    y_lim = h / 2 - 0.075 - hy - MID_ROOM_FURNITURE_WALL_CLEARANCE
                     if x_lim <= 0.0 or y_lim <= 0.0:
                         continue
                     fx = (torch.rand(1, device=device).item() - 0.5) * 2.0 * x_lim
@@ -1014,7 +1013,7 @@ def generate_proc_room(
                     # Clear of the solvability seed, as the column law keeps a column: the flood starts at the room
                     # centre, so a footprint over it or beside it walls the flood into a pocket. The disc bounds the
                     # rotated footprint the occupancy grid rasterizes.
-                    if math.hypot(fx, fy) < BFS_SEED_CLEARANCE + math.hypot(hx_m, hy_m):
+                    if math.hypot(fx, fy) < BFS_SEED_CLEARANCE + math.hypot(hx, hy):
                         continue
                 else:
                     # Room: align against a wall
@@ -1035,13 +1034,13 @@ def generate_proc_room(
                         fy = (torch.rand(1, device=device).item() - 0.5) * (h - furn_sx - 0.5)
                         fx = -w / 2 + 0.075 + furn_sy / 2
                         fyaw = -math.pi / 2
+                    hx, hy = _rotated_aabb_half_extents(furn_sx, furn_sy, fyaw)
 
                 # Reject a candidate that overlaps a placed piece, by the boxes around their rotated footprints.
-                hx_c, hy_c = _rotated_aabb_half_extents(furn_sx, furn_sy, fyaw)
                 if any(
-                    abs(fx - pfx) < hx_c + hx_p - FURNITURE_OVERLAP_EPS
-                    and abs(fy - pfy) < hy_c + hy_p - FURNITURE_OVERLAP_EPS
-                    for pfx, pfy, hx_p, hy_p in placed_furn_aabb
+                    abs(fx - pfx) < hx + hx_p - FURNITURE_OVERLAP_EPS
+                    and abs(fy - pfy) < hy + hy_p - FURNITURE_OVERLAP_EPS
+                    for pfx, pfy, hx_p, hy_p in placed_furn
                 ):
                     continue
 
@@ -1051,8 +1050,7 @@ def generate_proc_room(
                 q = _yaw_to_quat(torch.tensor(fyaw, device=device))
                 poses[b_idx, slot, 3:7] = q
                 active_mask[b_idx, slot] = True
-                placed_furn_xy.append((fx, fy))
-                placed_furn_aabb.append((fx, fy, hx_c, hy_c))
+                placed_furn.append((fx, fy, hx, hy))
                 break
             # If not placed after 10 attempts, slot stays parked
 
@@ -1070,21 +1068,19 @@ def generate_proc_room(
             # The phase owns its slots on the episodes it runs, so the clutter budget still fills with ordinary
             # items rather than losing two of them to the columns.
             clutter_slots = CLUTTER_ORDINARY_SLOTS
-            n_column_promotions += 1
+            n_column_phases += 1
             r_hi = min(COLUMN_RADIUS_MAX, min(w, h) / 2.0 - inset)
             for slot in CLUTTER_TALL_CYL_SLOTS[:column_count]:
-                if r_hi <= column_r_min:
+                if r_hi <= COLUMN_RADIUS_MIN:
                     break
                 for _ in range(10):
                     theta = torch.rand(1, device=device).item() * 2.0 * math.pi - math.pi
-                    radius = column_r_min + torch.rand(1, device=device).item() * (
-                        r_hi - column_r_min
-                    )
+                    radius = COLUMN_RADIUS_MIN + torch.rand(1, device=device).item() * (r_hi - COLUMN_RADIUS_MIN)
                     cx_ = radius * math.cos(theta)
                     cy_ = radius * math.sin(theta)
 
                     too_close = False
-                    for pfx, pfy in placed_furn_xy:
+                    for pfx, pfy, *_ in placed_furn:
                         if (abs(cx_ - pfx) < CLUTTER_FURNITURE_MIN_SEPARATION
                             and abs(cy_ - pfy) < CLUTTER_FURNITURE_MIN_SEPARATION):
                             too_close = True
@@ -1138,7 +1134,7 @@ def generate_proc_room(
 
                 # Min distance from furniture
                 too_close = False
-                for pfx, pfy in placed_furn_xy:
+                for pfx, pfy, *_ in placed_furn:
                     if (abs(cx_ - pfx) < CLUTTER_FURNITURE_MIN_SEPARATION
                             and abs(cy_ - pfy) < CLUTTER_FURNITURE_MIN_SEPARATION):
                         too_close = True
@@ -1190,29 +1186,28 @@ def generate_proc_room(
     # need many passes. Each pass removes one object and re-checks BFS, keeping
     # rooms as full as possible. Nothing re-activates, so the ladder terminates
     # in at most one pass per slot.
-    if failed.any():
-        for _ in PARK_ORDER:
-            if not failed.any():
-                break
-            failed_ids = torch.where(failed)[0]
-            for fi in failed_ids:
-                for slot in PARK_ORDER:
-                    if active_mask[fi, slot]:
-                        active_mask[fi, slot] = False
-                        poses[fi, slot, :3] = PARK_POS.to(device)
-                        break
+    for _ in PARK_ORDER:
+        if not failed.any():
+            break
+        failed_ids = torch.where(failed)[0]
+        for fi in failed_ids:
+            for slot in PARK_ORDER:
+                if active_mask[fi, slot]:
+                    active_mask[fi, slot] = False
+                    poses[fi, slot, :3] = PARK_POS.to(device)
+                    break
 
-            # Rebuild and re-check
-            occupancy = _build_occupancy_grid(
-                poses, active_mask, sizes, OBJECT_IS_ROUND, room_w, room_h, device, has_room_walls
-            )
-            free_space = _inflate_obstacles(occupancy)
-            start_cells, moved = _relocate_blocked_seeds(free_space, center_cells)
-            seed_relocations = seed_relocations + moved.sum()
-            reachable = _gpu_bfs(free_space, start_cells)
-            reachable_count = reachable.view(B, -1).sum(dim=-1)
-            failed = reachable_count < MIN_REACHABLE_CELLS
-            ladder_passes += 1
+        # Rebuild and re-check
+        occupancy = _build_occupancy_grid(
+            poses, active_mask, sizes, OBJECT_IS_ROUND, room_w, room_h, device, has_room_walls
+        )
+        free_space = _inflate_obstacles(occupancy)
+        start_cells, moved = _relocate_blocked_seeds(free_space, center_cells)
+        seed_relocations = seed_relocations + moved.sum()
+        reachable = _gpu_bfs(free_space, start_cells)
+        reachable_count = reachable.view(B, -1).sum(dim=-1)
+        failed = reachable_count < MIN_REACHABLE_CELLS
+        ladder_passes += 1
 
     # --- Phase 6: Extract spawn points ---
     # The shared pool feeds the goal command and the subgoal planner endpoints.
@@ -1259,7 +1254,7 @@ def generate_proc_room(
         n_components, largest_share = _free_space_components(free_space)
         health_sink.update({
             "envs": B,
-            "column_phase_fired": n_column_promotions,
+            "column_phase_fired": n_column_phases,
             "placed_furniture": int(placed_mask[:, FURNITURE_SLOTS].sum()),
             "placed_clutter": int(placed_mask[:, CLUTTER_ORDINARY_SLOTS].sum()),
             "placed_columns": int(placed_mask[:, CLUTTER_TALL_CYL_SLOTS].sum()),

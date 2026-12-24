@@ -113,13 +113,11 @@ def _case_digest(module, seed, *case):
     h = hashlib.sha256()
     for poses, ceiling in outputs:
         _feed(h, poses)
-        h.update(b"ceiling" if ceiling is not None else b"no-ceiling")
-        if ceiling is not None:
-            _feed(h, ceiling)
+        h.update(b"ceiling")
+        _feed(h, ceiling)
     for name in _ATTRS:
         h.update(name.encode())
-        if hasattr(env, name):
-            _feed(h, getattr(env, name))
+        _feed(h, getattr(env, name))
     _feed(h, tail)
     return h.hexdigest()
 

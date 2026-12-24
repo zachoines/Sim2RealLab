@@ -124,16 +124,19 @@ def test_the_park_order_protects_the_columns_within_clutter_only():
     assert max(map(order, CLUTTER_TALL_CYL_SLOTS)) < min(map(order, FURNITURE_SLOTS))
 
 
-def test_unsolvable_rooms_strip_to_the_perimeter_and_stay_solvable():
-    """Tight rooms drive the ladder; whatever it parks, the walls survive it."""
-    env, _ = _run(num_envs=4, span_max=4.0)
-    assert env._proc_room_spawn_count.min() > 0
+def test_the_ladder_parks_past_the_clutter_and_leaves_the_walls():
+    """Rooms of 2.5 m a side drive the ladder through the clutter to the columns and the furniture."""
+    sink = {}
+    env, _ = _run(num_envs=4, span_max=4.0, max_span_sum=5.0, health_sink=sink)
+    assert sink["parked_clutter"] > 0 and sink["parked_columns"] > 0 and sink["parked_furniture"] > 0
+    assert sink["bfs_failed"] == 0
     assert env._proc_room_active_mask[:, WALL_SLOTS].any(dim=1).all()
 
 
 # ---------------------------------------------------------------------------
 # Mid-room columns
 # ---------------------------------------------------------------------------
+
 
 def _column_presence(env):
     return env._proc_room_active_mask[:, list(CLUTTER_TALL_CYL_SLOTS)].any(dim=1)
@@ -456,8 +459,10 @@ def test_a_room_with_no_ladder_pass_plans_every_pool_pair(seed, monkeypatch):
 # Mid-room furniture
 # ---------------------------------------------------------------------------
 
+
 def _yaw_of(poses, b, slot):
     return 2.0 * math.atan2(poses[b, slot, 5].item(), poses[b, slot, 6].item())
+
 
 def _room_half_extents(poses, active, b):
     """The room's half spans from its perimeter walls: the vertical walls stand at x = ±w/2, the horizontal at

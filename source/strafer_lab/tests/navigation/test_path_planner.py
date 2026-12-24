@@ -172,7 +172,7 @@ def test_perturbation_is_bounded_and_stays_free():
     noise_std = 0.025
     rng = np.random.default_rng(7)
     noised = perturb_waypoints(
-        path, noise_std, free, grid_res=RES, grid_origin_xy=ORIGIN, rng=rng,
+        path, noise_std, free, grid_res=RES, grid_origin_xy=ORIGIN, occupancy=~free, clearance_m=0.01, rng=rng,
     )
     # Endpoints exact.
     np.testing.assert_allclose(noised[0], path[0], atol=1e-6)
@@ -191,7 +191,139 @@ def test_zero_noise_is_identity():
         grid_res=RES, grid_origin_xy=ORIGIN, discretization_m=SPACING,
     )
     out = perturb_waypoints(
-        path, 0.0, free, grid_res=RES, grid_origin_xy=ORIGIN,
+        path, 0.0, free, grid_res=RES, grid_origin_xy=ORIGIN, occupancy=~free, clearance_m=0.01,
         rng=np.random.default_rng(0),
     )
     np.testing.assert_array_equal(out, path)
+
+
+# ---------------------------------------------------------------------------
+# The clearance
+# ---------------------------------------------------------------------------
+
+CLEARANCE = 0.25
+# A cell is blocked when its centre is nearer than the clearance to an occupied cell's square: on this grid, the 5 x 5
+# cells around it.
+_BLOCKED_REACH = 2
+
+
+def _cluttered_grid(seed: int, share: float = 0.008) -> tuple[np.ndarray, np.ndarray]:
+    """Scattered occupied cells and the free grid that keeps ``CLEARANCE`` from them; both planning ends are open."""
+    occupied = np.random.default_rng(seed).random((GRID, GRID)) < share
+    for x, y in ((-3.0, -3.0), (3.0, 3.0)):
+        r, c = _xy_to_cell(x, y)
+        occupied[r - 5:r + 6, c - 5:c + 6] = False
+    free = np.ones((GRID, GRID), dtype=bool)
+    k = _BLOCKED_REACH
+    for r, c in np.argwhere(occupied):
+        free[max(r - k, 0):r + k + 1, max(c - k, 0):c + k + 1] = False
+    return occupied, free
+
+
+def _distance_to_occupied(points: np.ndarray, occupied: np.ndarray) -> np.ndarray:
+    """Each point's distance to the nearest occupied cell's square, by direct search."""
+    centres = (np.argwhere(occupied) + 0.5) * RES + np.array(ORIGIN)
+    gap = np.maximum(np.abs(np.asarray(points, dtype=np.float64)[:, None] - centres[None]) - RES / 2.0, 0.0)
+    return np.hypot(gap[..., 0], gap[..., 1]).min(axis=1)
+
+
+def _clearance_paths(clearance_m: float, seeds=range(12)):
+    """Planned and noised paths across cluttered grids, with the occupied grid of each."""
+    for seed in seeds:
+        occupied, free = _cluttered_grid(seed)
+        grid = dict(grid_res=RES, grid_origin_xy=ORIGIN, occupancy=occupied, clearance_m=clearance_m)
+        path = plan_path(np.array([-3.05, -3.05]), np.array([2.95, 2.95]), free, discretization_m=SPACING, **grid)
+        yield path, perturb_waypoints(path, 0.025, free, rng=np.random.default_rng(seed), **grid), occupied
+
+
+def test_a_clearance_holds_on_the_planned_and_the_noised_path():
+    """Half-cell samples keep it exactly; the waypoints between them, within the 1.3 mm a straight stretch can lose;
+    a waypoint the noise moves, exactly. On the same grids, a clearance that every point of a free cell has anyway gives
+    nearer paths."""
+    planned, moved, without = [], [], []
+    for path, noised, occupied in _clearance_paths(CLEARANCE):
+        planned.append(_distance_to_occupied(path, occupied).min())
+        shifted = (noised != path).any(axis=1)
+        assert shifted.any()
+        moved.append(_distance_to_occupied(noised[shifted], occupied).min())
+    for path, noised, occupied in _clearance_paths(0.1):
+        without.append((_distance_to_occupied(path, occupied).min(), _distance_to_occupied(noised, occupied).min()))
+    assert min(planned) >= CLEARANCE - 0.0013
+    assert min(moved) >= CLEARANCE - 1.1e-6
+    assert min(p for p, _ in without) < 0.24 and min(n for _, n in without) < 0.23
+
+
+def test_the_distance_test_is_the_distance():
+    """Against a direct search, on random points on and off the grid and on every free cell's centre in float32."""
+    from strafer_lab.tasks.navigation.path_planner import planner
+
+    rng = np.random.default_rng(3)
+    for seed in range(4):
+        occupied, free = _cluttered_grid(seed, share=0.02)
+        test = planner._ClearanceTest(free, occupied, CLEARANCE, ORIGIN, RES)
+        points = rng.uniform(-4.3, 4.3, (4000, 2))
+        cell = np.floor((points - np.array(ORIGIN)) / RES).astype(int)
+        on_grid = ((cell >= 0) & (cell < GRID)).all(axis=1)
+        want = np.zeros(len(points), dtype=bool)
+        want[on_grid] = free[cell[on_grid, 0], cell[on_grid, 1]]
+        want &= _distance_to_occupied(points, occupied) >= CLEARANCE - 1e-6
+        got = test.holds(points)
+        np.testing.assert_array_equal(got, want)
+        assert got.any() and (~got & on_grid).any()
+        centres = ((np.argwhere(free) + 0.5) * RES + np.array(ORIGIN)).astype(np.float32)
+        assert test.holds(centres).all()
+
+
+def test_a_shift_is_scaled_back_not_dropped():
+    """A path at exactly the clearance beside a wall, with a shift toward it at some waypoints and away at others: the
+    ones away move in full, and the ones toward it stay where they are, since any part of theirs breaks the clearance.
+    A path a little farther off takes the part of the shift that fits."""
+    occupied = np.zeros((GRID, GRID), dtype=bool)
+    occupied[:, 40] = True  # the wall's face is at y = 0
+    free = np.ones((GRID, GRID), dtype=bool)
+    free[:, 40 - _BLOCKED_REACH:41 + _BLOCKED_REACH] = False
+    grid = dict(grid_res=RES, grid_origin_xy=ORIGIN, occupancy=occupied, clearance_m=CLEARANCE)
+    partial = 0
+    for off, seed in ((0.0, 11), (0.01, 11), (0.01, 12), (0.01, 13)):
+        x = np.arange(-2.0, 2.0 + 1e-9, SPACING)
+        path = np.stack([x, np.full_like(x, -CLEARANCE - off)], axis=1).astype(np.float32)
+        full = perturb_waypoints(path, 0.025, np.ones_like(free), rng=np.random.default_rng(seed),
+                                 **grid | {"occupancy": np.zeros_like(free)})
+        got = perturb_waypoints(path, 0.025, free, rng=np.random.default_rng(seed), **grid)
+        shift, kept = (full - path)[1:-1], (got - path)[1:-1]
+        assert (got[1:-1, 1] <= -CLEARANCE + 1.1e-6).all()
+        away = shift[:, 1] < 0.0
+        assert away.any() and (~away).any()
+        np.testing.assert_array_equal(kept[away], shift[away])
+        part = np.linalg.norm(kept, axis=1) / np.linalg.norm(shift, axis=1)
+        np.testing.assert_allclose(part * 8.0, np.round(part * 8.0), atol=1e-3)
+        fits = np.floor(np.clip(off / np.maximum(shift[:, 1], 1e-9), 0.0, 1.0) * 8.0 + 1e-4) / 8.0
+        np.testing.assert_allclose(part[~away], fits[~away], atol=1e-3)
+        partial += int(((part > 0.0) & (part < 1.0)).sum())
+    assert partial > 0
+
+
+def test_a_start_inside_the_clearance_can_leave():
+    occupied = np.zeros((GRID, GRID), dtype=bool)
+    occupied[40, 40] = True
+    free = np.ones((GRID, GRID), dtype=bool)
+    free[40 - _BLOCKED_REACH:41 + _BLOCKED_REACH, 40 - _BLOCKED_REACH:41 + _BLOCKED_REACH] = False
+    start = np.array([0.18, 0.05])
+    assert _distance_to_occupied(start[None], occupied)[0] < CLEARANCE
+    path = plan_path(start, np.array([-2.0, 0.05]), free, grid_res=RES, grid_origin_xy=ORIGIN,
+                     occupancy=occupied, clearance_m=CLEARANCE)
+    np.testing.assert_allclose(path[0], start, atol=1e-6)
+    near = _distance_to_occupied(path, occupied)
+    out = int(np.argmax(near >= CLEARANCE - 0.0013))
+    assert (np.diff(near[: out + 1]) > 0.0).all() and (near[out:] >= CLEARANCE - 0.0013).all()
+
+
+@pytest.mark.parametrize("extra", (
+    {"clearance_m": CLEARANCE},
+    {"occupancy": np.zeros((GRID, GRID - 1), dtype=bool), "clearance_m": CLEARANCE},
+    {"occupancy": np.zeros((GRID, GRID), dtype=bool), "clearance_m": 0.0},
+))
+def test_a_zero_clearance_or_one_without_its_grid_is_refused(extra):
+    grid = dict(grid_res=RES, grid_origin_xy=ORIGIN, **extra)
+    with pytest.raises(ValueError):
+        plan_path(np.array([-1.0, 0.0]), np.array([1.0, 0.0]), _open_grid(), **grid)

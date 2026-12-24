@@ -223,6 +223,7 @@ class TestArcFractionBelow:
         path = np.array([[0.0, 0.0], [2.0, 0.0]])
         assert ps.arc_fraction_below(path, np.array([0.1, 0.1]), 1.0) == 1.0
         assert ps.arc_fraction_below(path, np.array([2.0, 2.0]), 1.0) == 0.0
+        assert ps.arc_fraction_below(path, np.array([1.0, 1.0]) - 1e-9, 1.0) == 0.0  # at the threshold but for rounding
 
     def test_zero_length_path_is_zero(self):
         path = np.array([[1.0, 1.0], [1.0, 1.0]])

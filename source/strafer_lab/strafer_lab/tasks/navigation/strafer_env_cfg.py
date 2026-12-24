@@ -1498,11 +1498,8 @@ _INFINIGEN_PERCEPTION_TRAIN_NUM_ENVS = 1
 # guarantees solvable layouts.
 # =============================================================================
 
-# Import procedural room palette builder + the planner inflation geometry the
-# subgoal off-path corridor is sized from.
 from .mdp.proc_room import (
     GRID_RES,
-    INFLATION_CELLS,
     PlacementCfg,
     build_proc_room_collection_cfg,
     column_protected_park_rank,
@@ -1520,9 +1517,9 @@ _ENCLOSED_DOOR_WIDTH_MAX = 2.0            # doorway U[0.8, 2.0] (default 1.2)
 _ENCLOSED_SPAN_MAX = 7.5                  # room span U[4.0, 7.5] (default 7.0)
 _ENCLOSED_MAX_SPAN_SUM = 13.4            # perimeter cap for the 26 m wall stock
 _ENCLOSED_CLUTTER_WALL_BIAS = 0.3        # per-episode perimeter-biased clutter prob
-# Extra spawn erosion cells (0.1 m standoff). The shared pool's 0.3 m disc
-# inflation is quantized on a 0.1 m grid, so it alone leaves a small tail of
-# candidates inside the 0.28 m chassis radius; one erosion cell clears it.
+# Extra spawn erosion cells (0.1 m standoff). The robot spawns at any yaw and
+# needs its 0.28 m chassis radius, which the shared pool's planner clearance
+# does not give; one erosion cell does.
 _ENCLOSED_ROBOT_SPAWN_INFLATION = 1
 _ENCLOSED_MIN_LEVEL = 4                  # un-pin difficulty to U[4, 7] (default pins 7)
 _ENCLOSED_MAX_LEVEL = 7
@@ -1549,14 +1546,14 @@ _ENCLOSED_PLACEMENT = PlacementCfg(
     relocate_blocked_bfs_seed=True,
     # Flood the solvability BFS with A*'s moves, so every spawn point the flood reaches has a plan to every other.
     corner_rule_flood=True,
-    # Reject interpenetrating furniture by true footprint AABB rather than the
+    # Reject interpenetrating furniture by the box around its rotated footprint rather than the
     # extent-blind centre test, so a couch no longer seats inside a table. The
     # compound catalogue lever (compounds/compound_prob) stays at its default —
     # the primitive-cluster machinery is available but unused on this arm.
     furniture_aabb_reject=True,
     # Part of the furniture stands mid-room, at any yaw, instead of against a wall, so paths have to go around it.
-    # Mid-room pieces take reachable floor that a wall-flush piece leaves free, so more resets find no goal
-    # min_goal_distance away and fall back to the farthest point.
+    # Mid-room pieces take reachable floor that a wall-flush piece leaves free, so the subgoal command more often finds
+    # no spawn point at least min_goal_distance from the robot and takes the farthest one.
     mid_room_furniture_prob=0.35,
 )
 
@@ -1979,16 +1976,11 @@ class TerminationsCfg_ProcRoom(TerminationsCfg):
 # Maximum cross-track distance before the episode is cut. Shared by the
 # off-path termination and its paired one-shot reward penalty.
 #
-# Sized to the planner's obstacle-inflation margin (INFLATION_CELLS * GRID_RES
-# = the robot radius A* clears around obstacles), NOT a looser hand-picked
-# value: at this cross-track the robot has reached the edge of the corridor
-# the planner cleared, so "on-path" stays equivalent to "inside cleared free
-# space." A wider tolerance would let a closely-tracking robot leave the
-# cleared corridor while still counting as on-path. This is a corridor bound,
-# not a collision guarantee — actual contacts are caught independently by the
-# sustained-collision termination — and tight passages (doorways) can clear a
-# narrower corridor than this maximum.
-_SUBGOAL_MAX_OFF_PATH_M = INFLATION_CELLS * GRID_RES  # 0.3 m
+# A chosen bound: farther off, the robot is no longer following its path. It is
+# not a collision guarantee: a path may run at the planner's clearance from an
+# obstacle, which is less than this. Contacts are caught by the
+# sustained-collision termination.
+_SUBGOAL_MAX_OFF_PATH_M = 3 * GRID_RES  # 0.3 m
 
 # Lookahead-distance randomization bands (meters), centered on the nominal
 # SUBGOAL_LOOKAHEAD_M. Both tiers randomize, following the same realistic-vs-
@@ -2012,7 +2004,7 @@ _PROC_ROOM_SUBGOAL_COMMAND = dict(
     # timeout terminations, mirroring the single-goal ProcRoom setup.
     resampling_time_range=(1.0e6, 1.0e6),
     # Push goals farther than the 1 m default so episodes carry a longer
-    # path to track (the disc-inflated free space makes >=2 m endpoints
+    # path to track (the inflated free space makes >=2 m endpoints
     # readily reachable). Small rooms fall back to the farthest reachable
     # point when no candidate clears this distance.
     min_goal_distance=2.0,
@@ -2107,8 +2099,8 @@ class RewardsCfg_ProcRoom_Subgoal_Depth(RewardsCfg_ProcRoom_Subgoal):
     weighted, so it is a native no-op (Isaac Lab's RewardManager skips zero-
     weight terms before calling the func) and re-enabling it is a one-float
     flip. It ships off because the current ProcRoom env structurally starves
-    it: the A* planner line-of-sight-shortcuts paths straight and inflates by
-    the robot radius, so a planned path is a pre-cleared near-straight shot and
+    it: the A* planner takes paths around obstacles and keeps them clear of
+    every one, so obstacles stand beside a planned path, not on it, and
     the forward camera rarely faces an on-path obstacle to steer around — the
     validated DEPTH_SUBGOAL win is that the depth *observation* tracks the path
     better than proprioception, not reactive sensed-obstacle avoidance. The

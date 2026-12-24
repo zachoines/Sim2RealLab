@@ -31,10 +31,19 @@ objects:
 
 | Symbol | Contract |
 |---|---|
-| `plan_path(start_xy, goal_xy, free_space, *, grid_res, grid_origin_xy, discretization_m=0.05, snap_radius_m=0.3)` | Grid A* on a `(rows, cols)` bool `free_space` grid (**already robot-radius-inflated**). Returns `(N, 2)` env-local waypoints, arc-length-resampled, first==start / last==goal. Raises `InvalidEndpointError` / `NoPathError`. |
+| `plan_path(start_xy, goal_xy, free_space, *, grid_res, grid_origin_xy, discretization_m=0.05, snap_radius_m=0.3, occupancy=None, clearance_m=None)` | Grid A* on a `(rows, cols)` bool `free_space` grid (**already inflated**). With `occupancy` (the grid before inflation) and `clearance_m`, the line-of-sight shortcuts also keep that distance from every occupied cell; without them a shortcut asks only that its samples' cells are free. Returns `(N, 2)` env-local waypoints, arc-length-resampled, first==start / last==goal. Raises `InvalidEndpointError` / `NoPathError`. |
 | `resample_polyline(points, spacing)` | Arc-length resample any polyline to fixed spacing. |
-| `perturb_waypoints(...)` | Training-only path noise (Option-B robustness for RL). **Not** for demonstration/oracle paths. |
+| `perturb_waypoints(...)` | Training-only path noise (Option-B robustness for RL). Takes the same `occupancy` and `clearance_m`, and scales a waypoint's shift back until it keeps the clearance. **Not** for demonstration/oracle paths. |
 | `PathCursor` / `PathCursorState` | Rolling along-arc-length cursor (the subgoal lookahead mechanism). |
+
+The clearance is a limit, not a cost: beyond it the planner has no
+preference, and nothing pulls a path toward open floor. It holds at the
+line-of-sight samples, half a cell apart, and at the waypoints the noise moves,
+so a straight stretch can come nearer by about a millimetre between two samples,
+and a noised path by a few millimetres between two waypoints. A step between
+neighbouring cells is not tested: between two free centres of a ProcRoom grid it
+keeps the clearance, and a replan that starts nearer than that has to be able to
+leave.
 
 The planner does not know what a "room" or an "Infinigen object" is.
 That is the whole point: it is reusable because the scene is abstracted
@@ -49,13 +58,19 @@ Each consumer rasterizes **its** scene representation into the same
 
 | Consumer | Scene source | Grid builder | Regime |
 |---|---|---|---|
-| RL subgoal training | ProcRoom procedural boxes | [`mdp/proc_room.py`](../../source/strafer_lab/strafer_lab/tasks/navigation/mdp/proc_room.py) `_build_occupancy_grid` + `_inflate_obstacles` | GPU-batched `(B, G, G)`, per-reset, throughput-bound |
+| RL subgoal training | ProcRoom procedural primitives | [`mdp/proc_room.py`](../../source/strafer_lab/strafer_lab/tasks/navigation/mdp/proc_room.py) `_build_occupancy_grid` + `_inflate_obstacles` | GPU-batched `(B, G, G)`, per-reset, throughput-bound |
 | Scene connectivity validation (the **producer**) | Infinigen USD physics colliders | **generates** the cached occupancy via Isaac Sim's occupancy-map extension ([`validate_scene_connectivity.py`](../../source/strafer_lab/scripts/validate_scene_connectivity.py)) → `<scene>/occupancy.npy` | single-scene, scene-gen time |
 | Mission generator: oracle / waypoint validation | the cached `<scene>/occupancy.npy` | **load** it + [`scene_connectivity.occupancy_to_free_space`](../../source/strafer_lab/strafer_lab/tools/scene_connectivity.py) (invert + robot-radius disc inflation) | single-scene, episode-gen time, latency-tolerant |
 | Grounding negatives: `trajectory_violation` | the cached `<scene>/occupancy.npy` | the same load + invert/inflate adapter | single-scene |
-| `path-statistics` corridor/aperture measurement | either — ProcRoom grids from the CPU stub, scanned scenes from the cached `<scene>/occupancy.npy` | [`tools/path_statistics.py`](../../source/strafer_lab/strafer_lab/tools/path_statistics.py) consumes whichever `free_space` the source already builds, plus that source's *raw* occupancy for clearance | offline, CPU, both sources measured identically |
+| `path-statistics` corridor/aperture measurement | either — ProcRoom grids from the CPU stub, scanned scenes from the cached `<scene>/occupancy.npy` | [`tools/path_statistics.py`](../../source/strafer_lab/strafer_lab/tools/path_statistics.py) consumes whichever `free_space` the source already builds, plus that source's *raw* occupancy for clearance | offline, CPU, both sources measured identically; only ProcRoom is planned under a clearance |
 
-The ProcRoom grid builder is GPU-batched for training-reset throughput.
+The ProcRoom grid builder is GPU-batched for training-reset throughput. It
+marks the cells each object's own footprint touches (a disc, or the rectangle at
+its yaw) and blocks a cell whose centre is nearer than `PLANNER_CLEARANCE_M`,
+0.25 m, to a marked cell's square. The generator keeps the un-inflated grid on
+the env, and the subgoal command hands it to the planner and the waypoint noise
+with the same clearance.
+
 The Infinigen consumers share a **cached-occupancy seam** instead of each
 re-rasterizing the scene: `validate_scene_connectivity.py` generates the
 occupancy *once per scene at generation time* from the USD's physics
@@ -76,12 +91,13 @@ invert/inflate/seal adapters to pick free, in-room spawn cells — but it is
 **plan-free**: it selects from `free_space` directly and does not call
 `plan_path`, so a bridge spawn is "free on the inflated grid + in a room", not
 per-leg planner-reachable. The inflation *radius* differs from the GPU training grid's by design:
-the GPU grid uses the rotation-invariant **circumscribed** radius for RL
-obstacle-avoidance, while the connectivity check uses the **inscribed** radius
-(half-width) — the holonomic mecanum rotates to thread a ~0.55 m doorway, so
+the GPU grid's 0.25 m clearance covers the robot's half-width over its wheels,
+0.226 m, while the connectivity check uses the chassis frame's **inscribed**
+radius, 0.18 m — the holonomic mecanum rotates to thread a ~0.55 m doorway, so
 the circumscribed radius (~0.28 m, robot-as-0.56 m-disc) would wrongly seal
-standard doorways and mark rooms unreachable. Same disc kernel, different
-radius.
+standard doorways and mark rooms unreachable. The connectivity check's disc is
+measured between cell centres, the GPU grid's clearance from a cell's centre to
+an occupied cell's square.
 
 Because the omap reads *physics colliders*, a collider that does not match its
 visual mesh distorts the grid: thin perimeter trim (skirting / baseboard) given a

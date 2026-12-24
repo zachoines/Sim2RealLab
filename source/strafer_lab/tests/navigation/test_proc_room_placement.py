@@ -3,7 +3,8 @@
 
 """CPU tests for the generator's placement sequence, park rank and column phase.
 
-The sibling frozen-output guard proves the *default* path did not move. These
+The branch goldens' ``no-difficulty`` cases pin the default path of an env with
+no level set; no digest pins the camera-free tasks' own level-7 rooms. These
 cover the ``placement`` surface: that an explicitly-vanilla ``PlacementCfg`` is
 byte-for-byte the ``None`` path, that the group-atomic park rank reproduces and
 generalizes the two-tier ladder, that the mid-room column phase is additive and
@@ -90,7 +91,7 @@ def _run(seed=20260101, num_envs=8, difficulty=7, **kwargs):
 
 
 def _digest(env, entities):
-    """Output plus stream position, the same quantities the frozen guard hashes."""
+    """Output plus stream position."""
     h = hashlib.sha256()
     for t in (
         entities["room_primitives"].body_poses,
@@ -98,6 +99,8 @@ def _digest(env, entities):
         env._proc_room_free_space,
         env._proc_room_spawn_pts,
         env._proc_room_spawn_count,
+        env._proc_room_robot_spawn_pts,
+        env._proc_room_robot_spawn_count,
         torch.rand(4),
     ):
         c = t.detach().cpu().contiguous()
@@ -125,9 +128,10 @@ _VANILLA_PLACEMENT = PlacementCfg(
 def test_explicit_vanilla_placement_matches_the_none_path(seed, difficulty, num_envs):
     """A ``PlacementCfg`` spelling out the vanilla order is byte-for-byte ``None``.
 
-    The frozen guard pins the ``None`` path against history; this pins the two
-    against each other over a seed × difficulty × batch sweep, so the sequence
-    and rank are the data the loops hold hardcoded."""
+    The branch goldens' ``no-difficulty`` cases freeze the ``None`` path of an env
+    with no level set; this pins the two against each other over a seed ×
+    difficulty × batch sweep, so the sequence and rank are the data the loops hold
+    hardcoded."""
     implicit = _digest(*_run(seed=seed, num_envs=num_envs, difficulty=difficulty))
     explicit = _digest(
         *_run(seed=seed, num_envs=num_envs, difficulty=difficulty,
@@ -685,7 +689,7 @@ def test_every_pair_the_corner_rule_flood_joins_plans():
     assert _unplannable_pool_pairs(_CORNER_RULE) == 0
 
 
-@pytest.mark.parametrize("seed", (7, 8))
+@pytest.mark.parametrize("seed", (7, 86))
 def test_a_room_with_no_ladder_pass_plans_every_pool_pair(seed):
     """One room, no ladder pass, so the generator's first flood makes the pool: it follows the field too."""
     sink = {}

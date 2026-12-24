@@ -674,13 +674,15 @@ def _():
 
 @row("Path and lookahead", {"design"})
 def _():
+    from strafer_lab.tasks.navigation.mdp import proc_room
+
     def cell(t):
         if t == "ideal":
             ideal = [c for c in _composed().values() if c.realism.level == "ideal"]
             assert ideal and not [c for c in ideal if c.objective.kind == "subgoal"]
             return "no subgoal ID"
         g = _c(t).commands.goal_command
-        return [g.waypoint_noise_std_m, *g.lookahead_randomization_m]
+        return [g.waypoint_noise_std_m, *g.lookahead_randomization_m, proc_room.PLANNER_CLEARANCE_M]
     for name, cfg in _composed().items():  # "subgoal IDs only"
         if cfg.objective.kind != "subgoal":
             assert getattr(cfg.commands.goal_command, "lookahead_randomization_m", None) is None, name
@@ -739,13 +741,13 @@ def _():
             return [pose["x"][1], curriculum["initial_range"], curriculum["step_size"], curriculum["success_threshold"],
                     curriculum["max_range"], g.min_goal_distance, *g.resampling_time_range]
         assert _event(t, "reset_robot")["yaw_range"] == (-math.pi, math.pi)
-        free = _event(t, "generate_room", _cfg(CAMERA_FREE[t])).get("robot_spawn_inflation_cells", 0)
-        assert free == 0
+        margin = _signature_default(proc_room.generate_proc_room, "robot_spawn_inflation_cells")
+        assert "robot_spawn_inflation_cells" not in _event(t, "generate_room", _cfg(CAMERA_FREE[t]))
+        assert _event(t, "generate_room")["robot_spawn_inflation_cells"] == margin
         # The turning goal draw is the camera stacks' alone.
         assert not hasattr(_cfg(CAMERA_FREE[t]).commands.goal_command, "turning_goal_prob")
         g = _c(t).commands.goal_command
-        return [_event(t, "generate_room")["robot_spawn_inflation_cells"], proc_room.GRID_RES, g.turning_goal_prob,
-                g.turning_goal_candidates]
+        return [margin, proc_room.GRID_RES, g.turning_goal_prob, g.turning_goal_candidates]
     return {**_tiers(cell), "models": [], "basis": []}
 
 
@@ -1083,8 +1085,8 @@ ANCHORS = {
     "noise_models.py#L511": "class DepthNoiseModel(", "d555_noise.py#L91": "class D555NoiseCfg",
     "d555_sensor.py#L111": "def stereo_validity",
     "observations.py#L47": "def reduce_depth_to_policy_grid", "d555_cfg.py#L150": "focal_length=",
-    "composed_env_cfg.py#L604": "num_rerenders_on_reset = 1", "planner.py#L251": "def perturb_waypoints(",
-    "proc_room.py#L1072": "def generate_proc_room", "sim_real_cfg.py#L884": "IDEAL_SIM_CONTRACT",
+    "composed_env_cfg.py#L604": "num_rerenders_on_reset = 1", "planner.py#L340": "def perturb_waypoints(",
+    "proc_room.py#L1062": "def generate_proc_room", "sim_real_cfg.py#L884": "IDEAL_SIM_CONTRACT",
 }
 
 

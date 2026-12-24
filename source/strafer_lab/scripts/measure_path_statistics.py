@@ -7,6 +7,11 @@ occupancy sources so their planned paths compare like for like:
   - ``infinigen`` — a scanned scene's cached occupancy sidecar + room
     footprints
 
+It judges the generator's rooms, not training's episodes: both sources join
+uniform pairs of reachable points, where training draws its goals farther away
+and prefers turning paths. Only the procedural rooms are planned under a
+clearance, as in training.
+
 The aperture threshold is not a constant. It is derived from the *body* of
 the reference (scanned) clearance distribution, on the inflation-free scale,
 and a sensitivity table across quantiles is printed beside it: a threshold
@@ -75,41 +80,24 @@ def _enclosed_room_params():
 
 
 def _generate_rooms(num_envs, seed, difficulty_range, params):
-    """One generator call on a stub env; returns per-env grids and spawn pools.
-
-    The raw occupancy grid is a local inside the generator and the retry ladder
-    re-rasterizes the whole batch, so it is captured by wrapping the rasterizer
-    and keeping the last call — the one the stored free space derives from.
-    """
+    """One generator call on a stub env; returns per-env grids and spawn pools."""
     from strafer_lab.tasks.navigation.mdp import proc_room
-
-    captured = {}
-    real = proc_room._build_occupancy_grid
-
-    def capturing(*args, **kwargs):
-        out = real(*args, **kwargs)
-        captured["occupancy"] = out
-        return out
 
     lo, hi = difficulty_range
     env = SimpleNamespace(num_envs=num_envs, device="cpu", scene=_StubScene(num_envs))
     torch.manual_seed(seed)
     env._proc_room_difficulty = torch.randint(lo, hi + 1, (num_envs,))
-    proc_room._build_occupancy_grid = capturing
-    try:
-        proc_room.generate_proc_room(env, torch.arange(num_envs), **params)
-    finally:
-        proc_room._build_occupancy_grid = real
+    proc_room.generate_proc_room(env, torch.arange(num_envs), **params)
 
     origin = -proc_room.GRID_SIZE * proc_room.GRID_RES / 2.0
     return {
-        "occupancy": captured["occupancy"].numpy(),
+        "occupancy": env._proc_room_occupancy.numpy(),
         "free_space": env._proc_room_free_space.numpy(),
         "spawn_pts": env._proc_room_spawn_pts.numpy(),
         "spawn_count": env._proc_room_spawn_count.numpy(),
         "grid_res": proc_room.GRID_RES,
         "grid_origin_xy": (origin, origin),
-        "inflation_radius_m": proc_room.INFLATION_CELLS * proc_room.GRID_RES,
+        "clearance_m": proc_room.PLANNER_CLEARANCE_M,
     }
 
 
@@ -137,7 +125,8 @@ def measure_procroom(*, vanilla, overrides, num_envs, resets, pairs_per_env,
                 pairs, batch["free_space"][b], batch["occupancy"][b],
                 grid_res=batch["grid_res"],
                 grid_origin_xy=batch["grid_origin_xy"],
-                inflation_radius_m=batch["inflation_radius_m"],
+                inflation_radius_m=batch["clearance_m"],
+                clearance_m=batch["clearance_m"],
                 group=f"r{reset_id}e{b}",
             )
             stats.extend(s)

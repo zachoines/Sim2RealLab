@@ -1,23 +1,21 @@
 # Copyright (c) 2025, Strafer Lab Project
 # SPDX-License-Identifier: BSD-3-Clause
 
-"""Spawn-pool clearance for the enclosed room's generator path.
+"""Spawn-pool clearance of the generator's rooms.
 
 The pool the robot reset draws from must never offer a start pose already in
 contact range: reset yaw is drawn independently of the spawn point, so a
 candidate closer than the robot's own footprint radius is a collision at some
 yaws, and the episode opens with an error the policy could not have avoided.
 
-The threshold is ``ROBOT_HALF_WIDTH``, the radius the generator's own
-inflation is sized from. That is the bare frame's half-diagonal; the wheels
-are wider than the frame, so the real robot circumscribes larger and this
-floor is the generous one.
+The threshold is ``ROBOT_HALF_WIDTH``, the bare frame's half-diagonal; the
+wheels are wider than the frame, so the real robot circumscribes larger and
+this floor is the generous one.
 
-The pool's own obstacle inflation does *not* deliver that on its own — it is
-a disc rasterized on a 0.1 m grid and a spawn point is a cell centre, so the
-guarantee it actually gives is one grid cell short of its nominal radius.
-Only the extra erosion the enclosed room's arguments apply closes the gap, and the
-gap it closes is measured here rather than assumed.
+The shared pool does *not* deliver that: its cells keep only the planner's
+clearance, 0.25 m, which is sized for a robot already driving along a path.
+Only the extra erosion of the robot's own pool closes the gap, and the gap it
+closes is measured here rather than assumed.
 
 No Kit, no GPU. Run with the pure-Python lab tests.
 """
@@ -97,26 +95,33 @@ def _distance_to_box(px, py, cx, cy, yaw, size_x, size_y):
     )
 
 
+def _distance_to_footprint(px, py, cx, cy, yaw, size_x, size_y, is_round):
+    """Unsigned XY distance from a point to an object's footprint: its disc, or its yaw-rotated box."""
+    if is_round:
+        return max(math.hypot(px - cx, py - cy) - size_x / 2.0, 0.0)
+    return _distance_to_box(px, py, cx, cy, yaw, size_x, size_y)
+
+
 def spawn_clearances(poses, active_mask, spawn_pts, spawn_count, slots):
-    """Distance from every pool candidate to the nearest active box in ``slots``."""
+    """Distance from every pool candidate to the nearest active object in ``slots``."""
     sizes = _proc_room.OBJECT_SIZES.numpy()
     out = []
     for b in range(poses.shape[0]):
-        boxes = [
+        footprints = [
             (
                 float(poses[b, j, 0]), float(poses[b, j, 1]),
                 2.0 * math.atan2(float(poses[b, j, 5]), float(poses[b, j, 6])),
-                float(sizes[j, 0]), float(sizes[j, 1]),
+                float(sizes[j, 0]), float(sizes[j, 1]), bool(_proc_room.OBJECT_IS_ROUND[j]),
             )
             for j in slots
             if bool(active_mask[b, j])
         ]
-        if not boxes:
+        if not footprints:
             continue
         for i in range(int(spawn_count[b])):
             px = float(spawn_pts[b, i, 0])
             py = float(spawn_pts[b, i, 1])
-            out.append(min(_distance_to_box(px, py, *box) for box in boxes))
+            out.append(min(_distance_to_footprint(px, py, *footprint) for footprint in footprints))
     return np.asarray(out)
 
 
@@ -141,7 +146,7 @@ def enclosed():
 
 
 def test_enclosed_spawn_pool_never_offers_a_contact_start(enclosed):
-    """No candidate within the inflation radius of an object."""
+    """No candidate within the chassis radius of an object."""
     clearances = enclosed["object"]
     assert len(clearances) > 1000
     worst = float(clearances.min())
@@ -157,12 +162,17 @@ def test_enclosed_spawn_pool_clears_walls_too(enclosed):
     assert float(enclosed["wall"].min()) >= _proc_room.ROBOT_HALF_WIDTH
 
 
+def test_the_open_top_pool_never_offers_a_contact_start():
+    """With the generator's defaults, at the level the camera-free tasks train at."""
+    clearances = _pool_clearances({}, (7, 7), range(_proc_room.NUM_OBJECTS))
+    assert float(clearances.min()) >= _proc_room.ROBOT_HALF_WIDTH
+
+
 def test_the_shared_pool_alone_does_not_deliver_the_floor(enclosed):
     """The erosion is load-bearing, not decorative.
 
     Reading the shared pool instead of the eroded one puts candidates inside
-    the chassis radius — grid quantization spends most of the nominal 0.3 m
-    disc inflation before the spawn point is placed at a cell centre.
+    the chassis radius: its cells keep the planner's clearance, which is less.
     """
     params = dict(enclosed["params"])
     params["robot_spawn_inflation_cells"] = 0

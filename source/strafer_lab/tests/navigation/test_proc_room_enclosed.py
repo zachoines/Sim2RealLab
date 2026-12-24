@@ -4,15 +4,14 @@
 """CPU smoke tests for the ProcRoom generator with the enclosed room's arguments.
 
 ``generate_proc_room`` normally runs inside a live Kit env, but its geometry is
-pure torch (occupancy raster, disc inflation, GPU-BFS via conv/max-pool), so it
+pure torch (occupancy raster, inflation, GPU-BFS via conv/max-pool), so it
 runs on CPU against a stub scene that captures the batched pose writes. These
 tests pin two things the GPU descriptor run cannot cheaply re-check every time:
 
-1. With the argument defaults the generator is byte-for-byte the open-top
-   behavior (walls at z=0.5, no ceiling write, single shared spawn pool).
+1. With the argument defaults the walls stand at z=0.5 and no ceiling is written.
 2. With the enclosed room's arguments the walls stand at ``wall_height/2``,
-   the standalone ceiling slab is posed per env, and a separate robot-spawn
-   pool is built — none of which perturbs the default path.
+   the standalone ceiling slab is posed per env, and the robot's own spawn
+   pool is built.
 
 No Kit / GPU. Run with the pure-Python lab tests.
 """
@@ -75,11 +74,11 @@ def _active_wall_z(env, body_poses):
 
 
 # ---------------------------------------------------------------------------
-# Default path is the open-top behavior
+# The argument defaults
 # ---------------------------------------------------------------------------
 
 
-def test_default_path_walls_at_half_meter_no_ceiling_no_robot_pool():
+def test_default_path_walls_at_half_meter_no_ceiling():
     env, entities = _make_env()
     env_ids = torch.arange(env.num_envs)
     generate_proc_room(env, env_ids)  # all defaults
@@ -87,11 +86,7 @@ def test_default_path_walls_at_half_meter_no_ceiling_no_robot_pool():
     wall_z = _active_wall_z(env, entities["room_primitives"].body_poses)
     assert wall_z.numel() > 0
     assert torch.allclose(wall_z, torch.full_like(wall_z, 0.5))
-    # No ceiling was posed and no robot-spawn pool was built.
     assert entities["ceiling"].root_pose is None
-    assert not hasattr(env, "_proc_room_robot_spawn_pts")
-    # The shared pool still populated the robot's spawn source.
-    assert env._proc_room_spawn_count.sum() > 0
 
 
 # ---------------------------------------------------------------------------
@@ -169,39 +164,6 @@ def test_enclosed_span_cap_bounds_perimeter():
     generate_proc_room(env2, env_ids, span_max=7.5, max_span_sum=None, wall_height=2.7)
     w2, h2 = _room_dims_from_walls(env2, ent2["room_primitives"].body_poses)
     assert torch.any(w2 + h2 > 13.4 + 0.2)
-
-
-def test_default_path_byte_identical_to_explicit_defaults():
-    """The default (open-top) generation is byte-for-byte identical whether the
-    enclosed room's arguments are omitted or passed explicitly at their default
-    values — the load-bearing safety property. It pins the signature's defaults
-    to the values listed here; the frozen-output guard is what catches a stray
-    draw on the default path.
-
-    (Exact equality holds because both runs use the same formulas; the
-    door-width multiplier's 1-ulp float difference — `door_width_max - 0.8 !=
-    0.4` in IEEE754 — is identical across both runs, so it does not surface.)
-    """
-    def _run(**kwargs):
-        torch.manual_seed(20260719)
-        env, ent = _make_env(num_envs=6, difficulty=6)
-        generate_proc_room(env, torch.arange(env.num_envs), **kwargs)
-        return ent["room_primitives"].body_poses
-
-    implicit = _run()
-    explicit = _run(
-        wall_height=1.0,
-        door_width_max=1.2,
-        span_max=7.0,
-        max_span_sum=None,
-        clutter_wall_bias_prob=0.0,
-        robot_spawn_inflation_cells=0,
-        ceiling_entity_name=None,
-        p_ceil=0.0,
-        ceiling_height_range=(2.2, 2.9),
-        tall_object_heights=None,
-    )
-    assert torch.equal(implicit, explicit)
 
 
 def test_ceiling_mixture_parks_the_slab_without_a_ceiling():

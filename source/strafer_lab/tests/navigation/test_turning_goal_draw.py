@@ -305,23 +305,25 @@ def test_a_replan_from_inside_the_clearance_plans_and_keeps_the_clearance_after_
     term.reset(env_ids=list(range(env.num_envs)))
     for b in range(env.num_envs):
         free, occupancy = env._proc_room_free_space[b].numpy(), env._proc_room_occupancy[b].numpy()
-        # A blocked cell beside a cell of the goal's own pool, so that the way out reaches the goal.
+        # A blocked cell whose only free side is a cell of the goal's own pool, so that the way out reaches the goal. It
+        # lies 1 m from the goal or more, so that a path is left past the first step.
         pool = env._proc_room_spawn_pts[b, : int(env._proc_room_spawn_count[b])].numpy()
         cells = np.floor((pool - np.array(_PROC_ROOM_GRID_ORIGIN)) / GRID_RES).astype(int)
         beside = [(r + dr, c) for r, c in cells for dr in (-1, 1) if not free[r + dr, c] and not occupancy[r + dr, c]]
-        r, c = beside[0]
-        start = (np.array([r, c]) + 0.5) * GRID_RES + np.array(_PROC_ROOM_GRID_ORIGIN)
+        beside = [(r, c) for r, c in beside if free[[r - 1, r + 1, r, r], [c, c, c - 1, c + 1]].sum() == 1]
+        starts = (np.array(beside) + 0.5) * GRID_RES + np.array(_PROC_ROOM_GRID_ORIGIN)
+        start = starts[np.hypot(*(starts - term._goal_local[b]).T) >= 1.0][0]
         assert _distance_to_occupied(start[None], occupancy)[0] < PLANNER_CLEARANCE_M
         root[b, :2] = torch.from_numpy(start).float() + env.scene.env_origins[b, :2]
     # Every other env is due at a time, so that a replan has to pick each one's own grids.
     term._replan_steps = 2
     term._steps_since_plan[:] = torch.arange(env.num_envs) % 2
     for step in range(4):
-        before = term.path_cursor.paths.clone()
+        term.path_cursor.paths.zero_()  # a replan can give the same path again, so the old one shows nothing
         term._replan(root[:, :2])
         due = [b for b in range(env.num_envs) if b % 2 != step % 2]
         for b in range(env.num_envs):
-            assert torch.equal(term.path_cursor.paths[b], before[b]) == (b not in due)
+            assert bool(term.path_cursor.paths[b].any()) == (b in due)
         assert torch.allclose(term.path_cursor.paths[due, 0], root[due, :2], atol=1e-5)
         # The first step is not tested. It ends one cell past the free cell beside the robot, up to 0.224 m away, so
         # two cells leave out all of it but its end.

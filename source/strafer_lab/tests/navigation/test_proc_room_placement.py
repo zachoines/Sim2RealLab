@@ -100,6 +100,12 @@ def _digest(env, entities):
     return h.hexdigest()
 
 
+@pytest.mark.parametrize("level", (-1, 0, 3, 8))
+def test_a_level_outside_the_table_builds_no_room(level):
+    with pytest.raises(KeyError):
+        _run(num_envs=1, difficulty=level)
+
+
 def test_health_sink_does_not_perturb_generation():
     """The instrument observes; it must not move a pose or a draw."""
     without = _digest(*_run())
@@ -501,12 +507,6 @@ def _furniture_wall_clearances(env, entities):
     return [piece for room in _clearances_by_room(env, entities) for piece in room]
 
 
-def test_mid_room_furniture_draws_no_coin_on_the_open_field():
-    """Open-field levels already scatter furniture at a random yaw; the coin leaves them, and their stream, alone."""
-    base = _digest(*_run(num_envs=16, difficulty=1, mid_room_furniture_prob=0.0))
-    assert _digest(*_run(num_envs=16, difficulty=1, mid_room_furniture_prob=0.5)) == base
-
-
 @pytest.mark.parametrize("max_span_sum", (13.4, 7.0))
 def test_mid_room_furniture_keeps_its_footprint_off_every_wall_at_any_yaw(max_span_sum):
     """At 1 every placed piece stands mid-room: its rotated footprint at least the clearance off every wall face,
@@ -524,17 +524,18 @@ def test_furniture_not_placed_mid_room_stands_flush_against_a_wall():
     assert clearances and max(abs(face) for face, _ in clearances) < 1e-5
 
 
-def test_mid_room_furniture_is_a_coin_per_piece():
-    """One coin per piece. At level 3 each walled room attempts two pieces with no clutter, and a wall-flush piece
-    always seats, so the coins that chose mid-room are the pieces placed mid-room plus the pieces left unplaced (the
-    ladder parks none, checked).
+def test_mid_room_furniture_is_a_coin_per_piece(monkeypatch):
+    """One coin per piece. Each room here attempts two pieces with no clutter, and a wall-flush piece always seats, so
+    the coins that chose mid-room are the pieces placed mid-room plus the pieces left unplaced (the ladder parks none,
+    checked).
     - Over 2,048 pieces their share lies within an alpha = 1e-6 band of q (half-width 0.050); a true share 0.1 away
       from q falls inside it with probability below 1e-5.
     - The rooms with exactly one coin heads are Binomial(1024, 2q(1 - q)), within an alpha = 1e-6 band (half-width
       77 rooms around 430). A coin shared by a room's two pieces gives no such room."""
     q, num_envs = 0.3, 1024
     sink = {}
-    env, entities = _run(seed=20261222, num_envs=num_envs, difficulty=3, mid_room_furniture_prob=q, health_sink=sink)
+    monkeypatch.setitem(_proc_room.LEVEL_OBJECTS, 4, (2, 0))
+    env, entities = _run(seed=20261222, num_envs=num_envs, difficulty=4, mid_room_furniture_prob=q, health_sink=sink)
     rooms = _clearances_by_room(env, entities)
     clearances = [piece for room in rooms for piece in room]
     n = 2 * num_envs

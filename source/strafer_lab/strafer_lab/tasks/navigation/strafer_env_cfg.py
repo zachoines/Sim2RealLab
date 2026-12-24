@@ -1923,12 +1923,7 @@ class EventsCfg_ProcRoom_Robust_Enclosed(EventsCfg_ProcRoom_Robust):
 
 @configclass
 class CurriculumCfg_ProcRoom:
-    """No curriculum for ProcRoom — difficulty is randomized per-env via event.
-
-    GoalDistanceCurriculum and RoomComplexityCurriculum were removed to match
-    the demo distribution (random difficulty per episode). The curriculum classes
-    remain in mdp/curriculums.py for future use.
-    """
+    """No curriculum for ProcRoom — difficulty is randomized per-env via event."""
     pass
 
 

@@ -3,11 +3,10 @@
 
 """Frozen-output guard for the generator's branches that the enclosed-room sweep does not execute.
 
-The enclosed-room sweep runs the enclosed room's arguments, on full resets of envs at the origin. It does not reach
-the enclosed room's arguments at levels 0-3 and non-zero env origins with partial resets. Each case below drives one of
-them, but for the ``mid-room`` case: the enclosed sweep reaches the mid-room coin at its shipped share, and that case
-pins it at another. Each case pins one digest per seed of the generator's output and its RNG stream position. The
-partial resets' health counters are pinned by value.
+The enclosed-room sweep runs the enclosed room's arguments, on full resets of envs at the origin, and reaches the
+mid-room coin at its shipped share. The cases below pin what it does not reach: non-zero env origins with partial
+resets, and the coin at another share. Each pins one digest per seed of the generator's output and its RNG stream
+position. The partial resets' health counters are pinned by value.
 
 A diff is a change to the generator, not a test to update.
 
@@ -71,12 +70,6 @@ _ALL8 = (tuple(range(8)),)
 
 # name: (seeds, num_envs, calls (env ids per call, in order on one env), difficulty, origins, params)
 CASES = {
-    "enclosed-args-levels-0-1": (
-        (20331372, 20339291, 20347210), 8, _ALL8, (0, 1, 0, 1, 1, 0, 1, 0), _zero_origins, _enclosed(),
-    ),
-    "enclosed-args-levels-2-3": (
-        (20260101, 20268020, 20275939), 8, _ALL8, (2, 3, 2, 3, 3, 2, 3, 2), _zero_origins, _enclosed(),
-    ),
     "origins-partial-resets": (
         (20283858, 20291777), 8, (tuple(range(8)), (1, 4, 6), (0, 7, 3, 2, 5)), (4, 5, 6, 7, 7, 6, 5, 4),
         _spread_origins, _enclosed(),
@@ -132,12 +125,6 @@ def sweep_digests(module=_proc_room):
 
 
 _SWEEP_GOLDEN = {
-    "enclosed-args-levels-0-1-s20331372": "e4a9bfe4a39f2495000fa4fdeb378aacdc0affaee1557b3aa66001c0be0442d5",
-    "enclosed-args-levels-0-1-s20339291": "81fee6caf8c9561c1699db44e6b9db639127c7f54952efb3d4489ddda3b28950",
-    "enclosed-args-levels-0-1-s20347210": "cde5211985cdd43e19670ce48ceee581510f718b84f9b835ffbb1c9a24642c84",
-    "enclosed-args-levels-2-3-s20260101": "5e8cf0f9f5431ad3d2114d1ab4099c513334a7504ceda6e9c2e6c9a3549aeb8b",
-    "enclosed-args-levels-2-3-s20268020": "5a3e93bc28c91fcbd5e4614a7effeeecfa81c6bdbe99a0c453161730f9570c36",
-    "enclosed-args-levels-2-3-s20275939": "06c17b159e9922a0fc59cc034cc5915b953616b4577f7286c74c38ba38cc34b4",
     "origins-partial-resets-s20283858": "b602505cfad88d3e310abe804668f48eba278947010a2694a1b028acdff13bd7",
     "origins-partial-resets-s20291777": "ade4116438e2d65c2f2b7ffafe78ae5bd4db109c606606ebd35478d64d7ecd62",
     "mid-room-s20386805": "30e1409ac8137a60094f179d19986c398df426af696fad7a89ffb0b20fad58ae",
@@ -165,16 +152,9 @@ _HEALTH_GOLDEN = {
 }
 
 
-def _sinks(name):
-    seeds, *case = CASES[name]
-    return [sink for seed in seeds for sink in _run_case(_proc_room, seed, *case)[2]]
-
-
 def test_each_case_reaches_its_branch():
-    """Each case drives the branch it is named for, read from the health sink, so a golden cannot pass on a case
-    that silently stopped reaching its path."""
-    assert all(s["envs"] == 8 for s in _sinks("enclosed-args-levels-0-1"))
-
+    """Each case drives the branch it is named for, so a golden cannot pass on a case that silently stopped reaching
+    its path."""
     # furniture at yaws no wall-flush piece takes
     (seed, *_), *case = CASES["mid-room"]
     env, outputs = _run_case(_proc_room, seed, *case)[:2]

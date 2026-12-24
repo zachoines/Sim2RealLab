@@ -135,6 +135,9 @@ _PARK_INIT_STATE = RigidObjectCfg.InitialStateCfg(pos=(100.0, 100.0, -10.0))
 # Placement configuration
 # ===========================================================================
 
+# Furniture and clutter pieces attempted per difficulty level. A dict, so that a level outside it raises.
+LEVEL_OBJECTS = {4: (4, 4), 5: (4, 8), 6: (6, 12), 7: (8, 16)}
+
 # The order the retry ladder parks slots in: the ordinary clutter, then the columns, so that it does not first take what
 # the column phase placed, then furniture; highest index first within each.
 PARK_ORDER = tuple(reversed(FURNITURE_SLOTS + CLUTTER_TALL_CYL_SLOTS + CLUTTER_ORDINARY_SLOTS))
@@ -165,9 +168,8 @@ ROBOT_SPAWN_EROSION_CELLS = 1
 CLUTTER_FURNITURE_MIN_SEPARATION = 0.4   # clutter / column vs placed furniture
 CLUTTER_MIN_SEPARATION = 0.3             # clutter / column vs placed clutter
 
-# A furniture piece placed mid-room in a walled room keeps its rotated footprint this far from every wall's inner
-# face: the open-field scatter's 0.5 m inset, taken from the footprint rather than the centre, so a long piece at any
-# yaw stays clear of the walls.
+# A furniture piece placed mid-room keeps its rotated footprint this far from every wall's inner face. Taken from the
+# footprint rather than the centre, so a long piece at any yaw stays clear of the walls.
 MID_ROOM_FURNITURE_WALL_CLEARANCE = 0.5
 
 
@@ -350,7 +352,6 @@ def _build_occupancy_grid(
     room_w: torch.Tensor,
     room_h: torch.Tensor,
     device: torch.device,
-    has_room_walls: torch.Tensor | None = None,
 ) -> torch.Tensor:
     """Rasterize objects onto an occupancy grid: every cell whose closed square touches a footprint.
 
@@ -363,8 +364,6 @@ def _build_occupancy_grid(
         room_w: (B,) room width.
         room_h: (B,) room height.
         device: torch device.
-        has_room_walls: (B,) long — 1 if env has perimeter walls, 0 for open field.
-            When None, all envs are treated as having room walls.
 
     Returns:
         occupancy: (B, GRID_SIZE, GRID_SIZE) float — 1.0 = occupied, 0.0 = free.
@@ -416,13 +415,10 @@ def _build_occupancy_grid(
     # Mark cells outside the room bounding box as occupied.
     # Without this, BFS floods through doorway gaps into unbounded exterior,
     # causing robot/goals to spawn outside the room.
-    # Skipped for open-field envs (no perimeter walls).
     grid_xs = torch.arange(G, device=device).float() * GRID_RES + grid_origin_x + GRID_RES / 2.0
     grid_ys = torch.arange(G, device=device).float() * GRID_RES + grid_origin_y + GRID_RES / 2.0
 
     for b in range(B):
-        if has_room_walls is not None and has_room_walls[b].item() == 0:
-            continue  # Open field — no exterior clipping
         hw = room_w[b] / 2.0
         hh = room_h[b] / 2.0
         outside_x = (grid_xs < -hw) | (grid_xs > hw)  # (G,)
@@ -805,9 +801,9 @@ def generate_proc_room(
             top of the level's clutter budget.
         column_count: Columns attempted on those episodes, at most the two
             tall-cylinder slots.
-        mid_room_furniture_prob: In a walled room, the probability per furniture
-            piece that it is attempted mid-room, at a uniform random yaw, instead
-            of flush against a wall.
+        mid_room_furniture_prob: Probability per furniture piece that it is
+            attempted mid-room, at a uniform random yaw, instead of flush against
+            a wall.
         ceiling_entity_name: Scene entity name of the standalone ceiling surface
             (outside the collection). When set, the surface is posed per env.
         p_ceil: Per-episode probability the ceiling surface is present.
@@ -845,23 +841,6 @@ def generate_proc_room(
                 object_z[list(slots)] = tall_object_heights[key] / 2.0
 
     difficulty = env._proc_room_difficulty[env_ids]
-    # Columns: (furniture, clutter, has_room_walls)
-    # Levels 0-1: open field (no perimeter walls) for easy early learning
-    # Levels 2+: walled rooms with increasing complexity
-    level_table = torch.tensor([
-        [0, 0, 0],   # level 0: open field — just goals
-        [2, 4, 0],   # level 1: scattered obstacles on open ground
-        [0, 0, 1],   # level 2: empty rectangular room
-        [2, 0, 1],   # level 3: room + sparse furniture
-        [4, 4, 1],   # level 4: room + moderate obstacles
-        [4, 8, 1],   # level 5: room + clutter
-        [6, 12, 1],  # level 6: room + dense clutter
-        [8, 16, 1],  # level 7: full complexity
-    ], device=device, dtype=torch.long)
-    per_env_limits = level_table[difficulty.clamp(0, 7).long()]  # (B, 3)
-    max_furn = per_env_limits[:, 0]
-    max_clut = per_env_limits[:, 1]
-    has_room_walls = per_env_limits[:, 2]  # (B,) 0=open field, 1=room
 
     # --- Phase 1: Parameter sampling ---
     span_range = span_max - 4.0
@@ -887,119 +866,110 @@ def generate_proc_room(
     for b_idx in range(B):
         w = room_w[b_idx].item()
         h = room_h[b_idx].item()
+        n_furniture, n_clutter = LEVEL_OBJECTS[difficulty[b_idx].item()]
 
-        # --- Phase 2a: Wall construction (skip for open-field levels) ---
-        if has_room_walls[b_idx].item() != 0:
-            # Budget tracking (available slot indices)
-            long_avail = list(WALL_LONG_SLOTS)
-            med_avail = list(WALL_MED_SLOTS)
-            short_avail = list(WALL_SHORT_SLOTS)
+        # Budget tracking (available slot indices)
+        long_avail = list(WALL_LONG_SLOTS)
+        med_avail = list(WALL_MED_SLOTS)
+        short_avail = list(WALL_SHORT_SLOTS)
 
-            # Doorway: pick 1 random side
-            door_side = torch.randint(0, 4, (1,), device=device).item()
-            door_pos = torch.rand(1, device=device).item()  # 0-1 along wall
-            door_width = torch.rand(1, device=device).item() * (door_width_max - 0.8) + 0.8  # [0.8, door_width_max]
+        # Doorway: pick 1 random side
+        door_side = torch.randint(0, 4, (1,), device=device).item()
+        door_pos = torch.rand(1, device=device).item()  # 0-1 along wall
+        door_width = torch.rand(1, device=device).item() * (door_width_max - 0.8) + 0.8  # [0.8, door_width_max]
 
-            # Build 4 walls: N(top), S(bottom), E(right), W(left)
-            # Convention: room spans [-w/2, w/2] x [-h/2, h/2]
-            sides = [
-                # (start_x, start_y, end_x, end_y, is_horizontal)
-                (-w / 2, h / 2, w / 2, h / 2, True),     # N
-                (-w / 2, -h / 2, w / 2, -h / 2, True),   # S
-                (w / 2, -h / 2, w / 2, h / 2, False),     # E
-                (-w / 2, -h / 2, -w / 2, h / 2, False),   # W
-            ]
+        # Build 4 walls: N(top), S(bottom), E(right), W(left)
+        # Convention: room spans [-w/2, w/2] x [-h/2, h/2]
+        sides = [
+            # (start_x, start_y, end_x, end_y, is_horizontal)
+            (-w / 2, h / 2, w / 2, h / 2, True),     # N
+            (-w / 2, -h / 2, w / 2, -h / 2, True),   # S
+            (w / 2, -h / 2, w / 2, h / 2, False),     # E
+            (-w / 2, -h / 2, -w / 2, h / 2, False),   # W
+        ]
 
-            for side_idx, (sx, sy, ex, ey, is_horiz) in enumerate(sides):
-                wall_length = w if is_horiz else h
+        for side_idx, (sx, sy, ex, ey, is_horiz) in enumerate(sides):
+            wall_length = w if is_horiz else h
 
-                if side_idx == door_side:
-                    # Split wall around doorway
-                    door_center = door_pos * (wall_length - door_width - 0.5) + door_width / 2 + 0.25
-                    left_len = door_center - door_width / 2
-                    right_len = wall_length - door_center - door_width / 2
+            if side_idx == door_side:
+                # Split wall around doorway
+                door_center = door_pos * (wall_length - door_width - 0.5) + door_width / 2 + 0.25
+                left_len = door_center - door_width / 2
+                right_len = wall_length - door_center - door_width / 2
 
-                    left_segs = _pack_wall_segments(left_len, long_avail, med_avail, short_avail)
-                    right_segs = _pack_wall_segments(right_len, long_avail, med_avail, short_avail)
+                left_segs = _pack_wall_segments(left_len, long_avail, med_avail, short_avail)
+                right_segs = _pack_wall_segments(right_len, long_avail, med_avail, short_avail)
 
-                    # Place left segments
-                    cursor = 0.0
-                    for slot, seg_len in left_segs:
-                        if is_horiz:
-                            px = sx + cursor + seg_len / 2
-                            py = sy
-                            yaw = 0.0
-                        else:
-                            px = sx
-                            py = sy + cursor + seg_len / 2
-                            yaw = math.pi / 2
-                        poses[b_idx, slot, 0] = px
-                        poses[b_idx, slot, 1] = py
-                        poses[b_idx, slot, 2] = wall_z  # wall_height/2
-                        q = _yaw_to_quat(torch.tensor(yaw, device=device))
-                        poses[b_idx, slot, 3:7] = q
-                        active_mask[b_idx, slot] = True
-                        cursor += seg_len
+                # Place left segments
+                cursor = 0.0
+                for slot, seg_len in left_segs:
+                    if is_horiz:
+                        px = sx + cursor + seg_len / 2
+                        py = sy
+                        yaw = 0.0
+                    else:
+                        px = sx
+                        py = sy + cursor + seg_len / 2
+                        yaw = math.pi / 2
+                    poses[b_idx, slot, 0] = px
+                    poses[b_idx, slot, 1] = py
+                    poses[b_idx, slot, 2] = wall_z  # wall_height/2
+                    q = _yaw_to_quat(torch.tensor(yaw, device=device))
+                    poses[b_idx, slot, 3:7] = q
+                    active_mask[b_idx, slot] = True
+                    cursor += seg_len
 
-                    # Place right segments (start after doorway gap)
-                    cursor = door_center + door_width / 2
-                    for slot, seg_len in right_segs:
-                        if is_horiz:
-                            px = sx + cursor + seg_len / 2
-                            py = sy
-                            yaw = 0.0
-                        else:
-                            px = sx
-                            py = sy + cursor + seg_len / 2
-                            yaw = math.pi / 2
-                        poses[b_idx, slot, 0] = px
-                        poses[b_idx, slot, 1] = py
-                        poses[b_idx, slot, 2] = wall_z
-                        q = _yaw_to_quat(torch.tensor(yaw, device=device))
-                        poses[b_idx, slot, 3:7] = q
-                        active_mask[b_idx, slot] = True
-                        cursor += seg_len
-                else:
-                    # Full wall (no doorway)
-                    segs = _pack_wall_segments(wall_length, long_avail, med_avail, short_avail)
-                    cursor = 0.0
-                    for slot, seg_len in segs:
-                        if is_horiz:
-                            px = sx + cursor + seg_len / 2
-                            py = sy
-                            yaw = 0.0
-                        else:
-                            px = sx
-                            py = sy + cursor + seg_len / 2
-                            yaw = math.pi / 2
-                        poses[b_idx, slot, 0] = px
-                        poses[b_idx, slot, 1] = py
-                        poses[b_idx, slot, 2] = wall_z
-                        q = _yaw_to_quat(torch.tensor(yaw, device=device))
-                        poses[b_idx, slot, 3:7] = q
-                        active_mask[b_idx, slot] = True
-                        cursor += seg_len
+                # Place right segments (start after doorway gap)
+                cursor = door_center + door_width / 2
+                for slot, seg_len in right_segs:
+                    if is_horiz:
+                        px = sx + cursor + seg_len / 2
+                        py = sy
+                        yaw = 0.0
+                    else:
+                        px = sx
+                        py = sy + cursor + seg_len / 2
+                        yaw = math.pi / 2
+                    poses[b_idx, slot, 0] = px
+                    poses[b_idx, slot, 1] = py
+                    poses[b_idx, slot, 2] = wall_z
+                    q = _yaw_to_quat(torch.tensor(yaw, device=device))
+                    poses[b_idx, slot, 3:7] = q
+                    active_mask[b_idx, slot] = True
+                    cursor += seg_len
+            else:
+                # Full wall (no doorway)
+                segs = _pack_wall_segments(wall_length, long_avail, med_avail, short_avail)
+                cursor = 0.0
+                for slot, seg_len in segs:
+                    if is_horiz:
+                        px = sx + cursor + seg_len / 2
+                        py = sy
+                        yaw = 0.0
+                    else:
+                        px = sx
+                        py = sy + cursor + seg_len / 2
+                        yaw = math.pi / 2
+                    poses[b_idx, slot, 0] = px
+                    poses[b_idx, slot, 1] = py
+                    poses[b_idx, slot, 2] = wall_z
+                    q = _yaw_to_quat(torch.tensor(yaw, device=device))
+                    poses[b_idx, slot, 3:7] = q
+                    active_mask[b_idx, slot] = True
+                    cursor += seg_len
 
         # --- Phase 3: Furniture placement ---
         placed_furn = []  # (x, y, hx, hy): each placed piece's centre and its rotated AABB's half-extents
-        is_open_field = has_room_walls[b_idx].item() == 0
 
-        for slot in FURNITURE_SLOTS[:max_furn[b_idx].item()]:
+        for slot in FURNITURE_SLOTS[:n_furniture]:
             furn_sx = OBJECT_SIZES[slot, 0].item()
             furn_sy = OBJECT_SIZES[slot, 1].item()
 
-            # In a walled room, one coin per piece, before its attempts, chooses mid-room over wall-flush.
-            mid_room = not is_open_field and torch.rand(1, device=device).item() < mid_room_furniture_prob
+            # One coin per piece, before its attempts, chooses mid-room over wall-flush.
+            mid_room = torch.rand(1, device=device).item() < mid_room_furniture_prob
 
             for _ in range(10):
-                if is_open_field:
-                    # Open field: scatter randomly within the area
-                    inset_f = 0.5
-                    fx = (torch.rand(1, device=device).item() - 0.5) * (w - 2 * inset_f)
-                    fy = (torch.rand(1, device=device).item() - 0.5) * (h - 2 * inset_f)
-                    fyaw = torch.rand(1, device=device).item() * 2.0 * math.pi - math.pi
-                    hx, hy = _rotated_aabb_half_extents(furn_sx, furn_sy, fyaw)
-                elif mid_room:
+                if mid_room:
                     # Mid-room: a uniform yaw, then a centre that keeps the rotated footprint the clearance off every
                     # wall's inner face (0.075 m in from the wall line, as the wall-flush law seats it).
                     fyaw = torch.rand(1, device=device).item() * 2.0 * math.pi - math.pi
@@ -1016,7 +986,7 @@ def generate_proc_room(
                     if math.hypot(fx, fy) < BFS_SEED_CLEARANCE + math.hypot(hx, hy):
                         continue
                 else:
-                    # Room: align against a wall
+                    # Flush against a wall
                     wall_side = torch.randint(0, 4, (1,), device=device).item()
                     if wall_side == 0:  # N wall
                         fx = (torch.rand(1, device=device).item() - 0.5) * (w - furn_sx - 0.5)
@@ -1110,7 +1080,7 @@ def generate_proc_room(
         # the constraint-solver look).
         clutter_wall_bias = torch.rand(1, device=device).item() < clutter_wall_bias_prob
 
-        for slot in clutter_slots[:max_clut[b_idx].item()]:
+        for slot in clutter_slots[:n_clutter]:
             for _ in range(10):
                 if clutter_wall_bias:
                     # Push the item toward a random wall, small inward margin.
@@ -1164,7 +1134,7 @@ def generate_proc_room(
     # --- Phase 5: BFS solvability check ---
     placed_mask = active_mask.clone() if health_sink is not None else None
     occupancy = _build_occupancy_grid(
-        poses, active_mask, sizes, OBJECT_IS_ROUND, room_w, room_h, device, has_room_walls
+        poses, active_mask, sizes, OBJECT_IS_ROUND, room_w, room_h, device
     )
     free_space = _inflate_obstacles(occupancy)
 
@@ -1199,7 +1169,7 @@ def generate_proc_room(
 
         # Rebuild and re-check
         occupancy = _build_occupancy_grid(
-            poses, active_mask, sizes, OBJECT_IS_ROUND, room_w, room_h, device, has_room_walls
+            poses, active_mask, sizes, OBJECT_IS_ROUND, room_w, room_h, device
         )
         free_space = _inflate_obstacles(occupancy)
         start_cells, moved = _relocate_blocked_seeds(free_space, center_cells)

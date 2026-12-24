@@ -143,7 +143,7 @@ from .capture_commands import CaptureSubgoalCommandCfg
 from .commands import GoalCommandCfg, GoalCommandProcRoomCfg, SubgoalCommandCfg, TurningGoalSubgoalCommandCfg
 
 # Curriculum learning
-from .curriculums import GoalDistanceCurriculum, ObstacleCurriculum, RoomComplexityCurriculum
+from .curriculums import GoalDistanceCurriculum, ObstacleCurriculum
 
 # Procedural room generation
 from .proc_room import generate_proc_room, build_proc_room_collection_cfg

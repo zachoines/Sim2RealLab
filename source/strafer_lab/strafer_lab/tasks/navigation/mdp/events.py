@@ -801,8 +801,7 @@ def reset_robot_proc_room(
     spawn_count = env._proc_room_robot_spawn_count[env_ids]    # (B,)
 
     # Sample random index per env (bounded by actual count)
-    max_idx = spawn_count.clamp(min=1)  # avoid div-by-zero
-    indices = (torch.rand(num_resets, device=device) * max_idx.float()).long()
+    indices = (torch.rand(num_resets, device=device) * spawn_count).long()
     indices = indices.clamp(max=spawn_pts.shape[1] - 1)
 
     # Gather selected XY positions

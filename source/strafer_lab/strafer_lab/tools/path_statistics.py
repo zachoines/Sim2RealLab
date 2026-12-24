@@ -249,9 +249,8 @@ def plan_over_pairs(
     failures = {"no_path": 0, "invalid_endpoint": 0, "no_obstacles": 0}
     pairs = list(pairs)
     if not np.any(np.asarray(occupancy) != 0):
-        # Open-field difficulties really do generate these, and a clearance
-        # measured against nothing is not one — count the grid out rather than
-        # abort the sweep it appears in.
+        # A clearance measured against nothing is not one: count the grid out
+        # rather than abort the sweep it appears in.
         failures["no_obstacles"] = len(pairs)
         return stats, failures
     for start, goal in pairs:

@@ -132,7 +132,7 @@ _PARK_INIT_STATE = RigidObjectCfg.InitialStateCfg(pos=(100.0, 100.0, -10.0))
 
 
 # ===========================================================================
-# Placement configuration
+# Placement
 # ===========================================================================
 
 # Furniture and clutter pieces attempted per difficulty level. A dict, so that a level outside it raises.
@@ -147,24 +147,20 @@ PARK_ORDER = tuple(reversed(FURNITURE_SLOTS + CLUTTER_TALL_CYL_SLOTS + CLUTTER_O
 # PLANNER_CLEARANCE_M needs 0.46 m.
 BFS_SEED_CLEARANCE = 0.5
 
-# Bounds of the column phase's centre-radius sampler: the seed clearance from the column's footprint, and an upper bound
-# that the room's own inset tightens.
-COLUMN_RADIUS_MIN = BFS_SEED_CLEARANCE + max(
-    math.hypot(OBJECT_SIZES[s, 0].item(), OBJECT_SIZES[s, 1].item()) / 2.0 for s in CLUTTER_TALL_CYL_SLOTS
-)
-COLUMN_RADIUS_MAX = 2.5
+# How far from the room's centre a mid-room column's own centre is drawn: at least the seed clearance beyond the half
+# diagonal of its bounding square, at most 2.5 m or what the room's inset leaves.
+COLUMN_DISTANCE_MIN = BFS_SEED_CLEARANCE + math.hypot(*OBJECT_SIZES[CLUTTER_TALL_CYL_SLOTS[0], :2].tolist()) / 2.0
+COLUMN_DISTANCE_MAX = 2.5
 
 # Below this depth an overlap of two pieces' boxes is flush placement (a shared face),
 # not interpenetration; the rejection ignores it so touching pieces still seat.
 FURNITURE_OVERLAP_EPS = 0.001  # 1 mm
 
-# Cells the robot's own spawn pool is eroded by beyond the shared pool. The robot spawns at any yaw and needs its 0.28 m
-# chassis radius, which PLANNER_CLEARANCE_M does not give; one cell does.
+# Cells the robot's own spawn pool is eroded by beyond the shared pool. The robot spawns at any yaw, where its wheels
+# reach 0.312 m from its centre: more than PLANNER_CLEARANCE_M's 0.25 m, less than the 0.35 m one more cell gives.
 ROBOT_SPAWN_EROSION_CELLS = 1
 
-# Chebyshev centre-to-centre distances the placement loops reject a candidate
-# within. A value change re-phases the reject stream with no descriptor payoff,
-# so the frozen sweeps pin them.
+# A clutter piece or a column is rejected when its centre is nearer than this, on both axes, to a placed piece's centre.
 CLUTTER_FURNITURE_MIN_SEPARATION = 0.4   # clutter / column vs placed furniture
 CLUTTER_MIN_SEPARATION = 0.3             # clutter / column vs placed clutter
 
@@ -377,7 +373,6 @@ def _build_occupancy_grid(
     # Grid origin: bottom-left corner of the bounding area
     # Center the grid on the room (rooms are centered at origin)
     grid_origin_x = -G * GRID_RES / 2.0  # -4.0 for 80 cells
-    grid_origin_y = -G * GRID_RES / 2.0
 
     # From each object's centre to each row's and each column's centre line. In float64, so that rounding decides only
     # an edge that falls exactly on a cell's border, where the object covers none of the cell.
@@ -415,19 +410,10 @@ def _build_occupancy_grid(
     # Mark cells outside the room bounding box as occupied.
     # Without this, BFS floods through doorway gaps into unbounded exterior,
     # causing robot/goals to spawn outside the room.
-    grid_xs = torch.arange(G, device=device).float() * GRID_RES + grid_origin_x + GRID_RES / 2.0
-    grid_ys = torch.arange(G, device=device).float() * GRID_RES + grid_origin_y + GRID_RES / 2.0
-
-    for b in range(B):
-        hw = room_w[b] / 2.0
-        hh = room_h[b] / 2.0
-        outside_x = (grid_xs < -hw) | (grid_xs > hw)  # (G,)
-        outside_y = (grid_ys < -hh) | (grid_ys > hh)  # (G,)
-        # Any cell where row OR column is outside the room is exterior
-        exterior = outside_x.unsqueeze(1) | outside_y.unsqueeze(0)  # (G, G)
-        occupancy[b][exterior] = 1.0
-
-    return occupancy
+    from_centre = (torch.arange(G, device=device).float() * GRID_RES + grid_origin_x + GRID_RES / 2.0).abs()
+    outside_x = from_centre > room_w.unsqueeze(1) / 2.0  # (B, G)
+    outside_y = from_centre > room_h.unsqueeze(1) / 2.0  # (B, G)
+    return occupancy.masked_fill(outside_x.unsqueeze(2) | outside_y.unsqueeze(1), 1.0)
 
 
 def _inflate_obstacles(occupancy: torch.Tensor) -> torch.Tensor:
@@ -501,9 +487,9 @@ def _corner_rule_dilate(values: torch.Tensor, vias: list[tuple[int, int, torch.T
 def _gpu_bfs(free_space: torch.Tensor, start_cells: torch.Tensor, max_iterations: int = 200) -> torch.Tensor:
     """Parallel BFS via iterative morphological dilation, stepping as A* does.
 
-    From a free seed it reaches exactly the seed's 4-connected component, within which A* plans between any two cells.
-    A plain 3x3 dilation would also cross a diagonal gap between two blocked cells, which A* refuses, and leave spawn
-    points with no plan to the rest of the room.
+    From a free seed it reaches exactly the seed's 4-connected component, within which A* plans between any two cells;
+    the diagonal steps add no cell, they save passes. A plain 3x3 dilation would also cross a diagonal gap between two
+    blocked cells, which A* refuses, and leave spawn points with no plan to the rest of the room.
 
     Args:
         free_space: (B, Gx, Gy) bool — True = passable.
@@ -646,25 +632,21 @@ def _grid_to_xy(row: torch.Tensor, col: torch.Tensor) -> tuple[torch.Tensor, tor
     return x, y
 
 
-def _extract_spawn_points(
-    reachable: torch.Tensor,
-    num_points: int = NUM_SPAWN_POINTS,
-) -> tuple[torch.Tensor, torch.Tensor]:
+def _extract_spawn_points(reachable: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
     """Sample random reachable cells as spawn/goal candidates.
 
     Args:
         reachable: (B, Gx, Gy) bool — reachability mask from BFS.
-        num_points: Number of points to sample per env.
 
     Returns:
-        spawn_xy: (B, num_points, 2) float — XY positions in env-local frame.
+        spawn_xy: (B, NUM_SPAWN_POINTS, 2) float — XY positions in env-local frame.
         spawn_count: (B,) int — actual number of valid points per env
-            (may be < num_points if fewer than num_points cells are reachable).
+            (fewer than NUM_SPAWN_POINTS where fewer cells are reachable).
     """
     B, Gx, Gy = reachable.shape
     device = reachable.device
 
-    spawn_xy = torch.zeros(B, num_points, 2, device=device)
+    spawn_xy = torch.zeros(B, NUM_SPAWN_POINTS, 2, device=device)
     spawn_count = torch.zeros(B, dtype=torch.long, device=device)
 
     for b in range(B):
@@ -672,7 +654,7 @@ def _extract_spawn_points(
         K = reachable_cells.shape[0]
         if K == 0:
             continue
-        n = min(K, num_points)
+        n = min(K, NUM_SPAWN_POINTS)
         indices = torch.randperm(K, device=device)[:n]
         selected = reachable_cells[indices]  # (n, 2)
         x, y = _grid_to_xy(selected[:, 0], selected[:, 1])
@@ -780,8 +762,8 @@ def generate_proc_room(
 ) -> None:
     """Generate procedural rooms for specified environments.
 
-    This is the main EventTerm function. Called at episode reset BEFORE
-    robot reset, so spawn points are available for robot placement.
+    This is the main EventTerm function. Called at episode reset, after ``randomize_proc_room_difficulty`` has drawn
+    each env's level and before the robot's reset, which reads the spawn points.
 
     Args:
         env: The environment instance.
@@ -811,9 +793,9 @@ def generate_proc_room(
             instead of the ``OBJECT_SIZES`` default. Must match the map the
             palette was built with. ``None`` keeps every slot at its
             ``OBJECT_SIZES`` height.
-        health_sink: When given, a dict the generator fills with per-call
-            placement, park, BFS and seed-relocation counters. Production passes
-            nothing.
+        health_sink: When given, a dict the generator fills with this call's
+            placement, park, BFS and seed-relocation counters, for tests and
+            offline checks.
 
     The enclosed room's arguments all default to the open-top, uniform-scatter
     behavior, so a call without them builds the open-top room.
@@ -827,8 +809,6 @@ def generate_proc_room(
     wall_z = wall_height / 2.0
 
     n_column_phases = 0
-    ladder_passes = 0
-    seed_relocations = 0
 
     # Floor-standing pose z (base on the floor). Walls are posed from ``wall_z``
     # below, not this vector.
@@ -1037,13 +1017,13 @@ def generate_proc_room(
             # items rather than losing two of them to the columns.
             clutter_slots = CLUTTER_ORDINARY_SLOTS
             n_column_phases += 1
-            r_hi = min(COLUMN_RADIUS_MAX, min(w, h) / 2.0 - inset)
+            r_hi = min(COLUMN_DISTANCE_MAX, min(w, h) / 2.0 - inset)
             for slot in CLUTTER_TALL_CYL_SLOTS:
-                if r_hi <= COLUMN_RADIUS_MIN:
+                if r_hi <= COLUMN_DISTANCE_MIN:
                     break
                 for _ in range(10):
                     theta = torch.rand(1, device=device).item() * 2.0 * math.pi - math.pi
-                    radius = COLUMN_RADIUS_MIN + torch.rand(1, device=device).item() * (r_hi - COLUMN_RADIUS_MIN)
+                    radius = COLUMN_DISTANCE_MIN + torch.rand(1, device=device).item() * (r_hi - COLUMN_DISTANCE_MIN)
                     cx_ = radius * math.cos(theta)
                     cy_ = radius * math.sin(theta)
 
@@ -1073,9 +1053,7 @@ def generate_proc_room(
                     placed_clutter_xy.append((cx_, cy_))
                     break
 
-        # Per-episode placement law: uniform interior scatter or the
-        # perimeter-biased mixture (clutter hugs the walls, floor center open —
-        # the constraint-solver look).
+        # Per-episode placement law: a uniform interior scatter, or clutter along the walls and an open floor centre.
         clutter_wall_bias = torch.rand(1, device=device).item() < clutter_wall_bias_prob
 
         for slot in clutter_slots[:n_clutter]:
@@ -1142,7 +1120,7 @@ def generate_proc_room(
     )
     center_cells = torch.stack([center_r, center_c], dim=-1)  # (B, 2)
     start_cells, moved = _relocate_blocked_seeds(free_space, center_cells)
-    seed_relocations = seed_relocations + moved.sum()
+    seed_relocations = moved.sum()
     reachable = _gpu_bfs(free_space, start_cells)
 
     # Check reachable count per env
@@ -1154,6 +1132,7 @@ def generate_proc_room(
     # need many passes. Each pass removes one object and re-checks BFS, keeping
     # rooms as full as possible. Nothing re-activates, so the ladder terminates
     # in at most one pass per slot.
+    ladder_passes = 0
     for _ in PARK_ORDER:
         if not failed.any():
             break
@@ -1171,7 +1150,7 @@ def generate_proc_room(
         )
         free_space = _inflate_obstacles(occupancy)
         start_cells, moved = _relocate_blocked_seeds(free_space, center_cells)
-        seed_relocations = seed_relocations + moved.sum()
+        seed_relocations += moved.sum()
         reachable = _gpu_bfs(free_space, start_cells)
         reachable_count = reachable.view(B, -1).sum(dim=-1)
         failed = reachable_count < MIN_REACHABLE_CELLS

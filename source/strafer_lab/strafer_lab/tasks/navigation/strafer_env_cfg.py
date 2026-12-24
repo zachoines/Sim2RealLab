@@ -1526,14 +1526,10 @@ _ENCLOSED_CEILING_SURFACE_OFFSET = -0.05
 # Open-top defaults shelf 0.8 / cabinet 0.6 / tall_cyl 0.7. Must stay under the
 # lowest ceiling surface (2.15 m) or a tall object pierces the ceiling.
 _ENCLOSED_TALL_OBJECT_HEIGHTS = {"shelf": 2.0, "cabinet": 2.1, "tall_cyl": 1.8}
-# Mid-room tall columns. The two tall-cylinder slots are the last clutter slots,
-# so only level 7 reaches them by the ordinary scatter; the phase makes their
-# presence a per-episode draw. A probability rather than an earlier place in the
-# slot order, which would put them in nearly every room.
+# Mid-room tall columns, by a coin per episode. The two tall cylinders are the last clutter slots, so the ordinary
+# scatter alone would place them only at level 7.
 _ENCLOSED_COLUMN_PROB = 0.5
 # Part of the furniture stands mid-room, at any yaw, instead of against a wall, so paths have to go around it.
-# Mid-room pieces take reachable floor that a wall-flush piece leaves free, so the subgoal command more often finds
-# no spawn point at least min_goal_distance from the robot and takes the farthest one.
 _ENCLOSED_MID_ROOM_FURNITURE_PROB = 0.35
 
 
@@ -1922,7 +1918,6 @@ class EventsCfg_ProcRoom_Robust_Enclosed(EventsCfg_ProcRoom_Robust):
 @configclass
 class CurriculumCfg_ProcRoom:
     """No curriculum for ProcRoom — difficulty is randomized per-env via event."""
-    pass
 
 
 @configclass

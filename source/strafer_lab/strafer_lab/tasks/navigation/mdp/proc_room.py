@@ -31,9 +31,9 @@ if TYPE_CHECKING:
 # Constants
 # ===========================================================================
 
-NUM_WALLS = 20       # 8 long + 8 med + 4 short
-NUM_FURNITURE = 8    # 2 table + 2 shelf + 2 cabinet + 2 couch
-NUM_CLUTTER = 16     # 4 box + 2 cyl + 2 flat + 2 sphere + 2 cone + 2 capsule + 2 tall_cyl
+NUM_WALLS = 20
+NUM_FURNITURE = 8
+NUM_CLUTTER = 16
 NUM_OBJECTS = NUM_WALLS + NUM_FURNITURE + NUM_CLUTTER  # 44
 
 # Slot index ranges (into the 44-object palette)
@@ -84,8 +84,8 @@ GRID_SIZE = 80           # cells per axis (covers 8m x 8m)
 # from an occupied cell. It covers the robot's half-width over its wheels, 0.226 m ((TRACK_WIDTH + WHEEL_WIDTH) / 2).
 # Keeping farther away where there is room is the policy's to learn.
 PLANNER_CLEARANCE_M = 0.25
-# The disc the proximity reward measures from: half the diagonal of the bare 0.432 m x 0.360 m frame, so it covers the
-# frame at any yaw. The wheels reach farther, 0.312 m.
+# The disc the proximity reward measures from: about half the diagonal of the bare 0.432 m x 0.360 m frame, so it covers
+# the frame at any yaw. The wheels reach farther, 0.312 m.
 ROBOT_FRAME_RADIUS = 0.28
 MIN_REACHABLE_CELLS = 100
 NUM_SPAWN_POINTS = 200   # per env

@@ -70,6 +70,11 @@ def test_lowest_surface_clears_the_tallest_object():
     assert OBJECT_SIZES[FURNITURE_SLOTS + CLUTTER_SLOTS, 2].max() < lowest
 
 
+def test_the_ceiling_covers_the_largest_room():
+    scene = StraferSceneCfg_ProcRoom(num_envs=1, env_spacing=10.0)
+    assert min(scene.ceiling.spawn.size) >= _GENERATE_PROC_ROOM.params["span_max"]
+
+
 def test_spawn_cfg_has_no_collider():
     # Nothing ever contacts the surface, and a zero-thickness quad has no
     # collision approximation to offer; mass is stated outright because the
@@ -106,17 +111,19 @@ def test_merges_without_clobbering_existing():
 def test_culling_is_set_exactly_where_the_ceiling_is():
     from strafer_lab.tasks.navigation import composed_env_cfg as composed
 
-    # ProcRoom only: the Infinigen variants bind a generated scene USD that a
+    # Without the Infinigen variants: they bind a generated scene USD that a
     # checkout need not carry, and none of them has a ceiling entity.
     variants = [
         cls
         for cls in (getattr(composed, n) for n in dir(composed) if n.startswith("StraferNavCfg_"))
-        if _scene_source_kind(cls) == "procroom"
+        if _scene_source_kind(cls) in ("procroom", "plane")
     ]
-    assert variants
+    seen = set()
     for variant in variants:
         cfg = variant()
         culled = (cfg.sim.render.carb_settings or {}).get(
             "rtx.hydra.faceCulling.enabled", False
         )
         assert culled is hasattr(cfg.scene, "ceiling"), variant.__name__
+        seen.add(culled)
+    assert seen == {True, False}

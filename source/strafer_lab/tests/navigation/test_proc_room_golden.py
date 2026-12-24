@@ -228,6 +228,7 @@ def test_the_sweep_covers_the_rooms_events():
     params = _room_params()
     assert params["column_prob"] > 0.0
     assert params["mid_room_furniture_prob"] > 0.0
+    assert params["p_ceil"] > 0.0
 
 
 def test_the_sweep_matches_its_goldens():

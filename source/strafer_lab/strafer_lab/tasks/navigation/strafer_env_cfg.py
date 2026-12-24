@@ -1858,8 +1858,8 @@ class RewardsCfg_ProcRoom_Subgoal_Depth(RewardsCfg_ProcRoom_Subgoal):
     the forward camera rarely faces an on-path obstacle to steer around — the
     validated DEPTH_SUBGOAL win is that the depth *observation* tracks the path
     better than proprioception, not reactive sensed-obstacle avoidance. The
-    term stays as a distinct subclass (not folded into the base) so the
-    NOCAM_SUBGOAL reward contract stays byte-identical.
+    term stays as a distinct subclass (not folded into the base) because the
+    camera-free stacks have no depth for it to read.
 
     Weight discipline (for the re-enable): the depth term must stay a *shaping*
     signal strictly inside the task economics — planned paths legitimately pass

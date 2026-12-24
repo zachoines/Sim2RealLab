@@ -82,6 +82,7 @@ def test_the_ceiling_is_drawn_per_episode_in_its_height_range():
     assert ceiling.shape == (env.num_envs, 7)
     lo, hi = _env_cfg._GENERATE_PROC_ROOM.params["ceiling_height_range"]
     assert torch.all((ceiling[:, 2] >= lo - 1e-4) & (ceiling[:, 2] <= hi + 1e-4))
+    assert len(ceiling[:, 2].unique()) == env.num_envs
     assert torch.all(_generate(p_ceil=0.0)[2][:, 2] < -5.0)  # parked
 
 

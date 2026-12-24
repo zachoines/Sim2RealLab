@@ -336,8 +336,7 @@ _REWARDS_BY_SOURCE_SUBGOAL = {
 # proprioceptive stack cannot. Keyed on ``(source, profile)`` and consulted as
 # an override of ``_REWARDS_BY_SOURCE_SUBGOAL`` — a leaf addition mirroring the
 # profile-keyed observation table, not a new composition axis. Absent an entry
-# (e.g. the nocam subgoal path), the source-only base table applies, so the
-# NOCAM_SUBGOAL reward contract stays byte-identical.
+# (e.g. the nocam subgoal path), the source-only base table applies.
 _REWARDS_BY_SOURCE_PROFILE_SUBGOAL = {
     ("procroom", "depth"): RewardsCfg_ProcRoom_Subgoal_Depth,
 }
@@ -501,7 +500,7 @@ class _ComposedStraferNavEnvCfg(base._BaseStraferNavEnvCfg):
             self.events, "randomize_subgoal_drift"
         ):
             self.events.randomize_subgoal_drift = None
-        # These two act on the policy camera and its depth; a profile without them has neither.
+        # The depth sensor's draws and the camera's jitter act only where the policy observes depth.
         if profile == "nocam":
             for name in ("randomize_d555_sensor", "jitter_d555_camera_prim"):
                 if hasattr(self.events, name):
@@ -610,8 +609,7 @@ class StraferNavCfg_RLDepth_Robust_PLAY(StraferNavCfg_RLDepth_Robust):
 
 @configclass
 class StraferNavCfg_RLNoCam(_ComposedStraferNavEnvCfg):
-    """RL proprioceptive baseline (ProcRoom, realistic). Replaces the
-    realistic ProcRoom NoCam variant; obs/action/DR preserved byte-identical."""
+    """RL proprioceptive baseline (ProcRoom, realistic)."""
 
     sensors = SensorStackCfg(cameras_required=())
     scene_source = SceneSourceCfg(kind="procroom")

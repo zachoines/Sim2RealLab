@@ -5,8 +5,8 @@ is rendered by every camera in it, the D555 included. Recorded video draws the g
 the rolling subgoal and the planned path here instead, onto the finished frame, in the
 styles the command cfgs carry.
 
-The robot's footprint is drawn too, unless the wrapper is built without it. Under an
-enclosed room's ceiling the floor renders black and the chassis barely rises above it, and
+The robot's footprint is drawn too, unless the wrapper is built without it. Under a
+room's ceiling the floor renders black and the chassis barely rises above it, and
 brightening the frame either leaves the floor at zero or raises it past the chassis; an
 outline does not depend on the lighting.
 

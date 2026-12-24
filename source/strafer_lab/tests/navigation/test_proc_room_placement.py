@@ -3,7 +3,7 @@
 
 """CPU tests of where the generator places things, what the retry ladder parks, and which cells its flood reaches.
 
-Every room is built with the arguments of the enclosed room's ``generate_room`` term, but for the ones a test names.
+Every room is built with the arguments of the tasks' ``generate_room`` term, but for the ones a test names.
 
 No Kit / GPU. Run with the pure-Python lab tests.
 """
@@ -20,6 +20,7 @@ import torch.nn.functional as F
 from strafer_lab.tasks.navigation import strafer_env_cfg as _env_cfg
 from strafer_lab.tasks.navigation.mdp import proc_room as _proc_room
 from strafer_lab.tasks.navigation.mdp.commands import _PROC_ROOM_GRID_ORIGIN
+from strafer_lab.tasks.navigation.mdp.events import randomize_proc_room_difficulty
 from strafer_lab.tasks.navigation.mdp.proc_room import (
     BFS_SEED_CLEARANCE,
     CLUTTER_ORDINARY_SLOTS,
@@ -76,7 +77,7 @@ def _make_env(num_envs, difficulty):
 def _run(seed=20260101, num_envs=8, difficulty=7, **overrides):
     torch.manual_seed(seed)
     env, entities = _make_env(num_envs, difficulty)
-    generate_proc_room(env, torch.arange(num_envs), **{**_env_cfg._GENERATE_PROC_ROOM_ENCLOSED.params, **overrides})
+    generate_proc_room(env, torch.arange(num_envs), **{**_env_cfg._GENERATE_PROC_ROOM.params, **overrides})
     return env, entities
 
 
@@ -98,6 +99,15 @@ def _digest(env, entities):
         h.update(str(c.dtype).encode())
         h.update(c.numpy().tobytes())
     return h.hexdigest()
+
+
+def test_a_reset_draws_the_levels_of_the_table_and_leaves_the_other_envs():
+    torch.manual_seed(20261224)
+    env = SimpleNamespace(num_envs=256, device="cpu", _proc_room_difficulty=torch.full((256,), -1))
+    params = _env_cfg._RANDOMIZE_PROC_ROOM_DIFFICULTY.params
+    randomize_proc_room_difficulty(env, torch.arange(0, 256, 2), **params)  # misses a level with p < 1e-15
+    assert set(env._proc_room_difficulty[::2].tolist()) == set(_proc_room.LEVEL_OBJECTS)
+    assert (env._proc_room_difficulty[1::2] == -1).all()
 
 
 @pytest.mark.parametrize("level", (-1, 0, 3, 8))

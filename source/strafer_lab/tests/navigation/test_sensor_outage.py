@@ -438,8 +438,6 @@ def _flag_on_robust(monkeypatch):
 
     key = ("procroom", "robust")
     monkeypatch.setitem(composed._EVENTS_BY_SOURCE_REALISM, key, with_outages(composed._EVENTS_BY_SOURCE_REALISM[key]))
-    monkeypatch.setitem(composed._EVENTS_ENCLOSED_BY_REALISM, "robust",
-                        with_outages(composed._EVENTS_ENCLOSED_BY_REALISM["robust"]))
     return contract.sensors.failures
 
 

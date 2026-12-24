@@ -1,14 +1,14 @@
-"""The subgoal command's goal draw, and the enclosed room's turning goal draw.
+"""The subgoal command's goal draw.
 
-The base command draws its goal uniformly among the spawn pool's points far enough from the robot and plans to the first
-that plans. ``TurningGoalSubgoalCommand``, the enclosed room's, draws instead, with probability
-``turning_goal_prob``, the most-turning of ``turning_goal_candidates`` planned candidates. These tests run both against
-an env stand-in holding real enclosed rooms (the depth stacks' generator arguments) and a robot on its spawn pool.
+With probability ``turning_goal_prob`` the goal is the most-turning of ``turning_goal_candidates`` planned candidates;
+otherwise it is the first of the spawn pool's shuffled points, far enough from the robot, that plans. These tests run
+the command against an env stand-in holding real rooms (the depth stacks' generator arguments) and a robot on its spawn
+pool.
 
-A frozen digest pins the base draw's output and both random streams on those rooms. It hashes only what is exact on
+A frozen digest pins the depth stacks' draw and both random streams on those rooms. It hashes only what is exact on
 every CPU kernel family (the paths, goals, turning, lookahead and stream positions, not the float32 arc or command), and
-it also pins the rooms themselves and the planner: a diff is a change to the draw, the enclosed room or the planner,
-not a test to update. A second digest pins the enclosed room's own command.
+it also pins the rooms themselves and the planner: a diff is a change to the draw, the room or the planner, not a test
+to update.
 
 No Kit, no GPU. Run with the pure-Python lab tests.
 """
@@ -33,8 +33,6 @@ from strafer_lab.tasks.navigation.mdp.commands import (
     GRID_RES,
     SubgoalCommand,
     SubgoalCommandCfg,
-    TurningGoalSubgoalCommand,
-    TurningGoalSubgoalCommandCfg,
 )
 from strafer_lab.tasks.navigation.mdp.proc_room import PLANNER_CLEARANCE_M
 from strafer_lab.tasks.navigation.path_planner import PathPlanningError, plan_path, total_turning
@@ -74,16 +72,16 @@ def _env(seed, num_envs=_NUM_ENVS):
 
 
 def _new_rooms(env, root, ids=None):
-    """Generate the envs' rooms (every env's by default) with the enclosed arguments and put each robot on a point of
+    """Generate the envs' rooms (every env's by default) with the tasks' arguments and put each robot on a point of
     its robot pool."""
     ids = torch.arange(env.num_envs) if ids is None else torch.tensor(ids)
-    _proc_room.generate_proc_room(env, ids, **dict(_env_cfg._GENERATE_PROC_ROOM_ENCLOSED.params))
+    _proc_room.generate_proc_room(env, ids, **dict(_env_cfg._GENERATE_PROC_ROOM.params))
     pick = (torch.rand(len(ids)) * env._proc_room_robot_spawn_count[ids].clamp(min=1).float()).long()
     root[ids, :2] = env._proc_room_robot_spawn_pts[ids, pick] + env.scene.env_origins[ids, :2]
 
 
-def _cfg(cls=SubgoalCommandCfg, **kwargs):
-    return cls(asset_name="robot", min_goal_distance=2.0, debug_vis=False, **kwargs)
+def _cfg(**kwargs):
+    return SubgoalCommandCfg(asset_name="robot", min_goal_distance=2.0, debug_vis=False, **kwargs)
 
 
 def _feed(h, t):
@@ -110,19 +108,8 @@ def _draw_digest(cfg, seed):
     return h.hexdigest()
 
 
-_DRAW_GOLDEN = {
-    20261221: "893d10b92c6dc7ff8d476b97d5fb4b58624a8950929bb190c6900f12cb867819",
-    20261222: "bea57a6906a031a954b135b53e9dd45f58b373dfb58886f452c6e8866750d854",
-}
-
-
-@pytest.mark.parametrize("seed", sorted(_DRAW_GOLDEN))
-def test_the_base_draw_matches_its_golden(seed):
-    assert _draw_digest(_cfg(), seed) == _DRAW_GOLDEN[seed]
-
-
 @pytest.mark.parametrize("pool", (12, 4))
-def test_the_base_draw_tries_at_most_its_attempts_in_order_and_falls_back_to_the_last(monkeypatch, pool):
+def test_the_plain_draw_tries_at_most_its_attempts_in_order_and_falls_back_to_the_last(monkeypatch, pool):
     """A planner that never plans: the draw tries the shuffled candidates in order, at most ``max_goal_attempts`` of
     them, and returns no path with the last candidate it tried as the goal."""
     calls = []
@@ -147,14 +134,7 @@ def test_the_base_draw_tries_at_most_its_attempts_in_order_and_falls_back_to_the
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("seed", sorted(_DRAW_GOLDEN))
-@pytest.mark.parametrize("fields", ({}, {"turning_goal_prob": 0.0, "turning_goal_candidates": 8}))
-def test_the_turning_draw_unset_or_at_zero_is_the_base_draw(seed, fields):
-    """No coin and no extra plan: the draw and both random streams are the base command's, to the byte."""
-    assert _draw_digest(_cfg(TurningGoalSubgoalCommandCfg, **fields), seed) == _DRAW_GOLDEN[seed]
-
-
-class _Spy(TurningGoalSubgoalCommand):
+class _Spy(SubgoalCommand):
     """Records each goal draw's inputs and result, and the numpy stream's state before and after it."""
 
     def _plan_goal(self, start, candidates, shuffled, room):
@@ -167,8 +147,7 @@ class _Spy(TurningGoalSubgoalCommand):
 
 def _spied(prob, candidates, seed=20261223, resets=2):
     env, root = _env(seed)
-    term = _Spy(_cfg(TurningGoalSubgoalCommandCfg, class_type=_Spy, turning_goal_prob=prob,
-                     turning_goal_candidates=candidates), env)
+    term = _Spy(_cfg(turning_goal_prob=prob, turning_goal_candidates=candidates), env)
     term.draws, term.states = [], []
     for _ in range(resets):
         _new_rooms(env, root)
@@ -185,85 +164,36 @@ def _independent_turning(start, goal, room, max_points):
     return total_turning(path[:max_points]), path
 
 
-def test_at_one_the_goal_is_the_most_turning_of_the_first_k_candidates():
+@pytest.mark.parametrize("prob", (0.0, 0.5, 1.0))
+def test_each_goal_is_the_draw_its_coin_says(prob):
+    """Every draw takes one number from the stream. Below the probability the goal is the most-turning of the first k
+    candidates, the first on a tie; otherwise it is the first candidate that plans."""
     k = 6
-    term = _spied(1.0, k)
+    term = _spied(prob, k)
     assert len(term.draws) == 2 * _NUM_ENVS
-    for start, candidates, shuffled, room, path, goal in term.draws:
+    differ = {True: 0, False: 0}
+    for (start, candidates, shuffled, room, path, goal), (before, after) in zip(term.draws, term.states):
+        coin = np.random.default_rng()
+        coin.bit_generator.state = before
+        turning = coin.random() < prob
+        assert coin.bit_generator.state == after
         planned = [_independent_turning(start, candidates[i], room, term.cfg.max_path_points) + (i,)
                    for i in shuffled[:k]]
         planned = [p for p in planned if p[0] is not None]
         assert planned, "a draw with no plannable candidate: the test shows nothing"
-        best = max(range(len(planned)), key=lambda j: (planned[j][0], -j))  # first on a tie
-        turning, best_path, index = planned[best]
+        best = max(range(len(planned)), key=lambda j: (planned[j][0], -j))
+        _, expected_path, index = planned[best if turning else 0]
         assert np.array_equal(goal, candidates[index])
-        assert np.array_equal(path, best_path)
-    # The coin is not drawn at p = 1: no draw moves the numpy stream.
-    assert all(before == after for before, after in term.states)
+        assert np.array_equal(path, expected_path)
+        differ[turning] += best != 0
+    assert (differ[True] > 0, differ[False] > 0) == (prob > 0.0, prob < 1.0)
 
 
-def test_the_coin_draws_the_turning_goal_at_its_probability(monkeypatch):
-    """At p = 0.3 over 320 draws, the base draw's share is a binomial's: alpha 1e-6, two-sided. A coin that drew the
-    base draw at p, or never drew, falls far outside the band."""
-    base_calls = []
-    base = SubgoalCommand._plan_goal
-
-    def counting(self, *args):
-        base_calls.append(1)
-        return base(self, *args)
-
-    monkeypatch.setattr(SubgoalCommand, "_plan_goal", counting)
-    term = _spied(0.3, 2, resets=20)
-    n = len(term.draws)
-    assert n == 20 * _NUM_ENVS
-    # Every draw's first two candidates include one that plans, so no coin's heads fell back to the base draw (which
-    # would count it as tails).
-    for start, candidates, shuffled, room, _, _ in term.draws:
-        assert any(_independent_turning(start, candidates[i], room, term.cfg.max_path_points)[0] is not None
-                   for i in shuffled[:2])
-    # Each draw takes exactly one number from the stream: the coin.
-    for before, after in term.states:
-        replica = np.random.default_rng()
-        replica.bit_generator.state = before
-        replica.random()
-        assert replica.bit_generator.state == after
-    half_width = 4.89 * math.sqrt(n * 0.3 * 0.7)  # z for alpha 1e-6, two-sided
-    turning = n - len(base_calls)
-    assert abs(turning - 0.3 * n) <= half_width, (turning, n)
-
-
-@pytest.mark.parametrize("fields", (
-    {"turning_goal_prob": 0.5},
-    {"turning_goal_candidates": 4},
-    {"turning_goal_prob": 1.5, "turning_goal_candidates": 4},
-    {"turning_goal_prob": -0.1, "turning_goal_candidates": 4},
-    {"turning_goal_prob": 0.5, "turning_goal_candidates": 0},
-    {"turning_goal_prob": 0.5, "turning_goal_candidates": True},
-    {"turning_goal_prob": 0.5, "turning_goal_candidates": 2.0},
-    {"turning_goal_prob": True, "turning_goal_candidates": 4},
-    {"turning_goal_prob": float("nan"), "turning_goal_candidates": 4},
-    {"turning_goal_prob": "0.5", "turning_goal_candidates": 4},
-))
-def test_an_unsound_turning_draw_is_refused(fields):
-    env, _ = _env(20261224, num_envs=2)
-    with pytest.raises(ValueError, match="turning_goal"):
-        TurningGoalSubgoalCommand(_cfg(TurningGoalSubgoalCommandCfg, **fields), env)
-
-
-def test_a_numpy_integer_candidate_count_draws_as_the_int():
-    def digest(k):
-        return _draw_digest(_cfg(TurningGoalSubgoalCommandCfg, turning_goal_prob=1.0, turning_goal_candidates=k),
-                            20261224)
-
-    assert digest(np.int64(8)) == digest(8) != digest(4)
-
-
-def test_with_no_plannable_candidate_the_turning_draw_falls_back_to_the_base_draw():
+def test_with_no_plannable_candidate_the_turning_draw_falls_back_to_the_plain_draw():
     """A grid split into quadrants: the first k candidates sit across a wall from the robot, the next ones beside it.
-    The turning branch plans none of its k, so the draw is the base draw's: the first candidate that plans."""
+    The turning draw plans none of its k, so the goal is the plain draw's: the first candidate that plans."""
     env, _ = _env(20261225, num_envs=2)
-    term = TurningGoalSubgoalCommand(_cfg(TurningGoalSubgoalCommandCfg, turning_goal_prob=1.0,
-                                          turning_goal_candidates=2), env)
+    term = SubgoalCommand(_cfg(turning_goal_prob=1.0, turning_goal_candidates=2), env)
     free = np.ones((_proc_room.GRID_SIZE, _proc_room.GRID_SIZE), dtype=bool)
     free[38:42, :] = False
     free[:, 38:42] = False
@@ -272,25 +202,12 @@ def test_with_no_plannable_candidate_the_turning_draw_falls_back_to_the_base_dra
     candidates = np.array([[2.0, 2.0], [2.5, 2.5], [-2.0, -3.0], [-3.0, -2.0]])
     shuffled = np.array([0, 1, 2, 3])
     path, goal = term._plan_goal(start, candidates, shuffled, room)
-    base_path, base_goal = SubgoalCommand._plan_goal(term, start, candidates, shuffled, room)
     assert path is not None and np.array_equal(goal, candidates[2])
-    assert np.array_equal(goal, base_goal) and np.array_equal(path, base_path)
-    # The fallback is the base draw over the whole shuffle, not over what the turning branch left: with the base draw
+    # The fallback is the plain draw over the whole shuffle, not over what the turning draw left: with the plain draw
     # capped at the same two candidates, nothing plans.
-    capped = TurningGoalSubgoalCommand(_cfg(TurningGoalSubgoalCommandCfg, turning_goal_prob=1.0,
-                                            turning_goal_candidates=2, max_goal_attempts=2), env)
+    capped = SubgoalCommand(_cfg(turning_goal_prob=1.0, turning_goal_candidates=2, max_goal_attempts=2), env)
     path, goal = capped._plan_goal(start, candidates, shuffled, room)
     assert path is None and np.array_equal(goal, candidates[1])
-
-
-def test_the_enclosed_room_composes_the_turning_draw_and_the_open_top_room_does_not():
-    depth = _composed.StraferNavCfg_RLDepthSubgoal_Robust().commands.goal_command
-    nocam = _composed.StraferNavCfg_RLNoCamSubgoal_Robust().commands.goal_command
-    assert type(depth) is TurningGoalSubgoalCommandCfg and depth.class_type is TurningGoalSubgoalCommand
-    assert depth.turning_goal_prob is not None and depth.turning_goal_candidates is not None
-    assert type(nocam) is SubgoalCommandCfg and nocam.class_type is SubgoalCommand
-    shared = {k: v for k, v in vars(nocam).items() if k != "class_type"}
-    assert {k: v for k, v in vars(depth).items() if k in shared} == shared
 
 
 # ---------------------------------------------------------------------------
@@ -300,19 +217,18 @@ def test_the_enclosed_room_composes_the_turning_draw_and_the_open_top_room_does_
 
 def _shipped_cfg():
     shipped = _composed.StraferNavCfg_RLDepthSubgoal_Robust().commands.goal_command
-    return _cfg(TurningGoalSubgoalCommandCfg, turning_goal_prob=shipped.turning_goal_prob,
-                turning_goal_candidates=shipped.turning_goal_candidates)
+    return _cfg(turning_goal_prob=shipped.turning_goal_prob, turning_goal_candidates=shipped.turning_goal_candidates)
 
 
-_ENCLOSED_DRAW_GOLDEN = {
+_DRAW_GOLDEN = {
     20261221: "654d26c75182b5b27ff095b1db3567c961d4c91d17c64c2604861cbc68ce9f38",
     20261222: "c9704d448f71cb7520f69fcdd69150694aa73a23a1bb0a9dcb8480332d24d77d",
 }
 
 
-@pytest.mark.parametrize("seed", sorted(_ENCLOSED_DRAW_GOLDEN))
-def test_the_enclosed_rooms_draw_matches_its_golden(seed):
-    assert _draw_digest(_shipped_cfg(), seed) == _ENCLOSED_DRAW_GOLDEN[seed]
+@pytest.mark.parametrize("seed", sorted(_DRAW_GOLDEN))
+def test_the_depth_stacks_draw_matches_its_golden(seed):
+    assert _draw_digest(_shipped_cfg(), seed) == _DRAW_GOLDEN[seed]
 
 
 def _distance_to_occupied(points, occupancy):
@@ -346,7 +262,7 @@ _BETWEEN_WAYPOINTS_M = 0.0075
 
 
 def test_followed_paths_keep_the_clearance_after_the_noise(monkeypatch):
-    """On the enclosed room's own rooms no point of a followed path is nearer to an occupied cell than the clearance,
+    """On the tasks' own rooms no point of a followed path is nearer to an occupied cell than the clearance,
     less the few millimetres it can lose between waypoints. The same command on the same rooms does come nearer when it
     asks only for what every point of a free cell has: the bound is the distance test's doing."""
     cfg = _shipped_cfg()

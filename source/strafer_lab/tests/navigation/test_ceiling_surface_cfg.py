@@ -1,4 +1,4 @@
-"""Tests for the enclosed room's one-way ceiling surface.
+"""Tests for the ProcRoom one-way ceiling surface.
 
 The ceiling is a single open quad whose one normal faces down, so the robot's
 camera underneath renders it and an overhead camera renders through it. Two
@@ -16,12 +16,11 @@ import numpy as np
 import pytest
 
 from strafer_lab.tasks.navigation.ceiling_surface import CeilingSurfaceCfg, quad_points
+from strafer_lab.tasks.navigation.mdp.proc_room import CLUTTER_SLOTS, FURNITURE_SLOTS, OBJECT_SIZES
 from strafer_lab.tasks.navigation.strafer_env_cfg import (
-    _ENCLOSED_CEILING_HEIGHT_RANGE,
-    _ENCLOSED_CEILING_SURFACE_OFFSET,
-    _ENCLOSED_RENDER_FACE_CULLING_CARB,
-    _ENCLOSED_TALL_OBJECT_HEIGHTS,
-    _apply_enclosed_render_face_culling,
+    _GENERATE_PROC_ROOM,
+    StraferSceneCfg_ProcRoom,
+    _apply_one_sided_ceiling_culling,
 )
 
 
@@ -65,9 +64,15 @@ def test_quad_spans_the_requested_extent_at_one_height():
 
 
 def test_lowest_surface_clears_the_tallest_object():
-    lowest = _ENCLOSED_CEILING_HEIGHT_RANGE[0] + _ENCLOSED_CEILING_SURFACE_OFFSET
+    scene = StraferSceneCfg_ProcRoom(num_envs=1, env_spacing=10.0)
+    lowest = _GENERATE_PROC_ROOM.params["ceiling_height_range"][0] + scene.ceiling.spawn.surface_offset
     assert lowest == pytest.approx(2.15)
-    assert max(_ENCLOSED_TALL_OBJECT_HEIGHTS.values()) < lowest
+    assert OBJECT_SIZES[FURNITURE_SLOTS + CLUTTER_SLOTS, 2].max() < lowest
+
+
+def test_the_ceiling_covers_the_largest_room():
+    scene = StraferSceneCfg_ProcRoom(num_envs=1, env_spacing=10.0)
+    assert min(scene.ceiling.spawn.size) >= _GENERATE_PROC_ROOM.params["span_max"]
 
 
 def test_spawn_cfg_has_no_collider():
@@ -84,19 +89,15 @@ def test_spawn_cfg_has_no_collider():
 # ---------------------------------------------------------------------------
 
 
-def test_constant_enables_back_face_culling():
-    assert _ENCLOSED_RENDER_FACE_CULLING_CARB["rtx.hydra.faceCulling.enabled"] is True
-
-
 def test_applies_to_empty_render_cfg():
     cfg = _stub_cfg(None)
-    _apply_enclosed_render_face_culling(cfg)
+    _apply_one_sided_ceiling_culling(cfg)
     assert cfg.sim.render.carb_settings["rtx.hydra.faceCulling.enabled"] is True
 
 
 def test_merges_without_clobbering_existing():
     cfg = _stub_cfg({"rtx.post.histogram.enabled": True})
-    _apply_enclosed_render_face_culling(cfg)
+    _apply_one_sided_ceiling_culling(cfg)
     cs = cfg.sim.render.carb_settings
     assert cs["rtx.post.histogram.enabled"] is True          # preserved
     assert cs["rtx.hydra.faceCulling.enabled"] is True       # added
@@ -110,17 +111,19 @@ def test_merges_without_clobbering_existing():
 def test_culling_is_set_exactly_where_the_ceiling_is():
     from strafer_lab.tasks.navigation import composed_env_cfg as composed
 
-    # ProcRoom only: the Infinigen variants bind a generated scene USD that a
+    # Without the Infinigen variants: they bind a generated scene USD that a
     # checkout need not carry, and none of them has a ceiling entity.
     variants = [
         cls
         for cls in (getattr(composed, n) for n in dir(composed) if n.startswith("StraferNavCfg_"))
-        if _scene_source_kind(cls) == "procroom"
+        if _scene_source_kind(cls) in ("procroom", "plane")
     ]
-    assert variants
+    seen = set()
     for variant in variants:
         cfg = variant()
         culled = (cfg.sim.render.carb_settings or {}).get(
             "rtx.hydra.faceCulling.enabled", False
         )
         assert culled is hasattr(cfg.scene, "ceiling"), variant.__name__
+        seen.add(culled)
+    assert seen == {True, False}

@@ -25,8 +25,7 @@ against):
   robust DR, rolling-subgoal path tracking
 
 ProcRoom is a fast, low-memory, fairly coarse generator that adds room-like depth
-characteristics to training. On ProcRoom, the depth IDs compose the enclosed room
-(tall walls and furniture, a ceiling) and the NoCam IDs the open-top room.
+characteristics to training.
 
 Capture (operator-selectable stack via ``capture.py --sensors``; the default
 preset is shown):
@@ -34,7 +33,6 @@ preset is shown):
 - ``Isaac-Strafer-Nav-Capture-Teleop-v0``: full RGB only, Infinigen, realistic
 - ``Isaac-Strafer-Nav-Capture-Bridge-v0``: full RGB+depth + policy depth, Infinigen
 - ``Isaac-Strafer-Nav-Capture-Bridge-ProcRoom-v0``: full RGB+depth + policy depth, ProcRoom
-  (the enclosed room)
 - ``Isaac-Strafer-Nav-Capture-Coverage-v0``: full RGB+depth, Infinigen
 
 Each RL ID has a ``-Play-v0`` variant for evaluation (fewer envs).

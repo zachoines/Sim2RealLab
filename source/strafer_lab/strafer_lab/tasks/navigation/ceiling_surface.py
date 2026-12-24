@@ -1,4 +1,4 @@
-"""One-way ceiling surface for the enclosed procedural rooms.
+"""One-way ceiling surface for the procedural rooms.
 
 The surface has to read as a solid ceiling to the robot's camera underneath it
 and stay out of the way of an overhead debug/``--video`` camera above it. A

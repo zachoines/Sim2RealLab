@@ -17,7 +17,6 @@ import numpy as np
 import pytest
 import torch
 
-from strafer_lab.tasks.navigation import composed_env_cfg as _composed
 from strafer_lab.tasks.navigation import strafer_env_cfg as _env_cfg
 from strafer_lab.tasks.navigation.mdp import proc_room as _proc_room
 from strafer_lab.tasks.navigation.mdp.proc_room import GRID_RES, GRID_SIZE, NUM_OBJECTS
@@ -160,21 +159,6 @@ def test_the_raster_unions_active_objects_and_skips_parked_ones():
     assert float(torch.minimum(alone[2], both).sum()) == 0.0  # the third, parked, marks nothing
 
 
-def test_the_shape_table_matches_the_palette():
-    """``OBJECT_IS_ROUND`` and the radius rule against the spawners the palette builds, open-top and enclosed."""
-    for variant in (_composed.StraferNavCfg_RLNoCamSubgoal_Robust, _composed.StraferNavCfg_RLDepthSubgoal_Robust):
-        spawns = [obj.spawn for obj in variant().scene.room_primitives.rigid_objects.values()]
-        assert len(spawns) == NUM_OBJECTS
-        for slot, spawn in enumerate(spawns):
-            size = _proc_room.OBJECT_SIZES[slot]
-            if bool(_proc_room.OBJECT_IS_ROUND[slot]):
-                assert spawn.radius == pytest.approx(size[0].item() / 2.0) and size[0] == size[1], slot
-            else:
-                assert type(spawn).__name__ == "CuboidCfg", slot
-                assert spawn.size[:2] == pytest.approx(size[:2].tolist()), slot
-    assert int(_proc_room.OBJECT_IS_ROUND.sum()) == 10
-
-
 # --- the generator ---------------------------------------------------------------------------------------------------
 
 
@@ -192,7 +176,7 @@ class _Scene(dict):
 
 def test_the_env_keeps_the_grid_its_free_space_came_from():
     """After a reset of every env, and after one of a few, in any order, which leaves the others' grids alone."""
-    params = _env_cfg._GENERATE_PROC_ROOM_ENCLOSED.params
+    params = _env_cfg._GENERATE_PROC_ROOM.params
     torch.manual_seed(20261223)
     env = SimpleNamespace(num_envs=16, device="cpu", scene=_Scene(room_primitives=_Entity(), ceiling=_Entity()))
     env._proc_room_difficulty = torch.randint(4, 8, (16,))
@@ -207,13 +191,12 @@ def test_the_env_keeps_the_grid_its_free_space_came_from():
 
 
 def test_the_path_statistics_script_plans_at_the_clearance():
-    """On both arms, less the 1.3 mm a straight stretch can lose between two samples."""
+    """Less the 1.3 mm a straight stretch can lose between two samples."""
     path = Path(__file__).resolve().parents[2] / "scripts" / "measure_path_statistics.py"
     spec = importlib.util.spec_from_file_location("measure_path_statistics", path)
     script = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(script)
-    for vanilla in (True, False):
-        stats, _, _ = script.measure_procroom(vanilla=vanilla, overrides={}, num_envs=8, resets=1, pairs_per_env=8,
-                                           seed=20261223, min_separation_m=1.0)
-        assert min(s.min_clearance_m for s in stats) >= _proc_room.PLANNER_CLEARANCE_M - 0.0013
-        assert {s.inflation_radius_m for s in stats} == {_proc_room.PLANNER_CLEARANCE_M}
+    stats, _, _ = script.measure_procroom(overrides={}, num_envs=8, resets=1, pairs_per_env=8, seed=20261223,
+                                          min_separation_m=1.0)
+    assert min(s.min_clearance_m for s in stats) >= _proc_room.PLANNER_CLEARANCE_M - 0.0013
+    assert {s.inflation_radius_m for s in stats} == {_proc_room.PLANNER_CLEARANCE_M}

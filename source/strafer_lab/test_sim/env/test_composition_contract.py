@@ -106,28 +106,25 @@ def _hash(obj):
 # training distribution did change — and it is why the layout golden below
 # exists: it is the half a deployed checkpoint depends on, and it must not move.
 _CONTRACT_GOLDENS = {
-    "RLDepth_Real": "3cbd172a7db8911245f3d8c8c63af5a5e74b4863b77fdf13d3a39e92e8c3a25b",
-    "RLDepth_Robust": "d5966c2db251e6a5676e62987c2475b4fb6543f8df53658541253fb9b1edc658",
-    "RLNoCam": "2414f262ad23189c29c43197bc6c0bd48c4c204ac26631806d393905e04d5331",
-    "RLDepth_Real_PLAY": "562f837246f0272111b1bebe6342e25855a0afe07483d50593eb964ed63fdb6e",
-    "RLDepth_Robust_PLAY": "d49374ac8ead0a4b4ab619ca70e31f2721841fed8cdbf0de0667a18969c7bf77",
-    "RLNoCam_PLAY": "4d37839fe80944666adfb8856ef347fabd2c779b949935218ab0c70aecb4e206",
-    "RLNoCamSubgoal_Real": "a01b0005f20df95c01053b2fccae1343750a83b422caae0cb50e17f0796cd8b4",
-    "RLNoCamSubgoal_Robust": "d9ca5ebaa2c34c3f55fc818179de927c2282d13fff62ad5e3b3ff82ef7818a21",
-    "RLNoCamSubgoal_Real_PLAY": "e8e5417e93b6fda5530c4a6db3453beed14dd9819e0de676610daed3edf92c9f",
-    "RLNoCamSubgoal_Robust_PLAY": "2e7380a3efbbae425cdbcb0badce343755dc51f9d0807b36608eb350a82fcfa0",
-    "RLDepthSubgoal_Real": "3e4f05319e2544045ced94b644a3142d1edfa2fe685910059fc2d86e86b18e18",
-    "RLDepthSubgoal_Robust": "709031bdee7a6d9f302d5c577a781202967ad6a6a58902b361bf8e66ea4c3501",
-    "RLDepthSubgoal_Real_PLAY": "525ef54880abfe6b4c913f759c5999a9b0141636dc6c1e78f2f18dd9a87d599d",
-    "RLDepthSubgoal_Robust_PLAY": "3e9324ecb0c23106c42132dfbf56ef39aa4f97ba851a106879952a875f19db32",
+    "RLDepth_Real": "3643062df2415a760991ee0b0d37a56cdf897c3c2f1af9d75cfff5b56cfa149d",
+    "RLDepth_Robust": "c8a8c19d6121832b9107230c9c526bbd897b2996f82f2ee5babc76f35e929cae",
+    "RLNoCam": "632ce3f1e35fda9d5ce9070137e9abab8e34b8cdd6a0f8e2b8d492a0cb21ee75",
+    "RLDepth_Real_PLAY": "11654718f7f52dd6a339e5cd31bdf8df731f7dfa4dacd586839658d981e2404d",
+    "RLDepth_Robust_PLAY": "a22681825f3b3c0b0cc57b038e74d59bff269fa981d2624738853bbc4f12a19c",
+    "RLNoCam_PLAY": "67d09b8b64f044ba4e28896cc361e0f9168ba986ebcbbed7da2851c3b56fccfa",
+    "RLNoCamSubgoal_Real": "02dc4163d299e4825bd4b58941f941a6b88e8b07ce48bf45d210c2bc6e6121be",
+    "RLNoCamSubgoal_Robust": "cafba40a393e839b1160f4a5c71ced14bfc91a48ea09580beb064ed977c77cb3",
+    "RLNoCamSubgoal_Real_PLAY": "28bfac4bae9c65654d77a87906a55eed97218b86daa200349b78acaf2312ae0f",
+    "RLNoCamSubgoal_Robust_PLAY": "9ca4acb61b0431eef1fd17a0d86bf70bac5d6dee673272a4b61252074b69b9a5",
+    "RLDepthSubgoal_Real": "7803e78cd1163d1290e0f6324af1d93356d1c91a99e04e7b4f02ddbc70af67bc",
+    "RLDepthSubgoal_Robust": "571052790c8254d91c144bf80ff938b6727ada0427ccfc661a060083f63351a5",
+    "RLDepthSubgoal_Real_PLAY": "9a4029b4b5a6c98152382adba680bbdeee611649558b263742c5f1c93f5616ba",
+    "RLDepthSubgoal_Robust_PLAY": "f76e68d6a79f7b19c093dfc6460ed77843eab740ae0a994e09180d5a6195183c",
 }
 
-# Frozen signature (slot name set + spawn sizes) of the open-top room's 44-object
-# palette. The composition hash cannot see the rigid-object palette (it is on the
-# scene, not a hashed manager), so this pins the NOCAM promise: NOCAM keeps this
-# exact palette, and the enclosed room's palette adds no NEW slot (only taller
-# walls and taller tall-object slots).
-_PALETTE_GOLDEN = "cf3499bf212a50c571b1bda4980fbbf16c7ad743dc40c5e88b7b528de3d41832"
+# Frozen signature (slot name set + spawn sizes) of the room's 44-object palette.
+# The composition hash cannot see it: it is on the scene, not a hashed manager.
+_PALETTE_GOLDEN = "159a3f5aadcba728ba68813ba56baea3ee1f80accf7d30a710cb8500fd1e9260"
 
 # The realistic tier's depth observation, as a checkpoint consumes it, hashed
 # on RLDepth_Real. This walks both observation groups, so a privileged-group
@@ -168,23 +165,6 @@ _COMPOSED_RL = {
 # =====================================================================
 # Snapshot gate: composed RL variant matches the frozen legacy contract
 # =====================================================================
-
-
-def _sensor_profile(variant_cls):
-    """The variant's observation profile, read off the class as
-    ``scene_source_kind`` reads its source."""
-    for field in dataclasses.fields(variant_cls):
-        if field.name == "sensors":
-            return field.default_factory().obs_profile()
-    return None
-
-
-# Derived from the cfg rather than listed, so a new variant is covered by
-# construction: the camera-free profile composes the open-top room, and the
-# depth variants, exactly the complement, the enclosed one.
-_OPEN_TOP_RL_VARIANTS = tuple(
-    name for name in sorted(_COMPOSED_RL) if _sensor_profile(_COMPOSED_RL[name]) == "nocam"
-)
 
 
 def test_no_hashed_variant_reads_the_scene_corpus():
@@ -415,19 +395,12 @@ def test_the_capture_variants_record_the_true_referent(factory):
 
 
 # =====================================================================
-# The enclosed room: NOCAM's palette pinned; the room is depth-only and obs-neutral
+# One room for every ProcRoom task, and none of it in the observation
 # =====================================================================
 
 
 def _palette_sig(collection_cfg):
-    """Slot name → (spawn type + XYZ/radius/height) signature of a palette.
-
-    The composition hash covers the manager cfgs + scene scalars, NOT the
-    rigid-object palette, so a palette change slips past every contract golden.
-    This is the explicit pin for the invariant that the open-top variants (the
-    camera-free NOCAM profile) keep the open-top room's exact palette, and the
-    enclosed room's palette adds no new slot.
-    """
+    """Slot name → (spawn type + XYZ/radius/height) signature of a palette."""
     sig = {}
     for name, cfg in sorted(collection_cfg.rigid_objects.items()):
         s = cfg.spawn
@@ -440,123 +413,31 @@ def _palette_sig(collection_cfg):
     return sig
 
 
-def test_open_top_variants_keep_the_open_top_palette_and_no_ceiling():
-    """Every open-top variant — NOCAM and NOCAM_SUBGOAL, the camera-free
-    profile — keeps the open-top room's exact palette and has no ceiling entity.
-
-    The enclosed room must not leak into the camera-free path: a ``_select_scene``
-    regression handing it the enclosed (2.7 m wall + ceiling) scene would pass
-    every contract golden (the hash excludes the scene) and is caught here. The
-    other direction is ``test_the_depth_profile_composes_the_enclosed_room``."""
-    for name in _OPEN_TOP_RL_VARIANTS:
-        scene = _COMPOSED_RL[name]().scene
-        got = _hash(_palette_sig(scene.room_primitives))
-        assert got == _PALETTE_GOLDEN, (
-            f"{name} palette diverged from the frozen open-top palette"
-        )
-        assert not hasattr(scene, "ceiling"), (
-            f"{name} is an open-top variant but got the enclosed (ceiling) scene"
-        )
-
-
-def test_open_top_variants_drive_the_generator_at_its_defaults():
-    """The open-top variants reach ``generate_proc_room`` with no argument but
-    the collection name, at the pinned 7/7 difficulty.
-
-    The contract hash renders a callable as its qualified name, so it sees the
-    event term's presence but not which arguments it carries."""
-    cfgs = [(name, _COMPOSED_RL[name]()) for name in _OPEN_TOP_RL_VARIANTS]
-    assert cfgs, "no open-top variant to check"
-    for name, cfg in cfgs:
-        events = cfg.events
-        assert set(events.generate_room.params) == {"collection_name"}, (
-            f"{name} passes non-default generator arguments: "
-            f"{sorted(set(events.generate_room.params) - {'collection_name'})}"
-        )
-        assert events.randomize_difficulty.params == {"min_level": 7, "max_level": 7}, (
-            f"{name} does not pin difficulty 7/7"
-        )
-
-
-def test_enclosed_palette_adds_no_new_slot():
-    """The enclosed room's palette has the SAME slot-name set as the open-top one —
-    only the walls and the tall-furniture/clutter slots grow taller. No new
-    collection slot is ever added (the ceiling is a standalone entity outside the
-    collection), so nothing new can be active on NOCAM."""
-    from strafer_lab.tasks.navigation.mdp.proc_room import (
-        build_proc_room_collection_cfg,
-    )
-    from strafer_lab.tasks.navigation.strafer_env_cfg import (
-        _ENCLOSED_TALL_OBJECT_HEIGHTS,
-    )
-
-    base_names = set(build_proc_room_collection_cfg().keys())
-    enclosed_scene = composed.StraferNavCfg_RLDepthSubgoal_Real().scene
-    enclosed_names = set(enclosed_scene.room_primitives.rigid_objects.keys())
-    assert enclosed_names == base_names
-    # Only the walls and the tall furniture/clutter differ, and only in Z.
-    base_sig = _palette_sig(
-        type(enclosed_scene.room_primitives)(
-            rigid_objects=build_proc_room_collection_cfg()
-        )
-    )
-    enclosed_sig = _palette_sig(enclosed_scene.room_primitives)
-    changed = {k for k in base_sig if base_sig[k] != enclosed_sig[k]}
-    tall_prefixes = ("furn_shelf_", "furn_cabinet_", "clutter_tall_cyl_")
-    expected = {k for k in base_names if k.startswith("wall_")} | {
-        k for k in base_names if k.startswith(tall_prefixes)
-    }
-    assert changed == expected
-    # Geometry half of the palette/pose lockstep (the generator poses these at
-    # height/2, pinned in the CPU suite of the enclosed room's generator).
-    assert enclosed_sig["furn_shelf_0"]["size"][2] == _ENCLOSED_TALL_OBJECT_HEIGHTS["shelf"]
-    assert enclosed_sig["furn_cabinet_0"]["size"][2] == _ENCLOSED_TALL_OBJECT_HEIGHTS["cabinet"]
-    assert enclosed_sig["clutter_tall_cyl_0"]["height"] == _ENCLOSED_TALL_OBJECT_HEIGHTS["tall_cyl"]
-    for k in changed:
-        z_base = base_sig[k]["size"][2] if "size" in base_sig[k] else base_sig[k]["height"]
-        z_enclosed = enclosed_sig[k]["size"][2] if "size" in enclosed_sig[k] else enclosed_sig[k]["height"]
-        assert z_enclosed > z_base
-    # The ceiling is NOT part of the collection.
-    assert "ceiling" not in enclosed_names
+def test_every_procroom_task_builds_the_same_room():
+    """The same palette, ceiling, generator arguments and levels, whatever the task's cameras, tier and objective."""
+    rooms = {}
+    for name in (n for n in dir(composed) if n.startswith("StraferNavCfg_")):
+        if scene_source_kind(getattr(composed, name)) != "procroom":
+            continue
+        cfg = getattr(composed, name)()
+        assert _hash(_palette_sig(cfg.scene.room_primitives)) == _PALETTE_GOLDEN, name
+        room = (cfg.scene.ceiling, cfg.events.generate_room, cfg.events.randomize_difficulty)
+        rooms[name] = _hash(_canon(room))
+    assert set(_COMPOSED_RL) < {name.removeprefix("StraferNavCfg_") for name in rooms}
+    assert len(set(rooms.values())) == 1, rooms
 
 
 def test_the_room_never_reaches_the_observation():
-    """The enclosed room changes the world, not the observation: every RL
+    """The room changes the world, not the observation: every RL
     variant observes exactly its realism tier's building block for its sensor
-    profile, so the room a depth variant composes cannot reach the tensor a
-    checkpoint consumes (the realistic depth block is itself the frozen depth
-    golden above)."""
+    profile (the realistic depth block is itself the frozen depth golden
+    above)."""
     for name in sorted(_COMPOSED_RL):
         cfg = _COMPOSED_RL[name]()
         block = composed._OBS_BY_REALISM_PROFILE[(cfg.realism.level, cfg.sensors.obs_profile())]()
         assert _hash(_canon(cfg.observations)) == _hash(_canon(block)), (
             f"{name}'s observations differ from its tier's building block"
         )
-
-
-def test_the_depth_profile_composes_the_enclosed_room():
-    """On the procroom source the sensor profile alone selects the room: a
-    stack carrying the policy depth camera gets the enclosed scene (with its
-    ceiling) and the enclosed room's events, the camera-free one the open-top scene and
-    the base events, at every tier. The scene and the events must agree, and the
-    two event blocks must differ, so the enclosure cannot silently no-op."""
-    rows = [(name, _COMPOSED_RL[name]()) for name in sorted(_COMPOSED_RL)]
-    rows.append(("BridgeAutonomy_ProcRoom", composed.StraferNavCfg_BridgeAutonomy_ProcRoom()))
-    seen = {"enclosed": 0, "open_top": 0}
-    for name, cfg in rows:
-        level = cfg.realism.level
-        if cfg.sensors.obs_profile() in ("depth", "full"):
-            seen["enclosed"] += 1
-            assert type(cfg.events) is composed._EVENTS_ENCLOSED_BY_REALISM[level], name
-            assert hasattr(cfg.scene, "ceiling"), f"{name} carries the policy camera but no ceiling"
-        else:
-            seen["open_top"] += 1
-            assert type(cfg.events) is composed._EVENTS_BY_SOURCE_REALISM[("procroom", level)], name
-            assert not hasattr(cfg.scene, "ceiling"), f"{name} is camera-free but got a ceiling"
-    assert seen["enclosed"] and seen["open_top"], seen
-    for level, enclosed_cls in composed._EVENTS_ENCLOSED_BY_REALISM.items():
-        open_top_cls = composed._EVENTS_BY_SOURCE_REALISM[("procroom", level)]
-        assert _hash(_canon(enclosed_cls())) != _hash(_canon(open_top_cls())), level
 
 
 def _obs_term_names(obs_cfg):
@@ -706,11 +587,10 @@ def _reward_term_names(rewards_cfg):
 
 def test_depth_subgoal_composes_depth_obs_with_subgoal_task():
     """The depth×subgoal corner: the depth observation composed with the
-    enclosed room's subgoal command (its goal draw can prefer turning paths) and
-    the subgoal termination blocks. The observation is byte-identical to
+    subgoal command and termination blocks. The observation is byte-identical to
     depth-direct's (only the command behind the goal-shaped fields differs)."""
     cfg = composed.StraferNavCfg_RLDepthSubgoal_Real()
-    assert type(cfg.commands).__name__ == "CommandsCfg_ProcRoom_Subgoal_Enclosed"
+    assert type(cfg.commands).__name__ == "CommandsCfg_ProcRoom_Subgoal"
     assert type(cfg.terminations).__name__ == "TerminationsCfg_ProcRoom_Subgoal"
     assert "depth_image" in _obs_term_names(cfg.observations)
     depth_direct = composed.StraferNavCfg_RLDepth_Real()
@@ -878,14 +758,14 @@ def test_the_camera_jitter_never_appears_without_its_offset():
         )
 
 
-def test_the_camera_jitter_rides_exactly_the_enclosed_room():
+def test_the_camera_jitter_rides_exactly_the_procroom_source():
     """Among the variants that both sample the mount and render the camera the
-    jitter targets, carrying it is the same question as composing the enclosed
-    room: the procroom source on a stack carrying the policy depth camera.
+    jitter targets, carrying it is the same question as composing the procroom
+    source.
 
-    Stated as an equivalence on purpose: a new enclosed tier that samples the
+    Stated as an equivalence on purpose: a new ProcRoom tier that samples the
     mount and leaves the render at nominal fails here, and so does a jitter
-    added off the enclosed room — where a nominal-mount TF tree would then
+    added on another source — where a nominal-mount TF tree would then
     disagree with the render.
     """
     rows = _mount_dr_rows()
@@ -904,10 +784,7 @@ def test_the_camera_jitter_rides_exactly_the_enclosed_room():
         if not row["offset"] or getattr(cfg.scene, sensor, None) is None:
             continue
         checked += 1
-        enclosed = cfg.scene_source.kind == "procroom" and cfg.sensors.obs_profile() in ("depth", "full")
-        assert bool(row["jitter"]) is enclosed, (
-            f"{row['name']}: enclosed={enclosed} but jitter={row['jitter']}"
-        )
+        assert bool(row["jitter"]) is (cfg.scene_source.kind == "procroom"), row["name"]
     assert checked > 7, "the paired-arm sweep matched too few variants"
 
 

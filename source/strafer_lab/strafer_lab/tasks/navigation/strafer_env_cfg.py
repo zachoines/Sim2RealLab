@@ -1154,7 +1154,6 @@ class RewardsCfg_ProcRoom(RewardsCfg):
         func=mdp.procroom_obstacle_proximity_penalty,
         weight=-1.0,
         params={
-            "collection_name": "room_primitives",
             "sigma": 0.12,
             "distance_threshold": 0.35,
         },
@@ -1420,19 +1419,16 @@ def _apply_infinigen_render_exposure(cfg: ManagerBasedRLEnvCfg) -> None:
     cfg.sim.render.carb_settings = {**existing, **_INFINIGEN_RENDER_EXPOSURE_CARB}
 
 
-# Back-face culling is what turns the ceiling surface's single downward normal
-# into a one-way ceiling; without it RTX draws both sides of every face. Geometry
-# that does not carry the custom ``singleSided`` attribute stays two-sided, so
-# the switch reaches only the ceiling.
-_ENCLOSED_RENDER_FACE_CULLING_CARB: dict[str, object] = {
-    "rtx.hydra.faceCulling.enabled": True,
-}
+def _apply_one_sided_ceiling_culling(cfg: ManagerBasedRLEnvCfg) -> None:
+    """Merge RTX back-face culling into the sim's RenderCfg.
 
-
-def _apply_enclosed_render_face_culling(cfg: ManagerBasedRLEnvCfg) -> None:
-    """Merge the back-face-culling carb setting into the sim's RenderCfg."""
+    It turns the ceiling surface's single downward normal into a one-way
+    ceiling; without it RTX draws both sides of every face. Geometry that does
+    not carry the custom ``singleSided`` attribute stays two-sided, so the
+    switch reaches only the ceiling.
+    """
     existing = cfg.sim.render.carb_settings or {}
-    cfg.sim.render.carb_settings = {**existing, **_ENCLOSED_RENDER_FACE_CULLING_CARB}
+    cfg.sim.render.carb_settings = {**existing, "rtx.hydra.faceCulling.enabled": True}
 
 
 def _apply_infinigen_scene_setup(cfg: ManagerBasedRLEnvCfg) -> None:
@@ -1493,7 +1489,7 @@ _INFINIGEN_PERCEPTION_TRAIN_NUM_ENVS = 1
 # =============================================================================
 # PROCROOM: Procedural primitive rooms with GPU BFS solvability
 #
-# Lightweight primitive shapes (walls, furniture, clutter) generated at each
+# Lightweight primitive shapes (walls, furniture, clutter, a ceiling) generated at each
 # episode reset. Supports 256+ envs with replicated physics. GPU BFS
 # guarantees solvable layouts.
 # =============================================================================
@@ -1504,63 +1500,9 @@ from .mdp.proc_room import (
 )
 
 
-# --- The enclosed room's parameters (the depth variants on ProcRoom) ---
-# ProcRoom is a fast, low-memory, fairly coarse generator that adds room-like depth
-# characteristics to training. The enclosed room closes the open-top room in: tall
-# walls and furniture, a ceiling on most episodes, mid-room columns and wall-biased
-# clutter. Applied to the depth variants on ProcRoom; the NOCAM generator path keeps
-# the generator argument defaults.
-_ENCLOSED_WALL_HEIGHT = 2.7               # enclosing walls (open-top default 1.0)
-_ENCLOSED_DOOR_WIDTH_MAX = 2.0            # doorway U[0.8, 2.0] (default 1.2)
-_ENCLOSED_SPAN_MAX = 7.5                  # room span U[4.0, 7.5] (default 7.0)
-_ENCLOSED_MAX_SPAN_SUM = 13.4            # perimeter cap for the 26 m wall stock
-_ENCLOSED_CLUTTER_WALL_BIAS = 0.3        # per-episode perimeter-biased clutter prob
-_ENCLOSED_MIN_LEVEL = 4                  # un-pin difficulty to U[4, 7] (default pins 7)
-_ENCLOSED_MAX_LEVEL = 7
-_ENCLOSED_P_CEIL = 0.7                    # per-episode ceiling probability
-_ENCLOSED_CEILING_HEIGHT_RANGE = (2.2, 2.9)
-_ENCLOSED_CEILING_SPAN = (7.6, 7.6)       # spans the largest room + overhang
-# The rendered surface hangs 5 cm under the entity's pose, which is where the
-# height band's 2.2 m lower bound puts the ceiling the camera sees at 2.15 m.
-_ENCLOSED_CEILING_SURFACE_OFFSET = -0.05
-# Open-top defaults shelf 0.8 / cabinet 0.6 / tall_cyl 0.7. Must stay under the
-# lowest ceiling surface (2.15 m) or a tall object pierces the ceiling.
-_ENCLOSED_TALL_OBJECT_HEIGHTS = {"shelf": 2.0, "cabinet": 2.1, "tall_cyl": 1.8}
-# Mid-room tall columns, by a coin per episode. The two tall cylinders are the last clutter slots, so the ordinary
-# scatter alone would place them only at level 7.
-_ENCLOSED_COLUMN_PROB = 0.5
-# Part of the furniture stands mid-room, at any yaw, instead of against a wall, so paths have to go around it.
-_ENCLOSED_MID_ROOM_FURNITURE_PROB = 0.35
-
-
-def _make_ceiling_surface_cfg() -> RigidObjectCfg:
-    """Standalone kinematic ceiling surface (outside the room-primitive collection).
-
-    Parked below the floor until the generator teleports it per env; kept out of
-    the collection so it never enters occupancy / BFS / the geometric proximity
-    mask (an active mask slot would be a constant survival penalty).
-
-    No collider: a surface with no thickness has no collision approximation to
-    offer, and nothing reaches it — the tallest object stands at 2.1 m under a
-    2.15 m lowest surface. Mass is stated outright because the density path
-    derives it from a collider's volume, which this prim does not have.
-    """
-    return RigidObjectCfg(
-        prim_path="{ENV_REGEX_NS}/Ceiling",
-        spawn=CeilingSurfaceCfg(
-            size=_ENCLOSED_CEILING_SPAN,
-            surface_offset=_ENCLOSED_CEILING_SURFACE_OFFSET,
-            rigid_props=sim_utils.RigidBodyPropertiesCfg(kinematic_enabled=True),
-            mass_props=sim_utils.MassPropertiesCfg(mass=1.0),
-            visual_material=sim_utils.PreviewSurfaceCfg(diffuse_color=(0.6, 0.6, 0.62)),
-        ),
-        init_state=RigidObjectCfg.InitialStateCfg(pos=(100.0, 100.0, -10.0)),
-    )
-
-
 @configclass
-class StraferSceneCfg_ProcRoom(InteractiveSceneCfg):
-    """Scene with procedural primitive rooms and depth camera."""
+class StraferSceneCfg_ProcRoom_NoCam(InteractiveSceneCfg):
+    """The ProcRoom scene without a camera; the scenes below add theirs."""
 
     terrain = TerrainImporterCfg(
         prim_path="/World/ground",
@@ -1579,14 +1521,6 @@ class StraferSceneCfg_ProcRoom(InteractiveSceneCfg):
     dome_light = AssetBaseCfg(
         prim_path="/World/DomeLight",
         spawn=sim_utils.DomeLightCfg(intensity=2000.0, color=(0.8, 0.8, 0.8)),
-    )
-
-    # Intel RealSense D555 depth camera (near clip 0.01m, see StraferSceneCfg comment)
-    # RGB included alongside depth so the RTX renderer initializes the full
-    # colour pipeline — required for viewport / video recording to produce
-    # non-black frames even though observations only use depth.
-    d555_camera: TiledCameraCfg = make_d555_camera_cfg(
-        data_types=("rgb", "distance_to_image_plane"),
     )
 
     # Intel RealSense D555 IMU (same as StraferSceneCfg)
@@ -1597,6 +1531,22 @@ class StraferSceneCfg_ProcRoom(InteractiveSceneCfg):
         rigid_objects=build_proc_room_collection_cfg(),
     )
 
+    # The ceiling, which the generator poses per env. It is outside the collection so that it never enters the
+    # occupancy grid, the flood fill or the geometric proximity mask (an active mask slot would be a constant penalty).
+    # No collider: a surface with no thickness has no collision approximation to offer, and nothing reaches it. Mass is
+    # stated outright because the density path derives it from a collider's volume, which this prim does not have.
+    ceiling: RigidObjectCfg = RigidObjectCfg(
+        prim_path="{ENV_REGEX_NS}/Ceiling",
+        spawn=CeilingSurfaceCfg(
+            size=(7.6, 7.6),  # the largest room and an overhang
+            surface_offset=-0.05,  # so the lowest ceiling, posed at 2.2 m, is seen at 2.15 m
+            rigid_props=sim_utils.RigidBodyPropertiesCfg(kinematic_enabled=True),
+            mass_props=sim_utils.MassPropertiesCfg(mass=1.0),
+            visual_material=sim_utils.PreviewSurfaceCfg(diffuse_color=(0.6, 0.6, 0.62)),
+        ),
+        init_state=RigidObjectCfg.InitialStateCfg(pos=(100.0, 100.0, -10.0)),
+    )
+
     # Contact sensor on body_link for collision detection
     contact_sensor = ContactSensorCfg(
         prim_path="{ENV_REGEX_NS}/Robot/strafer/body_link",
@@ -1606,11 +1556,21 @@ class StraferSceneCfg_ProcRoom(InteractiveSceneCfg):
 
 
 @configclass
-class StraferSceneCfg_ProcRoomPerception(InteractiveSceneCfg):
-    """Procedural primitive room with the high-resolution perception camera.
+class StraferSceneCfg_ProcRoom(StraferSceneCfg_ProcRoom_NoCam):
+    """The ProcRoom scene with the policy camera."""
 
-    Same procedural-room geometry and per-env layout as
-    :class:`StraferSceneCfg_ProcRoom`, but with both cameras present:
+    # Intel RealSense D555 depth camera (near clip 0.01m, see StraferSceneCfg comment)
+    # RGB included alongside depth so the RTX renderer initializes the full
+    # colour pipeline — required for viewport / video recording to produce
+    # non-black frames even though observations only use depth.
+    d555_camera: TiledCameraCfg = make_d555_camera_cfg(
+        data_types=("rgb", "distance_to_image_plane"),
+    )
+
+
+@configclass
+class StraferSceneCfg_ProcRoomPerception(StraferSceneCfg_ProcRoom):
+    """The ProcRoom scene with both cameras, for the ROS bridge and data collection.
 
     - ``d555_camera`` — the RL policy camera, kept so the deployed
       observation shape matches training (the bridge stack's ``depth_policy``
@@ -1621,139 +1581,13 @@ class StraferSceneCfg_ProcRoomPerception(InteractiveSceneCfg):
       ``/d555/depth/...``. Consumers access it via
       ``env.scene["d555_camera_perception"].data.output[...]``.
 
-    Reserved for the ROS bridge / data collection: it carries a second
-    full-resolution camera and the bridge graph. ``replicate_physics`` stays at
-    its default: ProcRoom rooms are per-env replicated primitives.
+    The ceiling shades the global DomeLight out of the room, so a per-env sphere
+    light under it lights the RGB. Only this scene has the light: depth is
+    geometry-only, so the policy camera's scene leaves its debug RGB dark.
     """
 
-    terrain = TerrainImporterCfg(
-        prim_path="/World/ground",
-        terrain_type="plane",
-        collision_group=-1,
-        physics_material=sim_utils.RigidBodyMaterialCfg(
-            static_friction=_FLOOR_FRICTION,
-            dynamic_friction=_FLOOR_FRICTION,
-            restitution=0.0,
-        ),
-        debug_vis=False,
-    )
-
-    robot: ArticulationCfg = STRAFER_CFG.replace(prim_path="{ENV_REGEX_NS}/Robot")
-
-    dome_light = AssetBaseCfg(
-        prim_path="/World/DomeLight",
-        spawn=sim_utils.DomeLightCfg(intensity=2000.0, color=(0.8, 0.8, 0.8)),
-    )
-
-    # Policy camera — kept so the perception env matches the deployed
-    # observation shape.
-    d555_camera: TiledCameraCfg = make_d555_camera_cfg(
-        data_types=("rgb", "distance_to_image_plane"),
-    )
-
-    # Perception camera (640x360 RGB + depth) — the reason this scene exists.
     d555_camera_perception: TiledCameraCfg = make_d555_perception_camera_cfg()
 
-    # Intel RealSense D555 IMU (same as StraferSceneCfg_ProcRoom)
-    d555_imu: ImuCfg = make_d555_imu_cfg()
-
-    # 44-object primitive palette (walls, furniture, clutter)
-    room_primitives: RigidObjectCollectionCfg = RigidObjectCollectionCfg(
-        rigid_objects=build_proc_room_collection_cfg(),
-    )
-
-    # Contact sensor on body_link for collision detection
-    contact_sensor = ContactSensorCfg(
-        prim_path="{ENV_REGEX_NS}/Robot/strafer/body_link",
-        update_period=0.0,
-        history_length=1,
-    )
-
-
-@configclass
-class StraferSceneCfg_ProcRoom_NoCam(InteractiveSceneCfg):
-    """Scene with procedural primitive rooms, no camera (fastest training)."""
-
-    terrain = TerrainImporterCfg(
-        prim_path="/World/ground",
-        terrain_type="plane",
-        collision_group=-1,
-        physics_material=sim_utils.RigidBodyMaterialCfg(
-            static_friction=_FLOOR_FRICTION,
-            dynamic_friction=_FLOOR_FRICTION,
-            restitution=0.0,
-        ),
-        debug_vis=False,
-    )
-
-    robot: ArticulationCfg = STRAFER_CFG.replace(prim_path="{ENV_REGEX_NS}/Robot")
-
-    dome_light = AssetBaseCfg(
-        prim_path="/World/DomeLight",
-        spawn=sim_utils.DomeLightCfg(intensity=2000.0, color=(0.8, 0.8, 0.8)),
-    )
-
-    # IMU only (no camera overhead)
-    d555_imu: ImuCfg = make_d555_imu_cfg()
-
-    # 44-object primitive palette (walls, furniture, clutter)
-    room_primitives: RigidObjectCollectionCfg = RigidObjectCollectionCfg(
-        rigid_objects=build_proc_room_collection_cfg(),
-    )
-
-    # Contact sensor on body_link for collision detection
-    contact_sensor = ContactSensorCfg(
-        prim_path="{ENV_REGEX_NS}/Robot/strafer/body_link",
-        update_period=0.0,
-        history_length=1,
-    )
-
-
-@configclass
-class StraferSceneCfg_ProcRoomEnclosed(StraferSceneCfg_ProcRoom):
-    """Depth scene with enclosing (tall) walls + a standalone ceiling surface.
-
-    Same geometry pipeline and depth camera as :class:`StraferSceneCfg_ProcRoom`,
-    but the walls reach ``_ENCLOSED_WALL_HEIGHT``, the shelf / cabinet / tall-
-    cylinder slots stand at ``_ENCLOSED_TALL_OBJECT_HEIGHTS``, and a per-env
-    ceiling surface (outside the collection — never in occupancy / BFS / the
-    proximity mask) closes the room's top on the episodes that draw a ceiling.
-    Depth is geometry-only, so no added light is needed here (see the perception
-    variant for the RGB path).
-    """
-
-    room_primitives: RigidObjectCollectionCfg = RigidObjectCollectionCfg(
-        rigid_objects=build_proc_room_collection_cfg(
-            wall_height=_ENCLOSED_WALL_HEIGHT,
-            tall_object_heights=_ENCLOSED_TALL_OBJECT_HEIGHTS,
-        ),
-    )
-    ceiling: RigidObjectCfg = _make_ceiling_surface_cfg()
-
-
-@configclass
-class StraferSceneCfg_ProcRoomPerceptionEnclosed(StraferSceneCfg_ProcRoomPerception):
-    """Perception (bridge/capture) scene with enclosure + a per-env fill light.
-
-    The ceiling shades the single global DomeLight out of the room, so the
-    force-included RGB render (debug video / the bridge perception camera) goes
-    dim; a per-env sphere light under the ceiling restores it, and depth is
-    geometry-only and unaffected. Only the single-env perception path carries
-    this light. The depth path's policy camera still force-includes an rgb
-    channel (so the viewport/--video pipeline comes up) but gets no fill light —
-    under the ceiling its debug RGB is lit only by what reaches the room past the
-    walls, which leaves the overhead recording legible and the floor dark. The
-    depth observation it trains on is unaffected. Intensity is a debug-RGB fill,
-    not a training signal.
-    """
-
-    room_primitives: RigidObjectCollectionCfg = RigidObjectCollectionCfg(
-        rigid_objects=build_proc_room_collection_cfg(
-            wall_height=_ENCLOSED_WALL_HEIGHT,
-            tall_object_heights=_ENCLOSED_TALL_OBJECT_HEIGHTS,
-        ),
-    )
-    ceiling: RigidObjectCfg = _make_ceiling_surface_cfg()
     ceiling_light = AssetBaseCfg(
         prim_path="{ENV_REGEX_NS}/CeilingLight",
         spawn=sim_utils.SphereLightCfg(
@@ -1779,7 +1613,19 @@ class CommandsCfg_ProcRoom:
 _GENERATE_PROC_ROOM = EventTerm(
     func=mdp.generate_proc_room,
     mode="reset",
-    params={"collection_name": "room_primitives"},
+    params={
+        "door_width_max": 2.0,
+        "span_max": 7.5,
+        "max_span_sum": 13.4,  # what the 26 m of wall segments can close
+        "clutter_wall_bias_prob": 0.3,
+        # The two tall cylinders are the last clutter slots, so the ordinary scatter alone would place them only at
+        # level 7.
+        "column_prob": 0.5,
+        # Part of the furniture stands mid-room, at any yaw, instead of against a wall, so paths have to go around it.
+        "mid_room_furniture_prob": 0.35,
+        "p_ceil": 0.7,
+        "ceiling_height_range": (2.2, 2.9),
+    },
 )
 
 _RESET_ROBOT_PROC_ROOM = EventTerm(
@@ -1792,7 +1638,16 @@ _RESET_ROBOT_PROC_ROOM = EventTerm(
 _RANDOMIZE_PROC_ROOM_DIFFICULTY = EventTerm(
     func=mdp.randomize_proc_room_difficulty,
     mode="reset",
-    params={"min_level": 7, "max_level": 7},
+    params={"min_level": 4, "max_level": 7},
+)
+
+# Point the rendered policy camera through the mount offset the IMU
+# observation already models, so the sensor sim is one misaligned housing
+# rather than two. Runs after the offset is sampled and draws nothing itself.
+_JITTER_D555_CAMERA_PRIM = EventTerm(
+    func=mdp.jitter_d555_camera_prim_pose,
+    mode="reset",
+    params={"sensor_name": "d555_camera"},
 )
 
 
@@ -1825,6 +1680,7 @@ class EventsCfg_ProcRoom_Realistic:
     randomize_tf_age = _TF_AGE_REAL
     randomize_d555_sensor = _D555_SENSOR_REAL
     randomize_sensor_outages = _OUTAGES_REAL
+    jitter_d555_camera_prim = _JITTER_D555_CAMERA_PRIM
 
 
 @configclass
@@ -1856,62 +1712,6 @@ class EventsCfg_ProcRoom_Robust:
     randomize_tf_age = _TF_AGE_ROBUST
     randomize_d555_sensor = _D555_SENSOR_ROBUST
     randomize_sensor_outages = _OUTAGES_ROBUST
-
-
-# The enclosed room's event terms: difficulty drawn on levels 4-7, and the
-# generator fed the enclosed room's arguments. Used by the depth variants on
-# ProcRoom; the base terms above keep the generator defaults.
-_GENERATE_PROC_ROOM_ENCLOSED = EventTerm(
-    func=mdp.generate_proc_room,
-    mode="reset",
-    params={
-        "collection_name": "room_primitives",
-        "wall_height": _ENCLOSED_WALL_HEIGHT,
-        "door_width_max": _ENCLOSED_DOOR_WIDTH_MAX,
-        "span_max": _ENCLOSED_SPAN_MAX,
-        "max_span_sum": _ENCLOSED_MAX_SPAN_SUM,
-        "clutter_wall_bias_prob": _ENCLOSED_CLUTTER_WALL_BIAS,
-        "column_prob": _ENCLOSED_COLUMN_PROB,
-        "mid_room_furniture_prob": _ENCLOSED_MID_ROOM_FURNITURE_PROB,
-        "ceiling_entity_name": "ceiling",
-        "p_ceil": _ENCLOSED_P_CEIL,
-        "ceiling_height_range": _ENCLOSED_CEILING_HEIGHT_RANGE,
-        "tall_object_heights": _ENCLOSED_TALL_OBJECT_HEIGHTS,
-    },
-)
-
-_RANDOMIZE_PROC_ROOM_DIFFICULTY_ENCLOSED = EventTerm(
-    func=mdp.randomize_proc_room_difficulty,
-    mode="reset",
-    params={"min_level": _ENCLOSED_MIN_LEVEL, "max_level": _ENCLOSED_MAX_LEVEL},
-)
-
-# Point the rendered policy camera through the mount offset the IMU
-# observation already models, so the sensor sim is one misaligned housing
-# rather than two. Runs after the offset is sampled and draws nothing itself.
-_JITTER_D555_CAMERA_PRIM = EventTerm(
-    func=mdp.jitter_d555_camera_prim_pose,
-    mode="reset",
-    params={"sensor_name": "d555_camera"},
-)
-
-
-@configclass
-class EventsCfg_ProcRoom_Realistic_Enclosed(EventsCfg_ProcRoom_Realistic):
-    """Realistic ProcRoom events for the enclosed room (difficulty on levels
-    4-7, the enclosed room's generator arguments) and the rendered camera
-    carrying the mount offset; DR bands unchanged."""
-    randomize_difficulty = _RANDOMIZE_PROC_ROOM_DIFFICULTY_ENCLOSED
-    generate_room = _GENERATE_PROC_ROOM_ENCLOSED
-    jitter_d555_camera_prim = _JITTER_D555_CAMERA_PRIM
-
-
-@configclass
-class EventsCfg_ProcRoom_Robust_Enclosed(EventsCfg_ProcRoom_Robust):
-    """Robust ProcRoom events for the enclosed room and the rendered camera
-    carrying the mount offset; DR bands unchanged."""
-    randomize_difficulty = _RANDOMIZE_PROC_ROOM_DIFFICULTY_ENCLOSED
-    generate_room = _GENERATE_PROC_ROOM_ENCLOSED
     jitter_d555_camera_prim = _JITTER_D555_CAMERA_PRIM
 
 
@@ -1966,45 +1766,31 @@ _SUBGOAL_REAL_REPLAN_PERIOD_S = get_replan_period(REAL_ROBOT_CONTRACT)
 _SUBGOAL_ROBUST_REPLAN_PERIOD_S = get_replan_period(ROBUST_TRAINING_CONTRACT)
 
 
-# The ProcRoom subgoal command's arguments, shared by the open-top room's command and the enclosed room's.
-_PROC_ROOM_SUBGOAL_COMMAND = dict(
-    asset_name="robot",
-    # One path per episode; episodes end via path_complete / off-path /
-    # timeout terminations, mirroring the single-goal ProcRoom setup.
-    resampling_time_range=(1.0e6, 1.0e6),
-    # Push goals farther than the 1 m default so episodes carry a longer
-    # path to track (the inflated free space makes >=2 m endpoints
-    # readily reachable). Small rooms fall back to the farthest reachable
-    # point when no candidate clears this distance.
-    min_goal_distance=2.0,
-    # Dwell-based success: the path completes only after the robot parks —
-    # holds inside dwell_radius_m at/under dwell_speed_max_m_s for
-    # dwell_steps consecutive control steps — so the sparse completion bonus
-    # pays for stopping at the goal, not touching it at speed. Surfaced here
-    # as the training sweep surface (values match the SubgoalCommandCfg
-    # defaults); ~0.33 s of dwell at 30 Hz control.
-    dwell_radius_m=GOAL_ARRIVAL_RADIUS_M,
-    dwell_speed_max_m_s=0.1,
-    dwell_steps=10,
-)
-
-
 @configclass
 class CommandsCfg_ProcRoom_Subgoal:
     """Commands for ProcRoom subgoal tracking — one planned path per episode."""
-    goal_command = mdp.SubgoalCommandCfg(**_PROC_ROOM_SUBGOAL_COMMAND)
-
-
-@configclass
-class CommandsCfg_ProcRoom_Subgoal_Enclosed:
-    """Commands for the enclosed room's subgoal tracking: the same command, with a goal draw that prefers turning
-    paths."""
-    goal_command = mdp.TurningGoalSubgoalCommandCfg(
-        **_PROC_ROOM_SUBGOAL_COMMAND,
-        # On 57 % of resets the goal is the most-turning of 8 planned candidates, so that more of the enclosed room's
-        # paths bend around something than a uniform goal gives.
+    goal_command = mdp.SubgoalCommandCfg(
+        asset_name="robot",
+        # One path per episode; episodes end via path_complete / off-path /
+        # timeout terminations, mirroring the single-goal ProcRoom setup.
+        resampling_time_range=(1.0e6, 1.0e6),
+        # Push goals farther than the 1 m default so episodes carry a longer
+        # path to track (the inflated free space makes >=2 m endpoints
+        # readily reachable). Small rooms fall back to the farthest reachable
+        # point when no candidate clears this distance.
+        min_goal_distance=2.0,
+        # Dwell-based success: the path completes only after the robot parks —
+        # holds inside dwell_radius_m at/under dwell_speed_max_m_s for
+        # dwell_steps consecutive control steps — so the sparse completion bonus
+        # pays for stopping at the goal, not touching it at speed. Surfaced here
+        # as the training sweep surface (values match the SubgoalCommandCfg
+        # defaults); ~0.33 s of dwell at 30 Hz control.
+        dwell_radius_m=GOAL_ARRIVAL_RADIUS_M,
+        dwell_speed_max_m_s=0.1,
+        dwell_steps=10,
+        # On 57 % of resets the goal is the most-turning of the planned candidates, so that more of the room's paths
+        # bend around something than a uniform goal gives.
         turning_goal_prob=0.57,
-        turning_goal_candidates=8,
     )
 
 
@@ -2036,7 +1822,6 @@ class RewardsCfg_ProcRoom_Subgoal:
         func=mdp.procroom_obstacle_proximity_penalty,
         weight=-1.0,
         params={
-            "collection_name": "room_primitives",
             "sigma": 0.12,
             "distance_threshold": 0.35,
         },
@@ -2073,8 +1858,8 @@ class RewardsCfg_ProcRoom_Subgoal_Depth(RewardsCfg_ProcRoom_Subgoal):
     the forward camera rarely faces an on-path obstacle to steer around — the
     validated DEPTH_SUBGOAL win is that the depth *observation* tracks the path
     better than proprioception, not reactive sensed-obstacle avoidance. The
-    term stays as a distinct subclass (not folded into the base) so the
-    NOCAM_SUBGOAL reward contract stays byte-identical.
+    term stays as a distinct subclass (not folded into the base) because the
+    camera-free stacks have no depth for it to read.
 
     Weight discipline (for the re-enable): the depth term must stay a *shaping*
     signal strictly inside the task economics — planned paths legitimately pass

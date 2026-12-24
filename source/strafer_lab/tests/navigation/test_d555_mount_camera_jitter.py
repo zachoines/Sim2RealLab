@@ -4,11 +4,10 @@
 """Kit-free checks for the rendered-camera arm of the D555 mount DR.
 
 The mount offset is sampled once per episode and consumed twice: the IMU
-observation rotates its readings through it, and the depth variants, on the
-enclosed room, also point the rendered camera prim through it. These pin the
-composition sense that makes those two the same misalignment, and pin which
-variants carry the term — the camera-free NOCAM arms must not, or their frozen
-contracts move.
+observation rotates its readings through it, and the depth variants also
+point the rendered camera prim through it. These pin the composition sense
+that makes those two the same misalignment, and pin which variants carry the
+term: the camera-free ones have no camera prim to point.
 
 Config construction and pure quaternion math only — no Kit / GPU.
 """
@@ -63,12 +62,12 @@ def _quat_close(a, b, atol=1e-6):
 
 @pytest.mark.parametrize("name", _DEPTH)
 def test_depth_variants_point_the_rendered_camera(name):
-    assert hasattr(_events(name), _TERM)
+    assert getattr(_events(name), _TERM) is not None
 
 
 @pytest.mark.parametrize("name", _NOCAM)
 def test_camera_free_variants_leave_the_rendered_camera_alone(name):
-    assert not hasattr(_events(name), _TERM)
+    assert getattr(_events(name), _TERM) is None
 
 
 @pytest.mark.parametrize("name", _DEPTH)

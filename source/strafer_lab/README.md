@@ -51,26 +51,26 @@ variants take an operator-selectable stack via `capture.py --sensors`.
 
 | Family | Gym ID | sensors | scene | realism | objective | Obs dims |
 |---|---|---|---|---|---|---|
-| RL | `Isaac-Strafer-Nav-RLDepth-Real-v0` | depth policy | ProcRoom, enclosed | Realistic | goal | 3,619 |
-| RL | `Isaac-Strafer-Nav-RLDepth-Robust-v0` | depth policy | ProcRoom, enclosed | Robust | goal | 3,619 |
-| RL | `Isaac-Strafer-Nav-RLDepth-Subgoal-Real-v0` | depth policy | ProcRoom, enclosed | Realistic | subgoal | 3,619 |
-| RL | `Isaac-Strafer-Nav-RLDepth-Subgoal-Robust-v0` | depth policy | ProcRoom, enclosed | Robust | subgoal | 3,619 |
-| RL | `Isaac-Strafer-Nav-RLNoCam-v0` | none | ProcRoom, open-top | Realistic | goal | 19 |
-| RL | `Isaac-Strafer-Nav-RLNoCam-Subgoal-Real-v0` | none | ProcRoom, open-top | Realistic | subgoal | 19 |
-| RL | `Isaac-Strafer-Nav-RLNoCam-Subgoal-Robust-v0` | none | ProcRoom, open-top | Robust | subgoal | 19 |
-| RL | `Isaac-Strafer-Nav-RLNoCam-Subgoal-Robust-GRU-v0` | none (recurrent runner) | ProcRoom, open-top | Robust | subgoal | 19 |
+| RL | `Isaac-Strafer-Nav-RLDepth-Real-v0` | depth policy | ProcRoom | Realistic | goal | 3,619 |
+| RL | `Isaac-Strafer-Nav-RLDepth-Robust-v0` | depth policy | ProcRoom | Robust | goal | 3,619 |
+| RL | `Isaac-Strafer-Nav-RLDepth-Subgoal-Real-v0` | depth policy | ProcRoom | Realistic | subgoal | 3,619 |
+| RL | `Isaac-Strafer-Nav-RLDepth-Subgoal-Robust-v0` | depth policy | ProcRoom | Robust | subgoal | 3,619 |
+| RL | `Isaac-Strafer-Nav-RLNoCam-v0` | none | ProcRoom | Realistic | goal | 19 |
+| RL | `Isaac-Strafer-Nav-RLNoCam-Subgoal-Real-v0` | none | ProcRoom | Realistic | subgoal | 19 |
+| RL | `Isaac-Strafer-Nav-RLNoCam-Subgoal-Robust-v0` | none | ProcRoom | Robust | subgoal | 19 |
+| RL | `Isaac-Strafer-Nav-RLNoCam-Subgoal-Robust-GRU-v0` | none (recurrent runner) | ProcRoom | Robust | subgoal | 19 |
 | Capture | `Isaac-Strafer-Nav-Capture-Teleop-v0` | rgb_full (default) | Infinigen | Realistic | goal | — |
 | Capture | `Isaac-Strafer-Nav-Capture-Bridge-v0` | rgb_full+depth_full+depth_policy (default) | Infinigen | Realistic | goal | — |
-| Capture | `Isaac-Strafer-Nav-Capture-Bridge-ProcRoom-v0` | rgb_full+depth_full+depth_policy (default) | ProcRoom, enclosed | Realistic | goal | — |
+| Capture | `Isaac-Strafer-Nav-Capture-Bridge-ProcRoom-v0` | rgb_full+depth_full+depth_policy (default) | ProcRoom | Realistic | goal | — |
 | Capture | `Isaac-Strafer-Nav-Capture-Coverage-v0` | rgb_full+depth_full (default) | Infinigen | Realistic | goal | — |
 
 Each RL ID but the GRU one has a `-Play-v0` twin for evaluation (fewer envs),
 e.g. `Isaac-Strafer-Nav-RLDepth-Subgoal-Robust-Play-v0`; the GRU arm's is
 `Isaac-Strafer-Nav-RLNoCam-Subgoal-Real-Play-GRU-v0`. 20 IDs in all.
 
-On ProcRoom the sensor stack selects the room: a stack carrying the policy
-depth camera composes the enclosed room (2.7 m walls, a ceiling, the enclosed
-room's generator arguments), and a camera-free stack the open-top room.
+Every ProcRoom task builds the same room: 2.7 m walls, a ceiling on most
+episodes, and furniture and clutter by a level drawn at each reset. The sensor
+stack only adds cameras.
 
 ### Observation vector (15-19D proprioceptive base, optionally + depth + RGB)
 
@@ -138,7 +138,7 @@ runnable scripts under `scripts/`, importable modules under
 | `scripts/bridge_harness_smoke.py` | Jetson-free Kit smoke of the bridge harness capture path: scripted-`/cmd_vel` sweep through the real harness + recorder + `StraferLeRobotWriter` (detections on), then asserts the round-tripped dataset (episodes/frames, depth sidecars, detections vocab, discard path). `make harness-smoke`. Does **not** exercise the ROS publishers or the live executor | Isaac Sim, lerobot |
 | `scripts/collect_demos.py` | Gamepad teleop recorder — writes one HDF5 group per episode (`obs` / `actions` / `rewards`). No training entry point reads this format today; demo-driven training consumes the teleop driver's LeRobot datasets instead. Shares the family-aware reader at `strafer_lab.tools.gamepad_reader` with the harness teleop driver | Isaac Sim |
 | `scripts/roller_bounce_probe.py` | Headless mecanum-roller contact diagnostic: spins in place across wheel speeds and logs chassis-z to quantify the high-yaw bounce. Exposes `--sim-hz` + PhysX solver knobs | IsaacLab |
-| `scripts/ceiling_sidedness_probe.py` | Headless one-way-ceiling check on the enclosed rooms: records the policy camera's depth and RGB from inside the enclosure plus an overhead camera's ceiling pixel share, with `--ceiling` / `--face-culling` arms for the geometry and the RTX culling switch separately. `--compare` reads two recordings back with no Kit boot. The answer is renderer-build-specific — re-run it on an RTX / Isaac Sim upgrade | IsaacLab |
+| `scripts/ceiling_sidedness_probe.py` | Headless one-way-ceiling check on the procedural rooms: records the policy camera's depth and RGB from inside the room plus an overhead camera's ceiling pixel share, with `--ceiling` / `--face-culling` arms for the geometry and the RTX culling switch separately. `--compare` reads two recordings back with no Kit boot. The answer is renderer-build-specific — re-run it on an RTX / Isaac Sim upgrade | IsaacLab |
 | `scripts/prep_room_usds.py` | Orchestrate Infinigen scene generation (`generate`, `ingest`, `presets` subcommands) | IsaacLab + `INFINIGEN_ROOT`, `STRAFER_INFINIGEN_PYTHON` |
 | `scripts/postprocess_scene_usd.py` | Bake colliders + ceiling-light emitters into an Infinigen-exported USDC (called by `prep_room_usds.py`, or run manually) | IsaacLab (`pxr`) |
 | `scripts/generate_scenes_metadata.py` | Walk `Assets/generated/scenes/` and author the combined `scenes_metadata.json` with per-scene spawn points + floor top Z | IsaacLab (`pxr`) |

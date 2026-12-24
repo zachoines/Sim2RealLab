@@ -10,7 +10,7 @@ import torch
 from strafer_shared.constants import PERCEPTION_HEIGHT, PERCEPTION_WIDTH
 
 from .observations import reduce_depth_to_policy_grid
-from .proc_room import OBJECT_SIZES, ROBOT_HALF_WIDTH
+from .proc_room import OBJECT_SIZES, ROBOT_FRAME_RADIUS
 
 if TYPE_CHECKING:
     from isaaclab.envs import ManagerBasedEnv
@@ -608,10 +608,8 @@ def _sum_exponential_clearance_penalty(
 
 def procroom_obstacle_proximity_penalty(
     env: ManagerBasedEnv,
-    collection_name: str = "room_primitives",
     sigma: float = 0.12,
     distance_threshold: float = 0.35,
-    robot_radius: float = ROBOT_HALF_WIDTH,
 ) -> torch.Tensor:
     """Dense ProcRoom penalty for getting too close to scene primitives.
 
@@ -626,10 +624,8 @@ def procroom_obstacle_proximity_penalty(
 
     Args:
         env: The environment instance.
-        collection_name: ProcRoom rigid-object collection name.
         sigma: Exponential falloff distance in meters.
         distance_threshold: Clearance threshold where the penalty becomes zero.
-        robot_radius: Radius of the robot footprint bounding disc in meters.
 
     Returns:
         Aggregated proximity penalty from nearby objects. Shape: (num_envs,)
@@ -637,7 +633,7 @@ def procroom_obstacle_proximity_penalty(
     robot = env.scene["robot"]
     robot_xy = wp.to_torch(robot.data.root_pos_w)[:, :2]
 
-    collection = env.scene[collection_name]
+    collection = env.scene["room_primitives"]
     object_xy = wp.to_torch(collection.data.body_link_pos_w)[:, :, :2]
     object_quat = wp.to_torch(collection.data.body_link_quat_w)
 
@@ -658,16 +654,11 @@ def procroom_obstacle_proximity_penalty(
         object_yaw,
         half_extents_xy,
     )
-    surface_clearance = torch.clamp(point_to_box - robot_radius, min=0.0)
-
-    if hasattr(env, "_proc_room_active_mask"):
-        active_mask = env._proc_room_active_mask
-    else:
-        active_mask = wp.to_torch(collection.data.body_link_pos_w)[:, :, 2] > -5.0
+    surface_clearance = torch.clamp(point_to_box - ROBOT_FRAME_RADIUS, min=0.0)
 
     return _sum_exponential_clearance_penalty(
         surface_clearance,
-        active_mask,
+        env._proc_room_active_mask,
         sigma=sigma,
         distance_threshold=distance_threshold,
     )

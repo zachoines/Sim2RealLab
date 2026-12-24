@@ -31,9 +31,9 @@ if TYPE_CHECKING:
 # Constants
 # ===========================================================================
 
-NUM_WALLS = 20       # 8 long + 8 med + 4 short
-NUM_FURNITURE = 8    # 2 table + 2 shelf + 2 cabinet + 2 couch
-NUM_CLUTTER = 16     # 4 box + 2 cyl + 2 flat + 2 sphere + 2 cone + 2 capsule + 2 tall_cyl
+NUM_WALLS = 20
+NUM_FURNITURE = 8
+NUM_CLUTTER = 16
 NUM_OBJECTS = NUM_WALLS + NUM_FURNITURE + NUM_CLUTTER  # 44
 
 # Slot index ranges (into the 44-object palette)
@@ -44,73 +44,38 @@ WALL_SLOTS = list(range(0, 20))
 FURNITURE_SLOTS = list(range(20, 28))
 CLUTTER_SLOTS = list(range(28, 44))
 
-# Must track the build order in ``build_proc_room_collection_cfg`` and the
-# ``OBJECT_SIZES`` rows.
-FURNITURE_SHELF_SLOTS = list(range(22, 24))
-FURNITURE_CABINET_SLOTS = list(range(24, 26))
 CLUTTER_ORDINARY_SLOTS = list(range(28, 42))
 CLUTTER_TALL_CYL_SLOTS = list(range(42, 44))
 
-# Object sizes (X, Y, Z) for the occupancy raster and the AABB tests
-# Must match the spawner configs in build_proc_room_collection_cfg().
-# Occupancy and the geometric proximity reward read only [:, :2] (XY), so the
-# Z entries here are not load-bearing: in the enclosed room the wall height is
-# authoritative from ``generate_proc_room``'s ``wall_height`` argument and the
-# shelf / cabinet / tall-cylinder heights from its ``tall_object_heights`` map
-# (pose z = height / 2 in both cases) — these Z literals are the open-top default.
-OBJECT_SIZES = torch.tensor([
-    # Walls - long (8)
-    *[(2.0, 0.15, 1.0)] * 8,
-    # Walls - med (8)
-    *[(1.0, 0.15, 1.0)] * 8,
-    # Walls - short (4)
-    *[(0.5, 0.15, 1.0)] * 4,
-    # Furniture - tables (2)
-    *[(0.8, 0.6, 0.4)] * 2,
-    # Furniture - shelves (2)
-    *[(1.2, 0.3, 0.8)] * 2,
-    # Furniture - cabinets (2)
-    *[(0.5, 0.5, 0.6)] * 2,
-    # Furniture - couches (2)
-    *[(1.4, 0.6, 0.35)] * 2,
-    # Clutter - boxes (4)
-    *[(0.3, 0.3, 0.3)] * 4,
-    # Clutter - cylinders (2) - bounding box of r=0.15, h=0.4
-    *[(0.3, 0.3, 0.4)] * 2,
-    # Clutter - flat boxes (2)
-    *[(0.4, 0.4, 0.15)] * 2,
-    # Clutter - spheres (2) - bounding box of r=0.15
-    *[(0.3, 0.3, 0.3)] * 2,
-    # Clutter - cones (2) - bounding box of r=0.12, h=0.35
-    *[(0.24, 0.24, 0.35)] * 2,
-    # Clutter - capsules (2) - bounding box of r=0.1, h=0.4 (total h=0.6)
-    *[(0.2, 0.2, 0.6)] * 2,
-    # Clutter - tall cylinders (2) - bounding box of r=0.1, h=0.7
-    *[(0.2, 0.2, 0.7)] * 2,
-], dtype=torch.float32)  # (44, 3)
+# The palette, one row per kind of object, in the order of the slots above: name, count, size (X, Y, Z) in metres,
+# shape, colour. A round shape's size is its bounding box. Furniture and clutter have to stay under the lowest ceiling
+# surface, 2.15 m.
+PALETTE = (
+    ("wall_long", 8, (2.0, 0.15, 2.7), sim_utils.CuboidCfg, (0.75, 0.75, 0.75)),
+    ("wall_med", 8, (1.0, 0.15, 2.7), sim_utils.CuboidCfg, (0.70, 0.70, 0.72)),
+    ("wall_short", 4, (0.5, 0.15, 2.7), sim_utils.CuboidCfg, (0.65, 0.65, 0.68)),
+    ("furn_table", 2, (0.8, 0.6, 0.4), sim_utils.CuboidCfg, (0.55, 0.35, 0.15)),
+    ("furn_shelf", 2, (1.2, 0.3, 2.0), sim_utils.CuboidCfg, (0.50, 0.30, 0.12)),
+    ("furn_cabinet", 2, (0.5, 0.5, 2.1), sim_utils.CuboidCfg, (0.45, 0.28, 0.10)),
+    ("furn_couch", 2, (1.4, 0.6, 0.35), sim_utils.CuboidCfg, (0.40, 0.25, 0.55)),
+    ("clutter_box", 4, (0.3, 0.3, 0.3), sim_utils.CuboidCfg, (0.6, 0.2, 0.2)),
+    ("clutter_cyl", 2, (0.3, 0.3, 0.4), sim_utils.CylinderCfg, (0.2, 0.5, 0.2)),
+    ("clutter_flat", 2, (0.4, 0.4, 0.15), sim_utils.CuboidCfg, (0.5, 0.5, 0.2)),
+    ("clutter_sphere", 2, (0.3, 0.3, 0.3), sim_utils.SphereCfg, (0.7, 0.4, 0.1)),
+    ("clutter_cone", 2, (0.24, 0.24, 0.35), sim_utils.ConeCfg, (0.8, 0.5, 0.1)),
+    ("clutter_capsule", 2, (0.2, 0.2, 0.6), sim_utils.CapsuleCfg, (0.3, 0.3, 0.6)),
+    ("clutter_tall_cyl", 2, (0.2, 0.2, 1.8), sim_utils.CylinderCfg, (0.4, 0.6, 0.3)),
+)
+
+# Each slot's size (X, Y, Z), and whether its footprint is a disc of radius x / 2 rather than its rectangle at its yaw.
+OBJECT_SIZES = torch.tensor(
+    [size for _, count, size, _, _ in PALETTE for _ in range(count)], dtype=torch.float32
+)  # (44, 3)
+OBJECT_IS_ROUND = torch.tensor(
+    [shape is not sim_utils.CuboidCfg for _, count, _, shape, _ in PALETTE for _ in range(count)]
+)  # (44,)
 
 assert OBJECT_SIZES.shape[0] == NUM_OBJECTS
-
-# Whether each slot's footprint is a disc, of radius ``OBJECT_SIZES`` x / 2, rather than its rectangle at its yaw.
-# Must match the spawner shapes in build_proc_room_collection_cfg().
-OBJECT_IS_ROUND = torch.tensor([
-    *[False] * (NUM_WALLS + NUM_FURNITURE),
-    *[False] * 4,  # Clutter - boxes
-    *[True] * 2,   # Clutter - cylinders
-    *[False] * 2,  # Clutter - flat boxes
-    *[True] * 8,   # Clutter - spheres, cones, capsules, tall cylinders (2 each)
-])  # (44,)
-
-assert OBJECT_IS_ROUND.shape[0] == NUM_OBJECTS
-
-# Category -> the slots a ``tall_object_heights`` map may raise. The palette builds
-# these and the generator poses them from the same map, so the rendered geometry
-# and the pose z cannot desync.
-TALL_OBJECT_SLOTS = {
-    "shelf": FURNITURE_SHELF_SLOTS,
-    "cabinet": FURNITURE_CABINET_SLOTS,
-    "tall_cyl": CLUTTER_TALL_CYL_SLOTS,
-}
 
 # BFS grid parameters
 GRID_RES = 0.1          # meters per cell
@@ -119,10 +84,9 @@ GRID_SIZE = 80           # cells per axis (covers 8m x 8m)
 # from an occupied cell. It covers the robot's half-width over its wheels, 0.226 m ((TRACK_WIDTH + WHEEL_WIDTH) / 2).
 # Keeping farther away where there is room is the policy's to learn.
 PLANNER_CLEARANCE_M = 0.25
-# Robot footprint modeled as a circle, for the proximity reward.
-# 0.28 m is the chassis circumscribing radius (half the 0.432x0.360 footprint
-# diagonal), so a disc of this radius covers the holonomic chassis at any yaw.
-ROBOT_HALF_WIDTH = 0.28  # meters (chassis half-diagonal; rotation-invariant)
+# The disc the proximity reward measures from: about half the diagonal of the bare 0.432 m x 0.360 m frame, so it covers
+# the frame at any yaw. The wheels reach farther, 0.312 m.
+ROBOT_FRAME_RADIUS = 0.28
 MIN_REACHABLE_CELLS = 100
 NUM_SPAWN_POINTS = 200   # per env
 
@@ -169,6 +133,11 @@ CLUTTER_MIN_SEPARATION = 0.3             # clutter / column vs placed clutter
 MID_ROOM_FURNITURE_WALL_CLEARANCE = 0.5
 
 
+def _too_close(x: float, y: float, placed: list[tuple], separation: float) -> bool:
+    """Whether (x, y) is nearer than ``separation``, on both axes, to the centre of a piece in ``placed``."""
+    return any(abs(x - px) < separation and abs(y - py) < separation for px, py, *_ in placed)
+
+
 def _rotated_aabb_half_extents(size_x: float, size_y: float, yaw: float) -> tuple[float, float]:
     """Half-extents of a footprint's axis-aligned bounding box after a yaw.
 
@@ -186,145 +155,36 @@ def _rotated_aabb_half_extents(size_x: float, size_y: float, yaw: float) -> tupl
 # Palette builder (for RigidObjectCollectionCfg)
 # ===========================================================================
 
-def _make_kinematic_cuboid(size: tuple, color: tuple) -> RigidObjectCfg:
-    """Create a kinematic cuboid config."""
-    return RigidObjectCfg(
-        spawn=sim_utils.CuboidCfg(
-            size=size,
-            rigid_props=sim_utils.RigidBodyPropertiesCfg(kinematic_enabled=True),
-            collision_props=sim_utils.CollisionPropertiesCfg(),
-            visual_material=sim_utils.PreviewSurfaceCfg(diffuse_color=color),
-        ),
-        init_state=_PARK_INIT_STATE,
+def _spawner(size: tuple, shape: type, color: tuple) -> sim_utils.ShapeCfg:
+    """A ``PALETTE`` row's kinematic spawner."""
+    x, _, z = size
+    if shape is sim_utils.CuboidCfg:
+        dimensions = {"size": size}
+    elif shape is sim_utils.SphereCfg:
+        dimensions = {"radius": x / 2.0}
+    elif shape is sim_utils.CapsuleCfg:
+        dimensions = {"radius": x / 2.0, "height": round(z - x, 6)}  # without its two half-spheres
+    else:
+        dimensions = {"radius": x / 2.0, "height": z}
+    return shape(
+        **dimensions,
+        rigid_props=sim_utils.RigidBodyPropertiesCfg(kinematic_enabled=True),
+        collision_props=sim_utils.CollisionPropertiesCfg(),
+        visual_material=sim_utils.PreviewSurfaceCfg(diffuse_color=color),
     )
 
 
-def _make_kinematic_cylinder(radius: float, height: float, color: tuple) -> RigidObjectCfg:
-    """Create a kinematic cylinder config."""
-    return RigidObjectCfg(
-        spawn=sim_utils.CylinderCfg(
-            radius=radius,
-            height=height,
-            rigid_props=sim_utils.RigidBodyPropertiesCfg(kinematic_enabled=True),
-            collision_props=sim_utils.CollisionPropertiesCfg(),
-            visual_material=sim_utils.PreviewSurfaceCfg(diffuse_color=color),
-        ),
-        init_state=_PARK_INIT_STATE,
-    )
-
-
-def _make_kinematic_sphere(radius: float, color: tuple) -> RigidObjectCfg:
-    """Create a kinematic sphere config."""
-    return RigidObjectCfg(
-        spawn=sim_utils.SphereCfg(
-            radius=radius,
-            rigid_props=sim_utils.RigidBodyPropertiesCfg(kinematic_enabled=True),
-            collision_props=sim_utils.CollisionPropertiesCfg(),
-            visual_material=sim_utils.PreviewSurfaceCfg(diffuse_color=color),
-        ),
-        init_state=_PARK_INIT_STATE,
-    )
-
-
-def _make_kinematic_cone(radius: float, height: float, color: tuple) -> RigidObjectCfg:
-    """Create a kinematic cone config."""
-    return RigidObjectCfg(
-        spawn=sim_utils.ConeCfg(
-            radius=radius,
-            height=height,
-            rigid_props=sim_utils.RigidBodyPropertiesCfg(kinematic_enabled=True),
-            collision_props=sim_utils.CollisionPropertiesCfg(),
-            visual_material=sim_utils.PreviewSurfaceCfg(diffuse_color=color),
-        ),
-        init_state=_PARK_INIT_STATE,
-    )
-
-
-def _make_kinematic_capsule(radius: float, height: float, color: tuple) -> RigidObjectCfg:
-    """Create a kinematic capsule config."""
-    return RigidObjectCfg(
-        spawn=sim_utils.CapsuleCfg(
-            radius=radius,
-            height=height,
-            rigid_props=sim_utils.RigidBodyPropertiesCfg(kinematic_enabled=True),
-            collision_props=sim_utils.CollisionPropertiesCfg(),
-            visual_material=sim_utils.PreviewSurfaceCfg(diffuse_color=color),
-        ),
-        init_state=_PARK_INIT_STATE,
-    )
-
-
-def build_proc_room_collection_cfg(
-    wall_height: float = 1.0,
-    tall_object_heights: dict[str, float] | None = None,
-) -> dict[str, RigidObjectCfg]:
-    """Build the 44-object palette as a dict for RigidObjectCollectionCfg.
-
-    Each object gets ``prim_path="{ENV_REGEX_NS}/<Name>"`` so Isaac Lab's
-    ``InteractiveScene`` can resolve the per-env regex at scene build time.
-
-    Args:
-        wall_height: Vertical extent of the wall cuboids in meters. The default
-            reproduces the open-top 1.0 m rooms; the enclosed room raises it
-            to enclose the camera's vertical field. The pose-z the generator
-            writes must track this (``wall_height / 2``); see
-            ``generate_proc_room``'s ``wall_height`` argument.
-        tall_object_heights: Optional ``{category: height}`` override for the
-            ``TALL_OBJECT_SLOTS`` categories; absent keys keep the open-top
-            default. The same map must reach ``generate_proc_room`` so the pose
-            z tracks the geometry. ``None`` reproduces the open-top palette.
-
-    Returns:
-        Dict mapping object name → RigidObjectCfg.
-    """
-    heights = tall_object_heights or {}
-    shelf_h = heights.get("shelf", 0.8)
-    cabinet_h = heights.get("cabinet", 0.6)
-    tall_cyl_h = heights.get("tall_cyl", 0.7)
-
-    objects = {}
-
-    # --- Walls ---
-    for i in range(8):
-        objects[f"wall_long_{i}"] = _make_kinematic_cuboid((2.0, 0.15, wall_height), (0.75, 0.75, 0.75))
-    for i in range(8):
-        objects[f"wall_med_{i}"] = _make_kinematic_cuboid((1.0, 0.15, wall_height), (0.70, 0.70, 0.72))
-    for i in range(4):
-        objects[f"wall_short_{i}"] = _make_kinematic_cuboid((0.5, 0.15, wall_height), (0.65, 0.65, 0.68))
-
-    # --- Furniture ---
-    for i in range(2):
-        objects[f"furn_table_{i}"] = _make_kinematic_cuboid((0.8, 0.6, 0.4), (0.55, 0.35, 0.15))
-    for i in range(2):
-        objects[f"furn_shelf_{i}"] = _make_kinematic_cuboid((1.2, 0.3, shelf_h), (0.50, 0.30, 0.12))
-    for i in range(2):
-        objects[f"furn_cabinet_{i}"] = _make_kinematic_cuboid((0.5, 0.5, cabinet_h), (0.45, 0.28, 0.10))
-    for i in range(2):
-        objects[f"furn_couch_{i}"] = _make_kinematic_cuboid((1.4, 0.6, 0.35), (0.40, 0.25, 0.55))
-
-    # --- Clutter ---
-    for i in range(4):
-        objects[f"clutter_box_{i}"] = _make_kinematic_cuboid((0.3, 0.3, 0.3), (0.6, 0.2, 0.2))
-    for i in range(2):
-        objects[f"clutter_cyl_{i}"] = _make_kinematic_cylinder(0.15, 0.4, (0.2, 0.5, 0.2))
-    for i in range(2):
-        objects[f"clutter_flat_{i}"] = _make_kinematic_cuboid((0.4, 0.4, 0.15), (0.5, 0.5, 0.2))
-    for i in range(2):
-        objects[f"clutter_sphere_{i}"] = _make_kinematic_sphere(0.15, (0.7, 0.4, 0.1))
-    for i in range(2):
-        objects[f"clutter_cone_{i}"] = _make_kinematic_cone(0.12, 0.35, (0.8, 0.5, 0.1))
-    for i in range(2):
-        objects[f"clutter_capsule_{i}"] = _make_kinematic_capsule(0.1, 0.4, (0.3, 0.3, 0.6))
-    for i in range(2):
-        objects[f"clutter_tall_cyl_{i}"] = _make_kinematic_cylinder(0.1, tall_cyl_h, (0.4, 0.6, 0.3))
-
-    assert len(objects) == NUM_OBJECTS
-
-    # Set prim_path on each object using its dict key as the USD leaf name
-    for name, cfg in objects.items():
-        cfg.prim_path = f"{{ENV_REGEX_NS}}/{name}"
-
-    return objects
+def build_proc_room_collection_cfg() -> dict[str, RigidObjectCfg]:
+    """The palette's objects by name, in slot order, for a ``RigidObjectCollectionCfg``."""
+    return {
+        f"{name}_{i}": RigidObjectCfg(
+            prim_path=f"{{ENV_REGEX_NS}}/{name}_{i}",
+            spawn=_spawner(size, shape, color),
+            init_state=_PARK_INIT_STATE,
+        )
+        for name, count, size, shape, color in PALETTE
+        for i in range(count)
+    }
 
 
 # ===========================================================================
@@ -712,7 +572,6 @@ def _pack_wall_segments(
 def _pose_ceiling_surface(
     env: ManagerBasedEnv,
     env_ids: torch.Tensor,
-    entity_name: str,
     p_ceil: float,
     height_range: tuple[float, float],
     device: torch.device,
@@ -728,7 +587,7 @@ def _pose_ceiling_surface(
     mixture rather than always under a ceiling.
     """
     B = len(env_ids)
-    ceiling = env.scene[entity_name]
+    ceiling = env.scene["ceiling"]
     env_origins = env.scene.env_origins[env_ids]  # (B, 3)
 
     has_ceil = torch.rand(B, device=device) < p_ceil
@@ -746,18 +605,14 @@ def _pose_ceiling_surface(
 def generate_proc_room(
     env: ManagerBasedEnv,
     env_ids: torch.Tensor,
-    collection_name: str = "room_primitives",
-    wall_height: float = 1.0,
-    door_width_max: float = 1.2,
-    span_max: float = 7.0,
-    max_span_sum: float | None = None,
-    clutter_wall_bias_prob: float = 0.0,
-    column_prob: float = 0.0,
-    mid_room_furniture_prob: float = 0.0,
-    ceiling_entity_name: str | None = None,
-    p_ceil: float = 0.0,
-    ceiling_height_range: tuple[float, float] = (2.2, 2.9),
-    tall_object_heights: dict[str, float] | None = None,
+    door_width_max: float,
+    span_max: float,
+    max_span_sum: float,
+    clutter_wall_bias_prob: float,
+    column_prob: float,
+    mid_room_furniture_prob: float,
+    p_ceil: float,
+    ceiling_height_range: tuple[float, float],
     health_sink: dict | None = None,
 ) -> None:
     """Generate procedural rooms for specified environments.
@@ -768,13 +623,10 @@ def generate_proc_room(
     Args:
         env: The environment instance.
         env_ids: Indices of environments to regenerate rooms for.
-        collection_name: Scene entity name for the RigidObjectCollectionCfg.
-        wall_height: Wall vertical extent; the wall pose-z is ``wall_height / 2``.
-            Must match the ``wall_height`` the palette was built with.
         door_width_max: Upper bound of the doorway width sampler ``U[0.8, x]``.
         span_max: Upper bound of the per-axis room span sampler ``U[4.0, x]``.
-        max_span_sum: When set, caps ``room_w + room_h`` (proportional shrink) so
-            the wall-segment budget can seal the perimeter under tall walls.
+        max_span_sum: Cap on ``room_w + room_h``, above which both shrink equally,
+            so that the wall segments can close the perimeter.
         clutter_wall_bias_prob: Per-episode probability of the perimeter-biased
             clutter placement law (large objects near walls, floor center open)
             instead of the uniform interior scatter.
@@ -784,21 +636,11 @@ def generate_proc_room(
         mid_room_furniture_prob: Probability per furniture piece that it is
             attempted mid-room, at a uniform random yaw, instead of flush against
             a wall.
-        ceiling_entity_name: Scene entity name of the standalone ceiling surface
-            (outside the collection). When set, the surface is posed per env.
-        p_ceil: Per-episode probability the ceiling surface is present.
+        p_ceil: Per-episode probability the room has a ceiling.
         ceiling_height_range: Per-episode ceiling height sampler ``U[lo, hi]``.
-        tall_object_heights: Optional ``{category: height}`` override for the
-            ``TALL_OBJECT_SLOTS`` categories; their pose z becomes ``height / 2``
-            instead of the ``OBJECT_SIZES`` default. Must match the map the
-            palette was built with. ``None`` keeps every slot at its
-            ``OBJECT_SIZES`` height.
         health_sink: When given, a dict the generator fills with this call's
             placement, park, BFS and seed-relocation counters, for tests and
             offline checks.
-
-    The enclosed room's arguments all default to the open-top, uniform-scatter
-    behavior, so a call without them builds the open-top room.
     """
     B = len(env_ids)
     if B == 0:
@@ -806,17 +648,10 @@ def generate_proc_room(
 
     device = env.device
     sizes = OBJECT_SIZES.to(device)
-    wall_z = wall_height / 2.0
 
     n_column_phases = 0
 
-    # Floor-standing pose z (base on the floor). Walls are posed from ``wall_z``
-    # below, not this vector.
-    object_z = sizes[:, 2] / 2.0  # (N,)
-    if tall_object_heights is not None:
-        for key, slots in TALL_OBJECT_SLOTS.items():
-            if key in tall_object_heights:
-                object_z[list(slots)] = tall_object_heights[key] / 2.0
+    object_z = sizes[:, 2] / 2.0  # (N,): every object stands on the floor
 
     difficulty = env._proc_room_difficulty[env_ids]
 
@@ -824,13 +659,12 @@ def generate_proc_room(
     span_range = span_max - 4.0
     room_w = torch.rand(B, device=device) * span_range + 4.0  # [4, span_max]
     room_h = torch.rand(B, device=device) * span_range + 4.0  # [4, span_max]
-    if max_span_sum is not None:
-        # Keep the perimeter within the wall-segment budget: shrink both axes
-        # equally when their sum exceeds what the walls can seal (tall enclosed
-        # walls turn any pack-gap into a floor-to-ceiling far-clamp slit).
-        excess = (room_w + room_h - max_span_sum).clamp(min=0.0)
-        room_w = room_w - 0.5 * excess
-        room_h = room_h - 0.5 * excess
+    # Keep the perimeter within the wall-segment budget: shrink both axes
+    # equally when their sum exceeds what the walls can seal (any pack-gap is a
+    # floor-to-ceiling far-clamp slit).
+    excess = (room_w + room_h - max_span_sum).clamp(min=0.0)
+    room_w = room_w - 0.5 * excess
+    room_h = room_h - 0.5 * excess
 
     # Initialize poses: all parked
     poses = torch.zeros(B, NUM_OBJECTS, 7, device=device)
@@ -859,80 +693,31 @@ def generate_proc_room(
         # Build 4 walls: N(top), S(bottom), E(right), W(left)
         # Convention: room spans [-w/2, w/2] x [-h/2, h/2]
         sides = [
-            # (start_x, start_y, end_x, end_y, is_horizontal)
-            (-w / 2, h / 2, w / 2, h / 2, True),     # N
-            (-w / 2, -h / 2, w / 2, -h / 2, True),   # S
-            (w / 2, -h / 2, w / 2, h / 2, False),     # E
-            (-w / 2, -h / 2, -w / 2, h / 2, False),   # W
+            # (start_x, start_y, is_horizontal)
+            (-w / 2, h / 2, True),    # N
+            (-w / 2, -h / 2, True),   # S
+            (w / 2, -h / 2, False),   # E
+            (-w / 2, -h / 2, False),  # W
         ]
-
-        for side_idx, (sx, sy, ex, ey, is_horiz) in enumerate(sides):
+        for side_idx, (sx, sy, is_horiz) in enumerate(sides):
             wall_length = w if is_horiz else h
-
+            stretches = [(0.0, wall_length)]  # (start along the side, length)
             if side_idx == door_side:
-                # Split wall around doorway
                 door_center = door_pos * (wall_length - door_width - 0.5) + door_width / 2 + 0.25
-                left_len = door_center - door_width / 2
-                right_len = wall_length - door_center - door_width / 2
-
-                left_segs = _pack_wall_segments(left_len, long_avail, med_avail, short_avail)
-                right_segs = _pack_wall_segments(right_len, long_avail, med_avail, short_avail)
-
-                # Place left segments
-                cursor = 0.0
-                for slot, seg_len in left_segs:
+                stretches = [
+                    (0.0, door_center - door_width / 2),
+                    (door_center + door_width / 2, wall_length - door_center - door_width / 2),
+                ]
+            for cursor, length in stretches:
+                for slot, seg_len in _pack_wall_segments(length, long_avail, med_avail, short_avail):
                     if is_horiz:
-                        px = sx + cursor + seg_len / 2
-                        py = sy
-                        yaw = 0.0
+                        px, py, yaw = sx + cursor + seg_len / 2, sy, 0.0
                     else:
-                        px = sx
-                        py = sy + cursor + seg_len / 2
-                        yaw = math.pi / 2
+                        px, py, yaw = sx, sy + cursor + seg_len / 2, math.pi / 2
                     poses[b_idx, slot, 0] = px
                     poses[b_idx, slot, 1] = py
-                    poses[b_idx, slot, 2] = wall_z  # wall_height/2
-                    q = _yaw_to_quat(torch.tensor(yaw, device=device))
-                    poses[b_idx, slot, 3:7] = q
-                    active_mask[b_idx, slot] = True
-                    cursor += seg_len
-
-                # Place right segments (start after doorway gap)
-                cursor = door_center + door_width / 2
-                for slot, seg_len in right_segs:
-                    if is_horiz:
-                        px = sx + cursor + seg_len / 2
-                        py = sy
-                        yaw = 0.0
-                    else:
-                        px = sx
-                        py = sy + cursor + seg_len / 2
-                        yaw = math.pi / 2
-                    poses[b_idx, slot, 0] = px
-                    poses[b_idx, slot, 1] = py
-                    poses[b_idx, slot, 2] = wall_z
-                    q = _yaw_to_quat(torch.tensor(yaw, device=device))
-                    poses[b_idx, slot, 3:7] = q
-                    active_mask[b_idx, slot] = True
-                    cursor += seg_len
-            else:
-                # Full wall (no doorway)
-                segs = _pack_wall_segments(wall_length, long_avail, med_avail, short_avail)
-                cursor = 0.0
-                for slot, seg_len in segs:
-                    if is_horiz:
-                        px = sx + cursor + seg_len / 2
-                        py = sy
-                        yaw = 0.0
-                    else:
-                        px = sx
-                        py = sy + cursor + seg_len / 2
-                        yaw = math.pi / 2
-                    poses[b_idx, slot, 0] = px
-                    poses[b_idx, slot, 1] = py
-                    poses[b_idx, slot, 2] = wall_z
-                    q = _yaw_to_quat(torch.tensor(yaw, device=device))
-                    poses[b_idx, slot, 3:7] = q
+                    poses[b_idx, slot, 2] = object_z[slot].item()
+                    poses[b_idx, slot, 3:7] = _yaw_to_quat(torch.tensor(yaw, device=device))
                     active_mask[b_idx, slot] = True
                     cursor += seg_len
 
@@ -1027,20 +812,8 @@ def generate_proc_room(
                     cx_ = radius * math.cos(theta)
                     cy_ = radius * math.sin(theta)
 
-                    too_close = False
-                    for pfx, pfy, *_ in placed_furn:
-                        if (abs(cx_ - pfx) < CLUTTER_FURNITURE_MIN_SEPARATION
-                            and abs(cy_ - pfy) < CLUTTER_FURNITURE_MIN_SEPARATION):
-                            too_close = True
-                            break
-                    if too_close:
-                        continue
-                    for pcx, pcy in placed_clutter_xy:
-                        if (abs(cx_ - pcx) < CLUTTER_MIN_SEPARATION
-                                and abs(cy_ - pcy) < CLUTTER_MIN_SEPARATION):
-                            too_close = True
-                            break
-                    if too_close:
+                    if (_too_close(cx_, cy_, placed_furn, CLUTTER_FURNITURE_MIN_SEPARATION)
+                            or _too_close(cx_, cy_, placed_clutter_xy, CLUTTER_MIN_SEPARATION)):
                         continue
 
                     cyaw = torch.rand(1, device=device).item() * 2.0 * math.pi - math.pi
@@ -1078,23 +851,8 @@ def generate_proc_room(
                     cx_ = (torch.rand(1, device=device).item() - 0.5) * (w - 2 * inset)
                     cy_ = (torch.rand(1, device=device).item() - 0.5) * (h - 2 * inset)
 
-                # Min distance from furniture
-                too_close = False
-                for pfx, pfy, *_ in placed_furn:
-                    if (abs(cx_ - pfx) < CLUTTER_FURNITURE_MIN_SEPARATION
-                            and abs(cy_ - pfy) < CLUTTER_FURNITURE_MIN_SEPARATION):
-                        too_close = True
-                        break
-                if too_close:
-                    continue
-
-                # Min distance from other clutter
-                for pcx, pcy in placed_clutter_xy:
-                    if (abs(cx_ - pcx) < CLUTTER_MIN_SEPARATION
-                            and abs(cy_ - pcy) < CLUTTER_MIN_SEPARATION):
-                        too_close = True
-                        break
-                if too_close:
+                if (_too_close(cx_, cy_, placed_furn, CLUTTER_FURNITURE_MIN_SEPARATION)
+                        or _too_close(cx_, cy_, placed_clutter_xy, CLUTTER_MIN_SEPARATION)):
                     continue
 
                 cyaw = torch.rand(1, device=device).item() * 2.0 * math.pi - math.pi
@@ -1232,12 +990,8 @@ def generate_proc_room(
     poses[:, :, 2] += env_origins[:, 2:3]
 
     # Write all 44 objects in one batched call
-    collection = env.scene[collection_name]
+    collection = env.scene["room_primitives"]
     all_object_ids = torch.arange(NUM_OBJECTS, device=device)
     collection.write_body_link_pose_to_sim_index(body_poses=poses, env_ids=env_ids, body_ids=all_object_ids)
 
-    # Ceiling: pose the standalone ceiling surface (outside the collection).
-    if ceiling_entity_name is not None:
-        _pose_ceiling_surface(
-            env, env_ids, ceiling_entity_name, p_ceil, ceiling_height_range, device
-        )
+    _pose_ceiling_surface(env, env_ids, p_ceil, ceiling_height_range, device)

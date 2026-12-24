@@ -165,10 +165,12 @@ def path_statistics(
     grid_res: float,
     grid_origin_xy: tuple[float, float],
     inflation_radius_m: float,
+    clearance_m: float | None = None,
     discretization_m: float = 0.05,
     group: str = "",
 ) -> PathStats:
-    """Plan one path and measure it. Planner exceptions propagate."""
+    """Plan one path, under ``clearance_m`` if the source plans under one, and measure it. Planner exceptions
+    propagate."""
     path = plan_path(
         np.asarray(start_xy, dtype=np.float64),
         np.asarray(goal_xy, dtype=np.float64),
@@ -176,6 +178,8 @@ def path_statistics(
         grid_res=grid_res,
         grid_origin_xy=grid_origin_xy,
         discretization_m=discretization_m,
+        occupancy=occupancy,
+        clearance_m=clearance_m,
     )
     density, tort, arc, straight = turn_density(path)
     clearance = waypoint_clearance(
@@ -230,6 +234,7 @@ def plan_over_pairs(
     grid_res: float,
     grid_origin_xy: tuple[float, float],
     inflation_radius_m: float,
+    clearance_m: float | None = None,
     discretization_m: float = 0.05,
     group: str = "",
 ) -> tuple[list[PathStats], dict[str, int]]:
@@ -256,6 +261,7 @@ def plan_over_pairs(
                     grid_res=grid_res,
                     grid_origin_xy=grid_origin_xy,
                     inflation_radius_m=inflation_radius_m,
+                    clearance_m=clearance_m,
                     discretization_m=discretization_m,
                     group=group,
                 )

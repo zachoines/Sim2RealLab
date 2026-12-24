@@ -5,8 +5,7 @@
 
 Pins absolute values: one digest per case of the generator's output and its RNG stream position, driven with the
 arguments of the enclosed room's ``generate_room`` term. The frozen manager hashes see those arguments but not the
-code that consumes them, and the vanilla guard drives the generator at its defaults, where the enclosure, the
-ceiling, the wall-biased clutter, the robot spawn pool and the placement phases never run.
+code that consumes them.
 
 A diff is a change to the enclosed room, not a test to update.
 

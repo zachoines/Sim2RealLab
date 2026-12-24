@@ -172,7 +172,7 @@ def test_perturbation_is_bounded_and_stays_free():
     noise_std = 0.025
     rng = np.random.default_rng(7)
     noised = perturb_waypoints(
-        path, noise_std, free, grid_res=RES, grid_origin_xy=ORIGIN, rng=rng,
+        path, noise_std, free, grid_res=RES, grid_origin_xy=ORIGIN, occupancy=~free, clearance_m=0.01, rng=rng,
     )
     # Endpoints exact.
     np.testing.assert_allclose(noised[0], path[0], atol=1e-6)
@@ -191,14 +191,14 @@ def test_zero_noise_is_identity():
         grid_res=RES, grid_origin_xy=ORIGIN, discretization_m=SPACING,
     )
     out = perturb_waypoints(
-        path, 0.0, free, grid_res=RES, grid_origin_xy=ORIGIN,
+        path, 0.0, free, grid_res=RES, grid_origin_xy=ORIGIN, occupancy=~free, clearance_m=0.01,
         rng=np.random.default_rng(0),
     )
     np.testing.assert_array_equal(out, path)
 
 
 # ---------------------------------------------------------------------------
-# The optional clearance
+# The clearance
 # ---------------------------------------------------------------------------
 
 CLEARANCE = 0.25
@@ -227,28 +227,26 @@ def _distance_to_occupied(points: np.ndarray, occupied: np.ndarray) -> np.ndarra
     return np.hypot(gap[..., 0], gap[..., 1]).min(axis=1)
 
 
-def _clearance_paths(with_clearance: bool, seeds=range(12)):
+def _clearance_paths(clearance_m: float, seeds=range(12)):
     """Planned and noised paths across cluttered grids, with the occupied grid of each."""
-    extra = {}
     for seed in seeds:
         occupied, free = _cluttered_grid(seed)
-        if with_clearance:
-            extra = {"occupancy": occupied, "clearance_m": CLEARANCE}
-        grid = dict(grid_res=RES, grid_origin_xy=ORIGIN, **extra)
+        grid = dict(grid_res=RES, grid_origin_xy=ORIGIN, occupancy=occupied, clearance_m=clearance_m)
         path = plan_path(np.array([-3.05, -3.05]), np.array([2.95, 2.95]), free, discretization_m=SPACING, **grid)
         yield path, perturb_waypoints(path, 0.025, free, rng=np.random.default_rng(seed), **grid), occupied
 
 
 def test_a_clearance_holds_on_the_planned_and_the_noised_path():
     """Half-cell samples keep it exactly; the waypoints between them, within the 1.3 mm a straight stretch can lose;
-    a waypoint the noise moves, exactly. Without the clearance the same grids give nearer paths."""
+    a waypoint the noise moves, exactly. On the same grids, a clearance that every point of a free cell has anyway gives
+    nearer paths."""
     planned, moved, without = [], [], []
-    for path, noised, occupied in _clearance_paths(True):
+    for path, noised, occupied in _clearance_paths(CLEARANCE):
         planned.append(_distance_to_occupied(path, occupied).min())
         shifted = (noised != path).any(axis=1)
         assert shifted.any()
         moved.append(_distance_to_occupied(noised[shifted], occupied).min())
-    for path, noised, occupied in _clearance_paths(False):
+    for path, noised, occupied in _clearance_paths(0.1):
         without.append((_distance_to_occupied(path, occupied).min(), _distance_to_occupied(noised, occupied).min()))
     assert min(planned) >= CLEARANCE - 0.0013
     assert min(moved) >= CLEARANCE - 1.1e-6
@@ -289,8 +287,8 @@ def test_a_shift_is_scaled_back_not_dropped():
     for off, seed in ((0.0, 11), (0.01, 11), (0.01, 12), (0.01, 13)):
         x = np.arange(-2.0, 2.0 + 1e-9, SPACING)
         path = np.stack([x, np.full_like(x, -CLEARANCE - off)], axis=1).astype(np.float32)
-        full = perturb_waypoints(path, 0.025, np.ones_like(free), grid_res=RES, grid_origin_xy=ORIGIN,
-                                 rng=np.random.default_rng(seed))
+        full = perturb_waypoints(path, 0.025, np.ones_like(free), rng=np.random.default_rng(seed),
+                                 **grid | {"occupancy": np.zeros_like(free)})
         got = perturb_waypoints(path, 0.025, free, rng=np.random.default_rng(seed), **grid)
         shift, kept = (full - path)[1:-1], (got - path)[1:-1]
         assert (got[1:-1, 1] <= -CLEARANCE + 1.1e-6).all()
@@ -303,19 +301,6 @@ def test_a_shift_is_scaled_back_not_dropped():
         np.testing.assert_allclose(part[~away], fits[~away], atol=1e-3)
         partial += int(((part > 0.0) & (part < 1.0)).sum())
     assert partial > 0
-
-
-def test_the_clearance_draws_no_extra_noise():
-    """The random stream is at the same place after the noise step with and without it."""
-    after = []
-    for extra in ({}, {"clearance_m": CLEARANCE}):
-        occupied, free = _cluttered_grid(5)
-        extra = {"occupancy": occupied, **extra} if extra else {}
-        x = np.arange(0.0, 1.0, SPACING)
-        rng = np.random.default_rng(2)
-        perturb_waypoints(np.stack([x, x], axis=1), 0.025, free, grid_res=RES, grid_origin_xy=ORIGIN, rng=rng, **extra)
-        after.append(rng.random(4))
-    np.testing.assert_array_equal(*after)
 
 
 def test_a_start_inside_the_clearance_can_leave():
@@ -334,13 +319,11 @@ def test_a_start_inside_the_clearance_can_leave():
 
 
 @pytest.mark.parametrize("extra", (
-    {"occupancy": np.zeros((GRID, GRID), dtype=bool)}, {"clearance_m": CLEARANCE},
+    {"clearance_m": CLEARANCE},
     {"occupancy": np.zeros((GRID, GRID - 1), dtype=bool), "clearance_m": CLEARANCE},
     {"occupancy": np.zeros((GRID, GRID), dtype=bool), "clearance_m": 0.0},
 ))
-def test_a_partial_or_mismatched_clearance_is_refused(extra):
+def test_a_zero_clearance_or_one_without_its_grid_is_refused(extra):
     grid = dict(grid_res=RES, grid_origin_xy=ORIGIN, **extra)
     with pytest.raises(ValueError):
         plan_path(np.array([-1.0, 0.0]), np.array([1.0, 0.0]), _open_grid(), **grid)
-    with pytest.raises(ValueError):
-        perturb_waypoints(np.zeros((5, 2)), 0.025, _open_grid(), rng=np.random.default_rng(0), **grid)

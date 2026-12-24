@@ -1,22 +1,21 @@
 # Copyright (c) 2025, Strafer Lab Project
 # SPDX-License-Identifier: BSD-3-Clause
 
-"""Spawn-pool clearance for the enclosed room's generator path.
+"""Spawn-pool clearance of the generator's rooms.
 
 The pool the robot reset draws from must never offer a start pose already in
 contact range: reset yaw is drawn independently of the spawn point, so a
 candidate closer than the robot's own footprint radius is a collision at some
 yaws, and the episode opens with an error the policy could not have avoided.
 
-The threshold is ``ROBOT_HALF_WIDTH``, the radius the generator's own
-inflation is sized from. That is the bare frame's half-diagonal; the wheels
-are wider than the frame, so the real robot circumscribes larger and this
-floor is the generous one.
+The threshold is ``ROBOT_HALF_WIDTH``, the bare frame's half-diagonal; the
+wheels are wider than the frame, so the real robot circumscribes larger and
+this floor is the generous one.
 
-The shared pool does *not* deliver that: its cells keep only the enclosed
-room's planner clearance, 0.25 m, which is sized for a robot already driving
-along a path. Only the extra erosion the enclosed room's arguments apply closes
-the gap, and the gap it closes is measured here rather than assumed.
+The shared pool does *not* deliver that: its cells keep only the planner's
+clearance, 0.25 m, which is sized for a robot already driving along a path.
+Only the extra erosion of the robot's own pool closes the gap, and the gap it
+closes is measured here rather than assumed.
 
 No Kit, no GPU. Run with the pure-Python lab tests.
 """
@@ -161,6 +160,12 @@ def test_enclosed_spawn_pool_never_offers_a_contact_start(enclosed):
 
 def test_enclosed_spawn_pool_clears_walls_too(enclosed):
     assert float(enclosed["wall"].min()) >= _proc_room.ROBOT_HALF_WIDTH
+
+
+def test_the_open_top_pool_never_offers_a_contact_start():
+    """With the generator's defaults, at the level the camera-free tasks train at."""
+    clearances = _pool_clearances({}, (7, 7), range(_proc_room.NUM_OBJECTS))
+    assert float(clearances.min()) >= _proc_room.ROBOT_HALF_WIDTH
 
 
 def test_the_shared_pool_alone_does_not_deliver_the_floor(enclosed):

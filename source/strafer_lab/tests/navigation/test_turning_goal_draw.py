@@ -8,15 +8,13 @@ an env stand-in holding real enclosed rooms (the depth stacks' generator argumen
 A frozen digest pins the base draw's output and both random streams on those rooms. It hashes only what is exact on
 every CPU kernel family (the paths, goals, turning, lookahead and stream positions, not the float32 arc or command), and
 it also pins the rooms themselves and the planner: a diff is a change to the draw, the enclosed room or the planner,
-not a test to update. The base command sets no clearance, so its rooms leave the placement's clearance and true
-footprints unset; a second digest pins the enclosed room's own command on its own rooms, with both.
+not a test to update. A second digest pins the enclosed room's own command.
 
 No Kit, no GPU. Run with the pure-Python lab tests.
 """
 from __future__ import annotations
 
 import copy
-import dataclasses
 import hashlib
 import math
 from types import SimpleNamespace
@@ -38,6 +36,7 @@ from strafer_lab.tasks.navigation.mdp.commands import (
     TurningGoalSubgoalCommand,
     TurningGoalSubgoalCommandCfg,
 )
+from strafer_lab.tasks.navigation.mdp.proc_room import PLANNER_CLEARANCE_M
 from strafer_lab.tasks.navigation.path_planner import PathPlanningError, plan_path, total_turning
 
 _NUM_ENVS = 16
@@ -74,15 +73,11 @@ def _env(seed, num_envs=_NUM_ENVS):
     return env, root
 
 
-def _new_rooms(env, root, as_shipped=False, ids=None):
+def _new_rooms(env, root, ids=None):
     """Generate the envs' rooms (every env's by default) with the enclosed arguments and put each robot on a point of
-    its robot pool. Unless ``as_shipped``, the placement's clearance and true footprints are unset, as a command
-    without a clearance needs."""
+    its robot pool."""
     ids = torch.arange(env.num_envs) if ids is None else torch.tensor(ids)
-    params = dict(_env_cfg._GENERATE_PROC_ROOM_ENCLOSED.params)
-    if not as_shipped:
-        params["placement"] = dataclasses.replace(params["placement"], true_footprints=False, clearance_m=None)
-    _proc_room.generate_proc_room(env, ids, **params)
+    _proc_room.generate_proc_room(env, ids, **dict(_env_cfg._GENERATE_PROC_ROOM_ENCLOSED.params))
     pick = (torch.rand(len(ids)) * env._proc_room_robot_spawn_count[ids].clamp(min=1).float()).long()
     root[ids, :2] = env._proc_room_robot_spawn_pts[ids, pick] + env.scene.env_origins[ids, :2]
 
@@ -98,13 +93,13 @@ def _feed(h, t):
     h.update(c.numpy().tobytes())
 
 
-def _draw_digest(cfg, seed, as_shipped=False):
+def _draw_digest(cfg, seed):
     """The command's reset output over ``_RESETS`` resets of fresh rooms, and both random streams' positions after."""
     env, root = _env(seed)
     term = cfg.class_type(cfg, env)
     h = hashlib.sha256()
     for _ in range(_RESETS):
-        _new_rooms(env, root, as_shipped)
+        _new_rooms(env, root)
         term.reset(env_ids=list(range(env.num_envs)))
         cursor = term.path_cursor
         for t in (cursor.paths, cursor.path_len, term._goal_local, term._path_fallback, term._path_turning,
@@ -116,8 +111,8 @@ def _draw_digest(cfg, seed, as_shipped=False):
 
 
 _DRAW_GOLDEN = {
-    20261221: "9a182bc3601d46a9e55338c8550322a0280a8706cb8cce73982c736d25a3c2ee",
-    20261222: "0e060e4baa0f364758a372d70472501ec6853c434c91090022d0c77d1e70aee9",
+    20261221: "893d10b92c6dc7ff8d476b97d5fb4b58624a8950929bb190c6900f12cb867819",
+    20261222: "bea57a6906a031a954b135b53e9dd45f58b373dfb58886f452c6e8866750d854",
 }
 
 
@@ -132,7 +127,7 @@ def test_the_base_draw_tries_at_most_its_attempts_in_order_and_falls_back_to_the
     them, and returns no path with the last candidate it tried as the goal."""
     calls = []
 
-    def no_plan(start, goal, free_grid, **kwargs):
+    def no_plan(start, goal, **kwargs):
         calls.append(tuple(goal))
         raise _commands.PathPlanningError("no path")
 
@@ -141,7 +136,7 @@ def test_the_base_draw_tries_at_most_its_attempts_in_order_and_falls_back_to_the
     term = SubgoalCommand(_cfg(), env)
     candidates = np.arange(2.0 * pool).reshape(pool, 2)
     shuffled = np.arange(pool)[::-1].copy()
-    path, goal = term._plan_goal(np.zeros(2), candidates, shuffled, np.ones((80, 80), dtype=bool))
+    path, goal = term._plan_goal(np.zeros(2), candidates, shuffled, room={})
     tried = shuffled[: term.cfg.max_goal_attempts]
     assert calls == [tuple(candidates[i]) for i in tried]
     assert path is None and np.array_equal(goal, candidates[tried[-1]])
@@ -162,10 +157,10 @@ def test_the_turning_draw_unset_or_at_zero_is_the_base_draw(seed, fields):
 class _Spy(TurningGoalSubgoalCommand):
     """Records each goal draw's inputs and result, and the numpy stream's state before and after it."""
 
-    def _plan_goal(self, start, candidates, shuffled, free_grid):
+    def _plan_goal(self, start, candidates, shuffled, room):
         before = copy.deepcopy(self._np_rng.bit_generator.state)
-        path, goal = super()._plan_goal(start, candidates, shuffled, free_grid)
-        self.draws.append((start.copy(), candidates.copy(), shuffled.copy(), free_grid.copy(), path, goal.copy()))
+        path, goal = super()._plan_goal(start, candidates, shuffled, room)
+        self.draws.append((start.copy(), candidates.copy(), shuffled.copy(), room, path, goal.copy()))
         self.states.append((before, copy.deepcopy(self._np_rng.bit_generator.state)))
         return path, goal
 
@@ -181,11 +176,10 @@ def _spied(prob, candidates, seed=20261223, resets=2):
     return term
 
 
-def _independent_turning(start, goal, free_grid, max_points):
+def _independent_turning(start, goal, room, max_points):
     """The planned path's turning, planned here rather than by the command; None when it does not plan."""
     try:
-        path = plan_path(start, goal, free_grid, grid_res=GRID_RES, grid_origin_xy=_PROC_ROOM_GRID_ORIGIN,
-                         discretization_m=0.05)
+        path = plan_path(start, goal, discretization_m=0.05, **room)
     except PathPlanningError:
         return None, None
     return total_turning(path[:max_points]), path
@@ -195,8 +189,8 @@ def test_at_one_the_goal_is_the_most_turning_of_the_first_k_candidates():
     k = 6
     term = _spied(1.0, k)
     assert len(term.draws) == 2 * _NUM_ENVS
-    for start, candidates, shuffled, free_grid, path, goal in term.draws:
-        planned = [_independent_turning(start, candidates[i], free_grid, term.cfg.max_path_points) + (i,)
+    for start, candidates, shuffled, room, path, goal in term.draws:
+        planned = [_independent_turning(start, candidates[i], room, term.cfg.max_path_points) + (i,)
                    for i in shuffled[:k]]
         planned = [p for p in planned if p[0] is not None]
         assert planned, "a draw with no plannable candidate: the test shows nothing"
@@ -224,8 +218,8 @@ def test_the_coin_draws_the_turning_goal_at_its_probability(monkeypatch):
     assert n == 20 * _NUM_ENVS
     # Every draw's first two candidates include one that plans, so no coin's heads fell back to the base draw (which
     # would count it as tails).
-    for start, candidates, shuffled, free_grid, _, _ in term.draws:
-        assert any(_independent_turning(start, candidates[i], free_grid, term.cfg.max_path_points)[0] is not None
+    for start, candidates, shuffled, room, _, _ in term.draws:
+        assert any(_independent_turning(start, candidates[i], room, term.cfg.max_path_points)[0] is not None
                    for i in shuffled[:2])
     # Each draw takes exactly one number from the stream: the coin.
     for before, after in term.states:
@@ -273,18 +267,19 @@ def test_with_no_plannable_candidate_the_turning_draw_falls_back_to_the_base_dra
     free = np.ones((_proc_room.GRID_SIZE, _proc_room.GRID_SIZE), dtype=bool)
     free[38:42, :] = False
     free[:, 38:42] = False
+    room = {"free_space": free, "grid_res": GRID_RES, "grid_origin_xy": _PROC_ROOM_GRID_ORIGIN}
     start = np.array([-2.0, -2.0])
     candidates = np.array([[2.0, 2.0], [2.5, 2.5], [-2.0, -3.0], [-3.0, -2.0]])
     shuffled = np.array([0, 1, 2, 3])
-    path, goal = term._plan_goal(start, candidates, shuffled, free)
-    base_path, base_goal = SubgoalCommand._plan_goal(term, start, candidates, shuffled, free)
+    path, goal = term._plan_goal(start, candidates, shuffled, room)
+    base_path, base_goal = SubgoalCommand._plan_goal(term, start, candidates, shuffled, room)
     assert path is not None and np.array_equal(goal, candidates[2])
     assert np.array_equal(goal, base_goal) and np.array_equal(path, base_path)
     # The fallback is the base draw over the whole shuffle, not over what the turning branch left: with the base draw
     # capped at the same two candidates, nothing plans.
     capped = TurningGoalSubgoalCommand(_cfg(TurningGoalSubgoalCommandCfg, turning_goal_prob=1.0,
                                             turning_goal_candidates=2, max_goal_attempts=2), env)
-    path, goal = capped._plan_goal(start, candidates, shuffled, free)
+    path, goal = capped._plan_goal(start, candidates, shuffled, room)
     assert path is None and np.array_equal(goal, candidates[1])
 
 
@@ -306,7 +301,7 @@ def test_the_enclosed_room_composes_the_turning_draw_and_the_open_top_room_does_
 def _shipped_cfg():
     shipped = _composed.StraferNavCfg_RLDepthSubgoal_Robust().commands.goal_command
     return _cfg(TurningGoalSubgoalCommandCfg, turning_goal_prob=shipped.turning_goal_prob,
-                turning_goal_candidates=shipped.turning_goal_candidates, clearance_m=shipped.clearance_m)
+                turning_goal_candidates=shipped.turning_goal_candidates)
 
 
 _ENCLOSED_DRAW_GOLDEN = {
@@ -317,27 +312,7 @@ _ENCLOSED_DRAW_GOLDEN = {
 
 @pytest.mark.parametrize("seed", sorted(_ENCLOSED_DRAW_GOLDEN))
 def test_the_enclosed_rooms_draw_matches_its_golden(seed):
-    assert _draw_digest(_shipped_cfg(), seed, as_shipped=True) == _ENCLOSED_DRAW_GOLDEN[seed]
-
-
-def test_the_enclosed_command_and_its_room_share_one_clearance():
-    clearance = _env_cfg._ENCLOSED_PLACEMENT.clearance_m
-    assert clearance is not None and _env_cfg._ENCLOSED_PLACEMENT.true_footprints
-    assert _shipped_cfg().clearance_m == clearance
-
-
-@pytest.mark.parametrize("cfg_clearance, as_shipped", ((None, True), (0.25, False), (0.2, True)))
-def test_a_command_and_a_room_with_different_clearances_are_refused(cfg_clearance, as_shipped):
-    """At the reset draw and at a replan alike."""
-    env, root = _env(20261224, num_envs=2)
-    cfg = _cfg(TurningGoalSubgoalCommandCfg, clearance_m=cfg_clearance)
-    term = cfg.class_type(cfg, env)
-    _new_rooms(env, root, as_shipped)
-    with pytest.raises(ValueError, match="clearance_m"):
-        term.reset(env_ids=[0, 1])
-    term._replan_steps = 1
-    with pytest.raises(ValueError, match="clearance_m"):
-        term._replan(root[:, :2])
+    assert _draw_digest(_shipped_cfg(), seed) == _ENCLOSED_DRAW_GOLDEN[seed]
 
 
 def _distance_to_occupied(points, occupancy):
@@ -370,38 +345,37 @@ def _least_distance(env, term, ids, away_from_start_m=0.0):
 _BETWEEN_WAYPOINTS_M = 0.0075
 
 
-def test_followed_paths_keep_the_clearance_after_the_noise():
+def test_followed_paths_keep_the_clearance_after_the_noise(monkeypatch):
     """On the enclosed room's own rooms no point of a followed path is nearer to an occupied cell than the clearance,
-    less the few millimetres it can lose between waypoints. The same command without the distance test, on the same
-    rooms, does come nearer: the bound is the test's doing."""
+    less the few millimetres it can lose between waypoints. The same command on the same rooms does come nearer when it
+    asks only for what every point of a free cell has: the bound is the distance test's doing."""
     cfg = _shipped_cfg()
     least = {}
-    for with_test in (True, False):
+    for clearance_m in (PLANNER_CLEARANCE_M, 0.1):
+        monkeypatch.setitem(_commands._PROC_ROOM_GRID, "clearance_m", clearance_m)
         env, root = _env(20261228)
         term = cfg.class_type(cfg, env)
-        if not with_test:
-            term._clearance_args = lambda env_ids: [{}] * len(env_ids)
-        least[with_test] = math.inf
+        least[clearance_m] = math.inf
         for _ in range(_RESETS):
-            _new_rooms(env, root, as_shipped=True)
+            _new_rooms(env, root)
             term.reset(env_ids=list(range(env.num_envs)))
             assert float(term._path_fallback.sum()) == 0.0
-            least[with_test] = min(least[with_test], _least_distance(env, term, range(env.num_envs)))
-    assert least[True] >= cfg.clearance_m - _BETWEEN_WAYPOINTS_M
-    assert least[False] < cfg.clearance_m - 0.02
+            least[clearance_m] = min(least[clearance_m], _least_distance(env, term, range(env.num_envs)))
+    assert least[PLANNER_CLEARANCE_M] >= PLANNER_CLEARANCE_M - _BETWEEN_WAYPOINTS_M
+    assert least[0.1] < PLANNER_CLEARANCE_M - 0.02
 
 
 def test_a_reset_of_some_envs_plans_each_on_its_own_grid():
     env, root = _env(20261230)
     cfg = _shipped_cfg()
     term = cfg.class_type(cfg, env)
-    _new_rooms(env, root, as_shipped=True)
+    _new_rooms(env, root)
     term.reset(env_ids=list(range(env.num_envs)))
     for ids in ([6, 1, 4], [7, 3], [5, 2, 6]):
-        _new_rooms(env, root, as_shipped=True, ids=ids)
+        _new_rooms(env, root, ids)
         term.reset(env_ids=ids)
         assert float(term._path_fallback[ids].sum()) == 0.0
-        assert _least_distance(env, term, ids) >= cfg.clearance_m - _BETWEEN_WAYPOINTS_M
+        assert _least_distance(env, term, ids) >= PLANNER_CLEARANCE_M - _BETWEEN_WAYPOINTS_M
 
 
 def test_a_replan_from_inside_the_clearance_plans_and_keeps_the_clearance_after_its_first_step():
@@ -411,7 +385,7 @@ def test_a_replan_from_inside_the_clearance_plans_and_keeps_the_clearance_after_
     env, root = _env(20261229)
     cfg = _shipped_cfg()
     term = cfg.class_type(cfg, env)
-    _new_rooms(env, root, as_shipped=True)
+    _new_rooms(env, root)
     term.reset(env_ids=list(range(env.num_envs)))
     for b in range(env.num_envs):
         free, occupancy = env._proc_room_free_space[b].numpy(), env._proc_room_occupancy[b].numpy()
@@ -421,7 +395,7 @@ def test_a_replan_from_inside_the_clearance_plans_and_keeps_the_clearance_after_
         beside = [(r + dr, c) for r, c in cells for dr in (-1, 1) if not free[r + dr, c] and not occupancy[r + dr, c]]
         r, c = beside[0]
         start = (np.array([r, c]) + 0.5) * GRID_RES + np.array(_PROC_ROOM_GRID_ORIGIN)
-        assert _distance_to_occupied(start[None], occupancy)[0] < cfg.clearance_m
+        assert _distance_to_occupied(start[None], occupancy)[0] < PLANNER_CLEARANCE_M
         root[b, :2] = torch.from_numpy(start).float() + env.scene.env_origins[b, :2]
     term._replan_steps = 1
     for _ in range(4):
@@ -433,4 +407,4 @@ def test_a_replan_from_inside_the_clearance_plans_and_keeps_the_clearance_after_
         # The first step is not tested. It ends one cell past the free cell beside the robot, up to 0.224 m away, so
         # two cells leave out all of it but its end.
         least = _least_distance(env, term, range(env.num_envs), away_from_start_m=2 * GRID_RES)
-        assert least >= cfg.clearance_m - _BETWEEN_WAYPOINTS_M
+        assert least >= PLANNER_CLEARANCE_M - _BETWEEN_WAYPOINTS_M

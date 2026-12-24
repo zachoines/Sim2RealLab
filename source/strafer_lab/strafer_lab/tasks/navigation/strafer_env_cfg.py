@@ -1498,11 +1498,8 @@ _INFINIGEN_PERCEPTION_TRAIN_NUM_ENVS = 1
 # guarantees solvable layouts.
 # =============================================================================
 
-# Import procedural room palette builder + the planner inflation geometry the
-# subgoal off-path corridor is sized from.
 from .mdp.proc_room import (
     GRID_RES,
-    INFLATION_CELLS,
     PlacementCfg,
     build_proc_room_collection_cfg,
     column_protected_park_rank,
@@ -1520,13 +1517,9 @@ _ENCLOSED_DOOR_WIDTH_MAX = 2.0            # doorway U[0.8, 2.0] (default 1.2)
 _ENCLOSED_SPAN_MAX = 7.5                  # room span U[4.0, 7.5] (default 7.0)
 _ENCLOSED_MAX_SPAN_SUM = 13.4            # perimeter cap for the 26 m wall stock
 _ENCLOSED_CLUTTER_WALL_BIAS = 0.3        # per-episode perimeter-biased clutter prob
-# Hard clearance of planned paths: every free cell's centre, every line-of-sight sample and every waypoint the noise
-# moves stays at least this far from an occupied cell. It covers the robot's half-width over its wheels, 0.226 m
-# ((TRACK_WIDTH + WHEEL_WIDTH) / 2). Keeping farther away where there is room is the policy's to learn. The room
-# placement and the subgoal command share it.
-_ENCLOSED_CLEARANCE_M = 0.25
-# Extra spawn erosion cells (0.1 m standoff). The robot spawns at any yaw and needs its 0.28 m chassis radius, which
-# the shared pool's _ENCLOSED_CLEARANCE_M does not give; one erosion cell does.
+# Extra spawn erosion cells (0.1 m standoff). The robot spawns at any yaw and
+# needs its 0.28 m chassis radius, which the shared pool's planner clearance
+# does not give; one erosion cell does.
 _ENCLOSED_ROBOT_SPAWN_INFLATION = 1
 _ENCLOSED_MIN_LEVEL = 4                  # un-pin difficulty to U[4, 7] (default pins 7)
 _ENCLOSED_MAX_LEVEL = 7
@@ -1562,10 +1555,6 @@ _ENCLOSED_PLACEMENT = PlacementCfg(
     # Mid-room pieces take reachable floor that a wall-flush piece leaves free, so the subgoal command more often finds
     # no spawn point at least min_goal_distance from the robot and takes the farthest one.
     mid_room_furniture_prob=0.35,
-    # Mark what an object covers rather than the box around it: the box of a piece at 45 degrees also takes the floor
-    # at its corners, which the robot can use.
-    true_footprints=True,
-    clearance_m=_ENCLOSED_CLEARANCE_M,
 )
 
 
@@ -1987,15 +1976,11 @@ class TerminationsCfg_ProcRoom(TerminationsCfg):
 # Maximum cross-track distance before the episode is cut. Shared by the
 # off-path termination and its paired one-shot reward penalty.
 #
-# Sized to the generator's default obstacle inflation (INFLATION_CELLS *
-# GRID_RES), NOT a looser hand-picked value: there, at this cross-track the
-# robot has reached the edge of the corridor the planner cleared. The bound does
-# not follow the enclosed room's own clearance (_ENCLOSED_CLEARANCE_M), so that
-# room's paths may run nearer to an obstacle than this. This is a corridor
-# bound, not a collision guarantee — actual contacts are caught independently by
-# the sustained-collision termination — and tight passages (doorways) can clear
-# a narrower corridor than this maximum.
-_SUBGOAL_MAX_OFF_PATH_M = INFLATION_CELLS * GRID_RES  # 0.3 m
+# A chosen bound: farther off, the robot is no longer following its path. It is
+# not a collision guarantee: a path may run at the planner's clearance from an
+# obstacle, which is less than this. Contacts are caught by the
+# sustained-collision termination.
+_SUBGOAL_MAX_OFF_PATH_M = 3 * GRID_RES  # 0.3 m
 
 # Lookahead-distance randomization bands (meters), centered on the nominal
 # SUBGOAL_LOOKAHEAD_M. Both tiers randomize, following the same realistic-vs-
@@ -2044,14 +2029,13 @@ class CommandsCfg_ProcRoom_Subgoal:
 @configclass
 class CommandsCfg_ProcRoom_Subgoal_Enclosed:
     """Commands for the enclosed room's subgoal tracking: the same command, with a goal draw that prefers turning
-    paths and paths held to the room's clearance."""
+    paths."""
     goal_command = mdp.TurningGoalSubgoalCommandCfg(
         **_PROC_ROOM_SUBGOAL_COMMAND,
         # On 57 % of resets the goal is the most-turning of 8 planned candidates, so that more of the enclosed room's
         # paths bend around something than a uniform goal gives.
         turning_goal_prob=0.57,
         turning_goal_candidates=8,
-        clearance_m=_ENCLOSED_CLEARANCE_M,
     )
 
 
@@ -2115,8 +2099,8 @@ class RewardsCfg_ProcRoom_Subgoal_Depth(RewardsCfg_ProcRoom_Subgoal):
     weighted, so it is a native no-op (Isaac Lab's RewardManager skips zero-
     weight terms before calling the func) and re-enabling it is a one-float
     flip. It ships off because the current ProcRoom env structurally starves
-    it: the A* planner line-of-sight-shortcuts paths straight and inflates by
-    the robot radius, so a planned path is a pre-cleared near-straight shot and
+    it: the A* planner line-of-sight-shortcuts paths straight and keeps them
+    clear of obstacles, so a planned path is a pre-cleared near-straight shot and
     the forward camera rarely faces an on-path obstacle to steer around — the
     validated DEPTH_SUBGOAL win is that the depth *observation* tracks the path
     better than proprioception, not reactive sensed-obstacle avoidance. The

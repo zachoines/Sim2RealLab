@@ -179,6 +179,7 @@ def _command(monkeypatch, plan, perturb=None, num_envs=1):
     env = SimpleNamespace(num_envs=num_envs, device="cpu",
                           scene=_StubScene({"robot": robot}, torch.zeros(num_envs, 3)))
     env._proc_room_free_space = torch.ones(num_envs, 80, 80, dtype=torch.bool)
+    env._proc_room_occupancy = torch.zeros(num_envs, 80, 80, dtype=torch.bool)
     pts = torch.tensor([[2.5, 0.0], [0.0, 2.5]])
     env._proc_room_spawn_pts = pts.unsqueeze(0).repeat(num_envs, 1, 1)
     env._proc_room_spawn_count = torch.full((num_envs,), len(pts), dtype=torch.long)

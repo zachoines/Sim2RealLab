@@ -20,9 +20,9 @@ path-planning consumer reuses:
 The grid convention matches the planner's: ``grid[row, col]`` with ``row``
 indexing world +X and ``col`` indexing world +Y, ``grid_origin_xy`` the
 world XY of cell ``(0, 0)``'s corner, ``resolution_m`` meters per cell. The
-robot-radius inflation uses the same Euclidean disc structuring element as
-the GPU training grid (``tasks/navigation/mdp/proc_room.py``); the radius
-differs on purpose — see :data:`ROBOT_RADIUS_M`.
+robot-radius inflation differs from the GPU training grid's
+(``tasks/navigation/mdp/proc_room.py``) on purpose — see
+:data:`ROBOT_RADIUS_M`.
 
 This module is harness/grading ground-truth only — the live autonomy stack
 must never read it (its runtime counterpart is the observation-derived room
@@ -47,8 +47,8 @@ from strafer_lab.tasks.navigation.path_planner import (
 
 # Inflation radius for the reachability check: the chassis *inscribed* circle
 # (half-width). Sourced from the shared chassis geometry. This is deliberately
-# the inscribed radius, not the rotation-invariant circumscribed radius the
-# training grid uses (tasks/navigation/mdp/proc_room.py): the connectivity graph
+# less than the clearance the training grid keeps
+# (tasks/navigation/mdp/proc_room.py): the connectivity graph
 # answers "can the holonomic mecanum reach this room", and the strafer can
 # rotate to present its narrow dimension through a doorway. Interior doors are
 # ~0.55 m wide while the chassis is 0.36 m wide — it fits when aligned, so the
@@ -199,9 +199,7 @@ def _disc_dilate(mask: np.ndarray, radius_cells: int) -> np.ndarray:
     """Dilate a boolean mask by a Euclidean disc of ``radius_cells``.
 
     Numpy-only Minkowski sum of the blocked cells with the robot's footprint
-    circle — the same configuration-space inflation the GPU training grid does
-    with a conv2d disc kernel, so a doorway the policy can thread in training
-    is the same width the harness reachability check sees.
+    circle.
     """
     if radius_cells <= 0:
         return mask.copy()

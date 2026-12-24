@@ -172,6 +172,7 @@ def _make_stub_env(num_envs: int = 2):
         scene=_StubScene({"robot": robot}, torch.zeros(num_envs, 3)),
     )
     env._proc_room_free_space = torch.ones(num_envs, 80, 80, dtype=torch.bool)
+    env._proc_room_occupancy = torch.zeros(num_envs, 80, 80, dtype=torch.bool)
     # Reachable goal candidates: one too close (0.5 m), several valid.
     pts = torch.tensor([[0.5, 0.0], [2.5, 0.0], [0.0, 2.5], [-2.5, 0.0], [0.0, -2.5]])
     env._proc_room_spawn_pts = pts.unsqueeze(0).repeat(num_envs, 1, 1)

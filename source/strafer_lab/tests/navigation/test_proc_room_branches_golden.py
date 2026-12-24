@@ -1,10 +1,10 @@
 # Copyright (c) 2025, Strafer Lab Project
 # SPDX-License-Identifier: BSD-3-Clause
 
-"""Frozen-output guard for the generator's branches that neither sweep executes.
+"""Frozen-output guard for the generator's branches that the enclosed-room sweep does not execute.
 
-The vanilla sweep runs the defaults and the enclosed-room sweep the enclosed room's arguments, both on full resets
-of envs at the origin, with no health sink. Neither reaches: the compound catalogue (the seat and the phase), a
+The enclosed-room sweep runs the enclosed room's arguments, on full resets of envs at the origin, with no health
+sink. It does not reach: the compound catalogue (the seat and the phase), a
 call on an env without curriculum difficulty, the enclosed room's arguments at levels 0-3, non-zero env origins
 with partial resets, the health sink, custom furniture and clutter sequences, the column phase's early exit, the
 robot pool's fallback to the shared pool, and the mid-room furniture lever at 1 (where it draws no coin) and in rooms
@@ -278,17 +278,17 @@ def sweep_digests(module=_proc_room):
 
 
 _SWEEP_GOLDEN = {
-    "compound-s20260101": "ddf3be7ff06323882a0c3f1a347cb2e97f17a7779dab295de24b2418e6c2dfad",
-    "compound-s20268020": "a8485cfcaf8764675a88a1db1ba9c900d78cdfd2f8f9166219e9327b1bb03843",
-    "compound-s20275939": "da4957c8593f7b9efd8c7cbfadc550e6463b32f219667d3eb7f7030a4c7ffa8e",
-    "compound-tight-s20283858": "dfa078505fe94a9494d13da4609eaf1c44ddd175a3be7f629ff3a284d6262acd",
-    "compound-tight-s20291777": "66436dc08da4c47325887a2718887980ad41f1558e0ae21e29319be8841bec6f",
-    "compound-tight-s20299696": "ca40ec2ede3a80cfe586306e08340cb08b5b9a7c627468065e1c0aa159c1db68",
-    "compound-unseatable-sink-s20347210": "7e237790ef44c30ccd36ddd43444e9de7eeee3cfb313425486811da38700e442",
-    "compound-unseatable-sink-s20260101": "ffdc2d42a9314566c7dc7b482257eaa76ff330e4d1605d5361c2b19a954b3f24",
-    "no-difficulty-s20307615": "c312b341927c098e5a64a17b1fcf1dad3d30e16a77a4d7517d174993fb14d3f3",
-    "no-difficulty-s20315534": "b9464aaf7aa5f45a35ad56930a63a5bbcaa2004db65bd49a11798ed759f236ac",
-    "no-difficulty-s20323453": "8ef7c47b0238a75cd4a576aac9847afeaa6ba9c496822b41846981ab09788b2e",
+    "compound-s20260101": "d0c00a3a4961c2775fe42d70b407266b11296d3b85fa730fde256d3721a34bbf",
+    "compound-s20268020": "01b28fb1f7ffe710a96e2b3111237f50d494bcc2411ea903f43e0a89e8bb7c82",
+    "compound-s20275939": "87d5a2289ee5927971f59b30efc058ee0589238739d4452f49141a5dcf97cdf6",
+    "compound-tight-s20283858": "731a3a6f75a30310c309d5e661f6d208cad9fd34ce333e9a6007d9dbef5153b9",
+    "compound-tight-s20291777": "ddad6f4cf07ce6c28d2e7bc1bffe775641e15ac42485d540fc6e36dd49b159b8",
+    "compound-tight-s20299696": "b6d1f5e27883980cdcc2e77f41caa459ee0fe516445748233a6c437fd6323f09",
+    "compound-unseatable-sink-s20347210": "0079adf168909e75e35702e3840d83ccf6b877d09638e9bf0cddbf732acd33be",
+    "compound-unseatable-sink-s20260101": "bee29ce37273fb0e2996b5c290bdf2228c87a813cd9af36b8e07a2ee18ba6f57",
+    "no-difficulty-s20307615": "be345c9bc5e81a5495bbf86bf730b6e026d275aa6bcbe6fc228ab2db89e797a3",
+    "no-difficulty-s20315534": "bfbb8097583aa7b815945c5576e7c2ddfbebd352a25a477671b77c413112be7a",
+    "no-difficulty-s20323453": "f2bcfefa966bc3c04e6d1a46ddf0dca9add622a5567bd361b63d8163b2771f93",
     "enclosed-args-levels-0-1-s20331372": "e4a9bfe4a39f2495000fa4fdeb378aacdc0affaee1557b3aa66001c0be0442d5",
     "enclosed-args-levels-0-1-s20339291": "81fee6caf8c9561c1699db44e6b9db639127c7f54952efb3d4489ddda3b28950",
     "enclosed-args-levels-0-1-s20347210": "cde5211985cdd43e19670ce48ceee581510f718b84f9b835ffbb1c9a24642c84",
@@ -297,23 +297,23 @@ _SWEEP_GOLDEN = {
     "enclosed-args-levels-2-3-s20275939": "06c17b159e9922a0fc59cc034cc5915b953616b4577f7286c74c38ba38cc34b4",
     "origins-partial-resets-sink-s20283858": "484a25523389d0713cc8993ec586edd907e18db4aad0c37f3b96426e93722324",
     "origins-partial-resets-sink-s20291777": "81a9c3883ac8a4d153ce000de822abab8f4c8e96c4aff3e05301dd28558707ee",
-    "custom-sequences-s20291777": "cccf943f8f3acb1986a43543c2b79ecccb90afa9e565d89a65f9450586b1ebe7",
-    "custom-sequences-s20299696": "a5d7fa22598e1df1608bc974b28d3b5bb4fbee07ab37a925dc331f4724cde0bd",
-    "custom-sequences-s20307615": "a9bb9cb2dd3346ae7750497f48be58ae88e21f57d1b897b29590f25a5153bb21",
-    "column-early-exit-sink-s20315534": "f237e4eb9bc553eb64394f39f1bd2e08ed637fc0ffaa4e5ff885d77c268c3a1d",
-    "column-early-exit-sink-s20323453": "1ea722b397c4631cdf9380887df98af4186fbe2df67da0e66dd9d5cb254e3651",
-    "column-exit-just-below-sink-s20355129": "6048c4dcf014bbb3cef1caf6cf43bf3b39d29508385177f31252cfe43a37b91c",
-    "column-exit-just-below-sink-s20363048": "f9662f3bc7719b6d92aa96166d292a9e10b9f98a6146bdad9522e2b150d55db4",
-    "column-exit-just-above-sink-s20370967": "81ce84542cd75939d12058a6423a30df97e1892b5bc23eedea58229c5266cbd0",
-    "column-exit-just-above-sink-s20378886": "eea67274b464b56c4468bb3747cba97dc8c83eb0178b15a36b8818169bfdb2f7",
+    "custom-sequences-s20291777": "cc7fe0d25f92031c4724f0eac3c8f29ebe0fb9238f2d7a4e60966fee3b6e80c0",
+    "custom-sequences-s20299696": "0fc134c9b75f91ca9d10bde5c7ee70d4abb6d3a320d82de4c2135aa6ff0a53e6",
+    "custom-sequences-s20307615": "0e54124425d2378b72396a1006db4162918d09c15df7436df8c9e52c49346733",
+    "column-early-exit-sink-s20315534": "2ec4f299f80aced5245e7c90afff3666e6ec2fa75b2f362421cbb8bea109bae2",
+    "column-early-exit-sink-s20323453": "362a3bd2b558e902f4d1a3d2082511c3e17d1bf5ac99c371e0b5a40d8d7b246d",
+    "column-exit-just-below-sink-s20355129": "db4d87983dc3492d1d589af8ce202dd24a4232dd7ea1662cea73fb83e92cbe65",
+    "column-exit-just-below-sink-s20363048": "7bfe7aacc434ffcfe5ff670a3c2a1be8e3aa69bdea70488ac7ab153022b3986e",
+    "column-exit-just-above-sink-s20370967": "420cc5cfa4a6deb1e6a34535ba4118dd7c3455a9e735e1a3c78f6966922f217d",
+    "column-exit-just-above-sink-s20378886": "f19c564bb1ee8b13dbcd84c7544c495cb886a9c3769e035383b251f247d898f6",
     "robot-pool-fallback-s20315534": "ab7bc7d0333bee6cb42462a3b8bba5c154c08cb3c4852f1b70779473d92fe1c3",
     "robot-pool-fallback-s20323453": "81a6288784c804431be483690709f52dfa81b507c2b2fad9de4c2f6a4c859868",
     "robot-pool-fallback-s20331372": "e260d6b7e8bde7afc11d870569fd43da2144e25df57486c098d26ba444d1913c",
     "robot-pool-fallback-mixed-s20315534": "9fc430059f13e924ff3e019104e8a62af5629e5bcaf86e6e7b8c1bcee97865a0",
     "robot-pool-fallback-mixed-s20323453": "3e23a9c8cff177e0d97a8a423f3358299e434e3122f3588ab80148b887fa07d0",
     "robot-pool-fallback-mixed-s20331372": "39e3ac15f9b3d4e88b5418d9229fa6ebf9cee35f10d9a56616bebcafd081d314",
-    "no-difficulty-negative-budgets-s20307615": "7cac94f71084b9e76963b38332779718ec6c9c127cbac738b2ca9d546bb947c1",
-    "sink-enclosed-compound-s20339291": "cf43834efbbaa5a22d52ea6b95ffd6d4a0474e16c7d6c7cfb63c235baab01993",
+    "no-difficulty-negative-budgets-s20307615": "bd3b5564653a5388db5089c3647e7d5e63c639f02e2c677c54ba48c3bb4e964f",
+    "sink-enclosed-compound-s20339291": "64fc2f00040ab48d3607434605c8af272b8a2bb2c1e1a94802b2105f7983c6be",
     "mid-room-s20386805": "30e1409ac8137a60094f179d19986c398df426af696fad7a89ffb0b20fad58ae",
     "mid-room-s20394724": "2fe5ecc462b82457961c6072e92d552b51b4f34dd17d5867aaf5fb9d0c568838",
     "mid-room-all-sink-s20402643": "858e3d31ce4d43b3c0e8421d16c5657b4ebfb48a6c3b5f4c8899dc213ffc8e1f",

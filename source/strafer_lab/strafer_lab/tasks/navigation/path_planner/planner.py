@@ -2,7 +2,7 @@
 
 Operates on a boolean free-space grid (True = passable) in env-local
 coordinates, the same representation the procedural-room generator's
-robot-radius-inflated occupancy grid uses. Output is an ``(N, 2)`` float32
+inflated occupancy grid uses. Output is an ``(N, 2)`` float32
 array of XY waypoints at a fixed arc-length discretization, with exact start
 and goal endpoints — the same waypoint semantics the inference-time hybrid
 backend reads from Nav2's ``/plan`` topic, so both sides of the sim-to-real
@@ -143,9 +143,9 @@ def _astar(
     )
 
 
-# Slack of the clearance test, in cells. A free cell's centre can sit at exactly the clearance from an occupied cell,
-# and waypoints are float32, so without it rounding alone would refuse a point the grid allows.
-_CLEARANCE_TOL_CELLS = 1e-5
+# Slack of a clearance, in cells. A free cell's centre can sit at exactly the clearance from an occupied cell, and
+# waypoints are float32, so without it rounding alone would block that cell or refuse its centre.
+CLEARANCE_TOL_CELLS = 1e-5
 
 
 class _ClearanceTest:
@@ -171,7 +171,7 @@ class _ClearanceTest:
         self._origin = np.asarray(grid_origin_xy, dtype=np.float64)
         self._res = grid_res
         self._shape = np.array(free.shape)
-        self._limit = clearance_m / grid_res - _CLEARANCE_TOL_CELLS
+        self._limit = clearance_m / grid_res - CLEARANCE_TOL_CELLS
         self._reach = math.ceil(clearance_m / grid_res)
         self._offsets = np.arange(-self._reach, self._reach + 1)
         # Occupied cells, with a margin of free ones so that a window around any cell stays inside the array.
@@ -209,8 +209,8 @@ class _ClearanceTest:
         return ok
 
     def last_in_sight(self, points: np.ndarray, i: int) -> int:
-        """The last of ``points`` that a straight line from point ``i`` reaches with every sample holding the test, at
-        ``_segment_is_free``'s spacing; or ``i + 1``, the next point, untested."""
+        """The last of ``points`` that a straight line from point ``i`` reaches with every sample, at most half a cell
+        apart, holding the test; or ``i + 1``, the next point, untested."""
         step = points[i + 2 :] - points[i]
         if len(step) == 0:
             return i + 1
@@ -222,21 +222,6 @@ class _ClearanceTest:
         in_sight[line[~self.holds(samples)]] = False
         seen = np.flatnonzero(in_sight)
         return i + 2 + int(seen[-1]) if len(seen) else i + 1
-
-
-def _clearance_test(
-    free: np.ndarray,
-    occupancy: np.ndarray | None,
-    clearance_m: float | None,
-    grid_origin_xy: tuple[float, float],
-    grid_res: float,
-) -> _ClearanceTest | None:
-    """The clearance test when the caller asks for one; its two arguments come together or not at all."""
-    if (occupancy is None) != (clearance_m is None):
-        raise ValueError("occupancy and clearance_m are given together or not at all")
-    if clearance_m is None:
-        return None
-    return _ClearanceTest(free, occupancy, clearance_m, grid_origin_xy, grid_res)
 
 
 def _segment_is_free(
@@ -355,7 +340,7 @@ def total_turning(path: np.ndarray) -> float:
     return float(turn.sum())
 
 
-# With a clearance, a waypoint's shift is scaled back in steps of one part in this many.
+# A waypoint's shift is scaled back in steps of one part in this many.
 _SHIFT_STEPS = 8
 
 
@@ -366,10 +351,10 @@ def perturb_waypoints(
     *,
     grid_res: float,
     grid_origin_xy: tuple[float, float],
+    occupancy: np.ndarray,
+    clearance_m: float,
     rng: np.random.Generator,
     correlation_length_m: float = 0.5,
-    occupancy: np.ndarray | None = None,
-    clearance_m: float | None = None,
 ) -> np.ndarray:
     """Apply bounded, spatially correlated noise to a path's waypoints.
 
@@ -383,17 +368,14 @@ def perturb_waypoints(
 
     Each control offset is per-axis Gaussian truncated at two standard
     deviations, so any waypoint's displacement is bounded by
-    ``2 * noise_std_m * sqrt(2)``. Endpoints stay exact, and a perturbed
-    waypoint is kept only if it remains in free space — otherwise the
-    original waypoint is retained.
+    ``2 * noise_std_m * sqrt(2)``. Endpoints stay exact.
 
-    With ``occupancy`` (the grid before inflation) and ``clearance_m``, given
-    together, a moved waypoint also keeps that distance from every occupied
-    cell. One that would not takes the largest eighth of its shift that does,
-    down to none: dropping the whole shift would leave a jag between it and
-    its shifted neighbours.
+    A moved waypoint stays in free space and ``clearance_m`` from every
+    occupied cell of ``occupancy``, the grid before inflation. One that would
+    not takes the largest eighth of its shift that does, down to none:
+    dropping the whole shift would leave a jag between it and its shifted
+    neighbours.
     """
-    clearance = _clearance_test(np.asarray(free_space, dtype=bool), occupancy, clearance_m, grid_origin_xy, grid_res)
     out = np.asarray(path, dtype=np.float32).copy()
     n = len(out)
     if noise_std_m <= 0.0 or n <= 2:
@@ -422,25 +404,16 @@ def perturb_waypoints(
         axis=1,
     ).astype(np.float32)
 
-    if clearance is not None:
-        todo = np.arange(1, n - 1)
-        for part in range(_SHIFT_STEPS, 0, -1):
-            moved = out[todo] + noise[todo] * np.float32(part / _SHIFT_STEPS)
-            ok = clearance.holds(moved)
-            out[todo[ok]] = moved[ok]
-            todo = todo[~ok]
-            if len(todo) == 0:
-                break
-        return out
-
-    # Apply per interior waypoint, keeping the perturbed position only if it
-    # stays in free space.
-    candidate = out + noise
-    rows, cols = free_space.shape
-    for k in range(1, n - 1):
-        r, c = _xy_to_cell(candidate[k], grid_origin_xy, grid_res)
-        if 0 <= r < rows and 0 <= c < cols and free_space[r, c]:
-            out[k] = candidate[k]
+    free = np.asarray(free_space, dtype=bool)
+    clearance = _ClearanceTest(free, occupancy, clearance_m, grid_origin_xy, grid_res)
+    todo = np.arange(1, n - 1)
+    for part in range(_SHIFT_STEPS, 0, -1):
+        moved = out[todo] + noise[todo] * np.float32(part / _SHIFT_STEPS)
+        ok = clearance.holds(moved)
+        out[todo[ok]] = moved[ok]
+        todo = todo[~ok]
+        if len(todo) == 0:
+            break
     return out
 
 
@@ -462,14 +435,14 @@ def plan_path(
         start_xy: (2,) env-local start position in meters.
         goal_xy: (2,) env-local goal position in meters.
         free_space: (rows, cols) bool grid, True = passable. Must already be
-            inflated by the robot radius.
+            inflated for the robot.
         grid_res: meters per grid cell.
         grid_origin_xy: env-local XY of the grid's (0, 0) cell corner.
         discretization_m: arc-length spacing of the output waypoints.
         snap_radius_m: endpoints falling on an occupied cell are snapped to
             the nearest free cell within this radius before planning.
         occupancy: (rows, cols) grid before inflation, True or nonzero =
-            occupied. Given together with ``clearance_m``, or not at all.
+            occupied. Read only with ``clearance_m``, which needs it.
         clearance_m: least distance in meters a line-of-sight shortcut keeps
             from every occupied cell's square, tested at half-cell samples.
             A limit, not a cost: beyond it the planner has no preference.
@@ -490,7 +463,9 @@ def plan_path(
     goal_xy = np.asarray(goal_xy, dtype=np.float64).reshape(2)
     free = np.asarray(free_space, dtype=bool)
     rows, cols = free.shape
-    clearance = _clearance_test(free, occupancy, clearance_m, grid_origin_xy, grid_res)
+    clearance = None
+    if clearance_m is not None:
+        clearance = _ClearanceTest(free, occupancy, clearance_m, grid_origin_xy, grid_res)
 
     if float(np.hypot(*(goal_xy - start_xy))) < discretization_m:
         raise InvalidEndpointError(

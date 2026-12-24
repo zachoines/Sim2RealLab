@@ -7,6 +7,11 @@ occupancy sources so their planned paths compare like for like:
   - ``infinigen`` — a scanned scene's cached occupancy sidecar + room
     footprints
 
+It judges the generator's rooms, not training's episodes: both sources join
+uniform pairs of reachable points, where training draws its goals farther away
+and prefers turning paths. Only the procedural rooms are planned under a
+clearance, as in training.
+
 The aperture threshold is not a constant. It is derived from the *body* of
 the reference (scanned) clearance distribution, on the inflation-free scale,
 and a sensitivity table across quantiles is printed beside it: a threshold

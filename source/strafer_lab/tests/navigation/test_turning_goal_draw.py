@@ -294,7 +294,7 @@ def test_the_enclosed_room_composes_the_turning_draw_and_the_open_top_room_does_
 
 
 # ---------------------------------------------------------------------------
-# The enclosed room's clearance
+# The clearance on the followed path
 # ---------------------------------------------------------------------------
 
 

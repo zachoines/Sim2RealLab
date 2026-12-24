@@ -157,7 +157,7 @@ FURNITURE_OVERLAP_EPS = 0.001  # 1 mm
 
 # Chebyshev centre-to-centre distances the placement loops reject a candidate
 # within. A value change re-phases the reject stream with no descriptor payoff,
-# so these are pinned by the frozen sweeps; naming them is byte-identical.
+# so the frozen sweeps pin them.
 FURNITURE_MIN_SEPARATION = 0.5           # furniture vs placed furniture
 CLUTTER_FURNITURE_MIN_SEPARATION = 0.4   # clutter / column vs placed furniture
 CLUTTER_MIN_SEPARATION = 0.3             # clutter / column vs placed clutter
@@ -649,23 +649,6 @@ def _build_occupancy_grid(
     return occupancy
 
 
-# The cells one occupied cell blocks: those whose centre is nearer than ``PLANNER_CLEARANCE_M`` to its square. Cached
-# per device.
-_CLEARANCE_KERNEL_CACHE: dict[torch.device, torch.Tensor] = {}
-
-
-def _clearance_kernel(device: torch.device) -> torch.Tensor:
-    kern = _CLEARANCE_KERNEL_CACHE.get(device)
-    if kern is None:
-        cells = PLANNER_CLEARANCE_M / GRID_RES
-        reach = math.ceil(cells + 0.5)
-        gap = (torch.arange(-reach, reach + 1, dtype=torch.float64).abs() - 0.5).clamp(min=0.0)
-        kern = torch.hypot(gap.unsqueeze(1), gap) < cells - CLEARANCE_TOL_CELLS
-        kern = kern.to(device=device, dtype=torch.float32).view(1, 1, len(gap), len(gap))
-        _CLEARANCE_KERNEL_CACHE[device] = kern
-    return kern
-
-
 def _inflate_obstacles(occupancy: torch.Tensor) -> torch.Tensor:
     """Free the cells whose centre is at least ``PLANNER_CLEARANCE_M`` from every occupied cell's square.
 
@@ -675,11 +658,11 @@ def _inflate_obstacles(occupancy: torch.Tensor) -> torch.Tensor:
     Returns:
         free_space: (B, Gx, Gy) bool — True = passable after inflation.
     """
-    kern = _clearance_kernel(occupancy.device)
-    inflated = F.conv2d(
-        occupancy.unsqueeze(1), kern, padding=kern.shape[-1] // 2
-    ).squeeze(1)
-    return inflated < 0.5
+    cells = PLANNER_CLEARANCE_M / GRID_RES
+    reach = math.ceil(cells + 0.5)
+    gap = (torch.arange(-reach, reach + 1, dtype=torch.float64).abs() - 0.5).clamp(min=0.0)
+    blocked = (torch.hypot(gap.unsqueeze(1), gap) < cells - CLEARANCE_TOL_CELLS).to(occupancy)
+    return F.conv2d(occupancy.unsqueeze(1), blocked[None, None], padding=reach).squeeze(1) < 0.5
 
 
 def _erode_reachable(reachable: torch.Tensor, cells: int) -> torch.Tensor:

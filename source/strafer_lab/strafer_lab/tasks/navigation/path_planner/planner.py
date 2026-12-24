@@ -176,18 +176,13 @@ class _ClearanceTest:
         self._offsets = np.arange(-self._reach, self._reach + 1)
         # Occupied cells, with a margin of free ones so that a window around any cell stays inside the array.
         self._occupied = np.pad(occupied, self._reach)
-        # Cells some point of which can be nearer than the clearance to an occupied one, a row offset at a time: over
-        # the columns that offset reaches, any occupied cell, counted by a difference of running sums.
+        # Cells some point of which can be nearer than the clearance to an occupied one.
         rows, cols = occupied.shape
-        count = np.cumsum(np.pad(self._occupied, ((0, 0), (1, 0))), axis=1, dtype=np.int32)
         near = np.zeros_like(occupied)
-        for dr in range(-self._reach, self._reach + 1):
-            left = self._limit**2 - max(abs(dr) - 1, 0) ** 2
-            if left > 0.0:
-                width = min(math.ceil(math.sqrt(left)), self._reach)  # the farthest column still nearer
-                row = count[self._reach + dr : self._reach + dr + rows]
-                first, last = self._reach - width, self._reach + width + 1
-                near |= row[:, last : last + cols] > row[:, first : first + cols]
+        for dr in range(2 * self._reach + 1):
+            for dc in range(2 * self._reach + 1):
+                if math.hypot(max(abs(dr - self._reach) - 1, 0), max(abs(dc - self._reach) - 1, 0)) < self._limit:
+                    near |= self._occupied[dr : dr + rows, dc : dc + cols]
         # Per cell, with a border of blocked cells standing for everything off the grid.
         self._clear = np.pad(free & ~near, 1)
         self._measure = np.pad(free & near, 1)
@@ -212,8 +207,6 @@ class _ClearanceTest:
         """The last of ``points`` that a straight line from point ``i`` reaches with every sample, at most half a cell
         apart, holding the test; or ``i + 1``, the next point, untested."""
         step = points[i + 2 :] - points[i]
-        if len(step) == 0:
-            return i + 1
         n = np.maximum(2, (np.hypot(step[:, 0], step[:, 1]) / (self._res / 2.0)).astype(np.int64) + 1)
         line = np.repeat(np.arange(len(step)), n + 1)
         k = np.arange(len(line)) - np.repeat(np.cumsum(n + 1) - (n + 1), n + 1)

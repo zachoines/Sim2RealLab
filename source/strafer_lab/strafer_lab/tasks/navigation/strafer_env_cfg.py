@@ -1546,7 +1546,7 @@ _ENCLOSED_PLACEMENT = PlacementCfg(
     relocate_blocked_bfs_seed=True,
     # Flood the solvability BFS with A*'s moves, so every spawn point the flood reaches has a plan to every other.
     corner_rule_flood=True,
-    # Reject interpenetrating furniture by true footprint AABB rather than the
+    # Reject interpenetrating furniture by the box around its rotated footprint rather than the
     # extent-blind centre test, so a couch no longer seats inside a table. The
     # compound catalogue lever (compounds/compound_prob) stays at its default —
     # the primitive-cluster machinery is available but unused on this arm.

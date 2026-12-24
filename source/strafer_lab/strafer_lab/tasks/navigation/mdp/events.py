@@ -787,9 +787,6 @@ def reset_robot_proc_room(
 ) -> None:
     """Reset robot to a random BFS-reachable position in a procedural room.
 
-    Reads from dynamic per-env spawn points computed by ``generate_proc_room``
-    and stored on ``env._proc_room_robot_spawn_pts``.
-
     Args:
         env: The environment instance.
         env_ids: Indices of environments to reset.
@@ -799,10 +796,7 @@ def reset_robot_proc_room(
     num_resets = len(env_ids)
     device = env.device
 
-    # Read per-env spawn points (populated by generate_proc_room EventTerm).
-    # Prefer the robot-spawn-only pool when the generator built one (extra
-    # standoff for the robot); otherwise use the shared pool that also feeds the
-    # goal command and subgoal planner.
+    # The robot starts at any yaw, so its own pool keeps more than the planner's clearance.
     if hasattr(env, "_proc_room_robot_spawn_pts"):
         spawn_pts = env._proc_room_robot_spawn_pts[env_ids]       # (B, K, 2)
         spawn_count = env._proc_room_robot_spawn_count[env_ids]    # (B,)

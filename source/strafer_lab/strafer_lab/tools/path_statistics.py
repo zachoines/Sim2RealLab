@@ -153,7 +153,8 @@ def arc_fraction_below(
     if total <= 0.0:
         return 0.0
     mid = 0.5 * (c[:-1] + c[1:])
-    return float(seg_len[mid < threshold].sum() / total)
+    # A path may run at exactly the threshold, so rounding must not count as below it.
+    return float(seg_len[mid < threshold - 1e-6].sum() / total)
 
 
 def path_statistics(

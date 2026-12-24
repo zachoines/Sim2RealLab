@@ -21,6 +21,7 @@ from strafer_lab.tasks.navigation import composed_env_cfg as _composed
 from strafer_lab.tasks.navigation import strafer_env_cfg as _env_cfg
 from strafer_lab.tasks.navigation.mdp import proc_room as _proc_room
 from strafer_lab.tasks.navigation.mdp.proc_room import GRID_RES, GRID_SIZE, NUM_OBJECTS
+from strafer_shared.constants import TRACK_WIDTH, WHEEL_WIDTH
 
 _ORIGIN = -GRID_SIZE * GRID_RES / 2.0
 
@@ -42,6 +43,7 @@ def _gap_to_square(offset, point=(0.0, 0.0)):
 
 def test_the_clearance_blocks_exactly_these_cells():
     assert _proc_room.PLANNER_CLEARANCE_M == 0.25
+    assert _proc_room.PLANNER_CLEARANCE_M >= (TRACK_WIDTH + WHEEL_WIDTH) / 2
     occupancy = torch.zeros(1, GRID_SIZE, GRID_SIZE)
     occupancy[0, 40, 40] = 1.0
     free = _proc_room._inflate_obstacles(occupancy)[0].numpy()

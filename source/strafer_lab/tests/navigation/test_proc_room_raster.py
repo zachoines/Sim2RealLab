@@ -119,11 +119,9 @@ def _poses(xy_yaw):
 
 
 def _raster(poses, active, sizes, is_round):
-    """The tree's raster without a room around it."""
-    n = poses.shape[0]
-    span = torch.full((n,), 6.0)
-    return _proc_room._build_occupancy_grid(poses, active, sizes, is_round, span, span, torch.device("cpu"),
-                                            torch.zeros(n, dtype=torch.long))
+    """The tree's raster in a room as wide as the grid, so that no cell is outside it."""
+    span = torch.full((poses.shape[0],), _proc_room.GRID_SIZE * _proc_room.GRID_RES)
+    return _proc_room._build_occupancy_grid(poses, active, sizes, is_round, span, span, torch.device("cpu"))
 
 
 def test_the_raster_marks_the_true_footprint_of_every_palette_slot():

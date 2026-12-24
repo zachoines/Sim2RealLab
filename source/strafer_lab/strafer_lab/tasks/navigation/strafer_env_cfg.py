@@ -1500,9 +1500,7 @@ _INFINIGEN_PERCEPTION_TRAIN_NUM_ENVS = 1
 
 from .mdp.proc_room import (
     GRID_RES,
-    PlacementCfg,
     build_proc_room_collection_cfg,
-    column_protected_park_rank,
 )
 
 
@@ -1517,10 +1515,6 @@ _ENCLOSED_DOOR_WIDTH_MAX = 2.0            # doorway U[0.8, 2.0] (default 1.2)
 _ENCLOSED_SPAN_MAX = 7.5                  # room span U[4.0, 7.5] (default 7.0)
 _ENCLOSED_MAX_SPAN_SUM = 13.4            # perimeter cap for the 26 m wall stock
 _ENCLOSED_CLUTTER_WALL_BIAS = 0.3        # per-episode perimeter-biased clutter prob
-# Extra spawn erosion cells (0.1 m standoff). The robot spawns at any yaw and
-# needs its 0.28 m chassis radius, which the shared pool's planner clearance
-# does not give; one erosion cell does.
-_ENCLOSED_ROBOT_SPAWN_INFLATION = 1
 _ENCLOSED_MIN_LEVEL = 4                  # un-pin difficulty to U[4, 7] (default pins 7)
 _ENCLOSED_MAX_LEVEL = 7
 _ENCLOSED_P_CEIL = 0.7                    # per-episode ceiling probability
@@ -1532,30 +1526,11 @@ _ENCLOSED_CEILING_SURFACE_OFFSET = -0.05
 # Open-top defaults shelf 0.8 / cabinet 0.6 / tall_cyl 0.7. Must stay under the
 # lowest ceiling surface (2.15 m) or a tall object pierces the ceiling.
 _ENCLOSED_TALL_OBJECT_HEIGHTS = {"shelf": 2.0, "cabinet": 2.1, "tall_cyl": 1.8}
-# Mid-room tall columns. The two tall-cylinder slots sit at the end of the
-# clutter sequence, so only level 7 reaches them and the retry ladder parks them
-# first; the phase makes their presence a per-episode draw and the rank moves
-# them behind the rest of their own category. A probability rather than a
-# promotion: full promotion overshoots to near-certain presence.
+# Mid-room tall columns, by a coin per episode. The two tall cylinders are the last clutter slots, so the ordinary
+# scatter alone would place them only at level 7.
 _ENCLOSED_COLUMN_PROB = 0.5
-_ENCLOSED_COLUMN_COUNT = 2
-_ENCLOSED_PLACEMENT = PlacementCfg(
-    park_rank=column_protected_park_rank(),
-    column_prob=_ENCLOSED_COLUMN_PROB,
-    column_count=_ENCLOSED_COLUMN_COUNT,
-    relocate_blocked_bfs_seed=True,
-    # Flood the solvability BFS with A*'s moves, so every spawn point the flood reaches has a plan to every other.
-    corner_rule_flood=True,
-    # Reject interpenetrating furniture by the box around its rotated footprint rather than the
-    # extent-blind centre test, so a couch no longer seats inside a table. The
-    # compound catalogue lever (compounds/compound_prob) stays at its default —
-    # the primitive-cluster machinery is available but unused on this arm.
-    furniture_aabb_reject=True,
-    # Part of the furniture stands mid-room, at any yaw, instead of against a wall, so paths have to go around it.
-    # Mid-room pieces take reachable floor that a wall-flush piece leaves free, so the subgoal command more often finds
-    # no spawn point at least min_goal_distance from the robot and takes the farthest one.
-    mid_room_furniture_prob=0.35,
-)
+# Part of the furniture stands mid-room, at any yaw, instead of against a wall, so paths have to go around it.
+_ENCLOSED_MID_ROOM_FURNITURE_PROB = 0.35
 
 
 def _make_ceiling_surface_cfg() -> RigidObjectCfg:
@@ -1896,12 +1871,12 @@ _GENERATE_PROC_ROOM_ENCLOSED = EventTerm(
         "span_max": _ENCLOSED_SPAN_MAX,
         "max_span_sum": _ENCLOSED_MAX_SPAN_SUM,
         "clutter_wall_bias_prob": _ENCLOSED_CLUTTER_WALL_BIAS,
-        "robot_spawn_inflation_cells": _ENCLOSED_ROBOT_SPAWN_INFLATION,
+        "column_prob": _ENCLOSED_COLUMN_PROB,
+        "mid_room_furniture_prob": _ENCLOSED_MID_ROOM_FURNITURE_PROB,
         "ceiling_entity_name": "ceiling",
         "p_ceil": _ENCLOSED_P_CEIL,
         "ceiling_height_range": _ENCLOSED_CEILING_HEIGHT_RANGE,
         "tall_object_heights": _ENCLOSED_TALL_OBJECT_HEIGHTS,
-        "placement": _ENCLOSED_PLACEMENT,
     },
 )
 
@@ -1942,13 +1917,7 @@ class EventsCfg_ProcRoom_Robust_Enclosed(EventsCfg_ProcRoom_Robust):
 
 @configclass
 class CurriculumCfg_ProcRoom:
-    """No curriculum for ProcRoom — difficulty is randomized per-env via event.
-
-    GoalDistanceCurriculum and RoomComplexityCurriculum were removed to match
-    the demo distribution (random difficulty per episode). The curriculum classes
-    remain in mdp/curriculums.py for future use.
-    """
-    pass
+    """No curriculum for ProcRoom — difficulty is randomized per-env via event."""
 
 
 @configclass

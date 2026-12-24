@@ -41,20 +41,17 @@ class _Scene(dict):
 # caller that relies on omission.
 _SIGNATURE_GOLDEN = {
     "collection_name": "'room_primitives'",
-    "max_internal_walls": '0',
-    "max_furniture": '0',
-    "max_clutter": '0',
     "wall_height": '1.0',
     "door_width_max": '1.2',
     "span_max": '7.0',
     "max_span_sum": 'None',
     "clutter_wall_bias_prob": '0.0',
-    "robot_spawn_inflation_cells": '1',
+    "column_prob": '0.0',
+    "mid_room_furniture_prob": '0.0',
     "ceiling_entity_name": 'None',
     "p_ceil": '0.0',
     "ceiling_height_range": '(2.2, 2.9)',
     "tall_object_heights": 'None',
-    "placement": 'None',
     "health_sink": 'None',
 }
 

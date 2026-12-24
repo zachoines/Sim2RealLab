@@ -741,13 +741,10 @@ def _():
             return [pose["x"][1], curriculum["initial_range"], curriculum["step_size"], curriculum["success_threshold"],
                     curriculum["max_range"], g.min_goal_distance, *g.resampling_time_range]
         assert _event(t, "reset_robot")["yaw_range"] == (-math.pi, math.pi)
-        margin = _signature_default(proc_room.generate_proc_room, "robot_spawn_inflation_cells")
-        assert "robot_spawn_inflation_cells" not in _event(t, "generate_room", _cfg(CAMERA_FREE[t]))
-        assert _event(t, "generate_room")["robot_spawn_inflation_cells"] == margin
         # The turning goal draw is the camera stacks' alone.
         assert not hasattr(_cfg(CAMERA_FREE[t]).commands.goal_command, "turning_goal_prob")
         g = _c(t).commands.goal_command
-        return [margin, proc_room.GRID_RES, g.turning_goal_prob, g.turning_goal_candidates]
+        return [proc_room.ROBOT_SPAWN_EROSION_CELLS, proc_room.GRID_RES, g.turning_goal_prob, g.turning_goal_candidates]
     return {**_tiers(cell), "models": [], "basis": []}
 
 
@@ -760,15 +757,14 @@ def _():
         if p is None:
             return "a plane"
         level = _event(t, "randomize_difficulty")
-        place = p["placement"]
         free_cfg = _cfg(CAMERA_FREE[t])
         free, free_level = _event(t, "generate_room", free_cfg), _event(t, "randomize_difficulty", free_cfg)
         assert free_level["min_level"] == free_level["max_level"]
         assert free.get("p_ceil", _signature_default(proc_room.generate_proc_room, "p_ceil")) == 0.0  # open top
         free_wall = free.get("wall_height", _signature_default(proc_room.generate_proc_room, "wall_height"))
         return [level["min_level"], level["max_level"], p["wall_height"], p["span_max"], p["max_span_sum"],
-                p["door_width_max"], place.column_count, 100 * place.column_prob, 100 * place.mid_room_furniture_prob,
-                100 * p["clutter_wall_bias_prob"],
+                p["door_width_max"], len(proc_room.CLUTTER_TALL_CYL_SLOTS), 100 * p["column_prob"],
+                100 * p["mid_room_furniture_prob"], 100 * p["clutter_wall_bias_prob"],
                 100 * p["p_ceil"], *p["ceiling_height_range"], free_level["min_level"], free_wall]
     return {**_tiers(cell), "models": [], "basis": []}
 
@@ -1086,7 +1082,7 @@ ANCHORS = {
     "d555_sensor.py#L111": "def stereo_validity",
     "observations.py#L47": "def reduce_depth_to_policy_grid", "d555_cfg.py#L150": "focal_length=",
     "composed_env_cfg.py#L604": "num_rerenders_on_reset = 1", "planner.py#L340": "def perturb_waypoints(",
-    "proc_room.py#L1062": "def generate_proc_room", "sim_real_cfg.py#L884": "IDEAL_SIM_CONTRACT",
+    "proc_room.py#L746": "def generate_proc_room", "sim_real_cfg.py#L884": "IDEAL_SIM_CONTRACT",
 }
 
 

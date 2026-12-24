@@ -797,16 +797,11 @@ def reset_robot_proc_room(
     device = env.device
 
     # The robot starts at any yaw, so its own pool keeps more than the planner's clearance.
-    if hasattr(env, "_proc_room_robot_spawn_pts"):
-        spawn_pts = env._proc_room_robot_spawn_pts[env_ids]       # (B, K, 2)
-        spawn_count = env._proc_room_robot_spawn_count[env_ids]    # (B,)
-    else:
-        spawn_pts = env._proc_room_spawn_pts[env_ids]       # (B, K, 2)
-        spawn_count = env._proc_room_spawn_count[env_ids]    # (B,)
+    spawn_pts = env._proc_room_robot_spawn_pts[env_ids]       # (B, K, 2)
+    spawn_count = env._proc_room_robot_spawn_count[env_ids]    # (B,)
 
     # Sample random index per env (bounded by actual count)
-    max_idx = spawn_count.clamp(min=1)  # avoid div-by-zero
-    indices = (torch.rand(num_resets, device=device) * max_idx.float()).long()
+    indices = (torch.rand(num_resets, device=device) * spawn_count).long()
     indices = indices.clamp(max=spawn_pts.shape[1] - 1)
 
     # Gather selected XY positions
@@ -846,20 +841,19 @@ def reset_robot_proc_room(
 def randomize_proc_room_difficulty(
     env: ManagerBasedEnv,
     env_ids: torch.Tensor,
-    max_level: int = 7,
-    min_level: int = 0,
+    min_level: int,
+    max_level: int,
 ) -> None:
     """Sample uniform random room difficulty per env on episode reset.
 
     Sets ``env._proc_room_difficulty`` which is read by ``generate_proc_room``
-    to control the number of walls, furniture, and clutter placed.
+    to control how much furniture and clutter it places.
 
     Args:
         env: The environment instance.
         env_ids: Indices of environments being reset.
+        min_level: Minimum difficulty level (inclusive).
         max_level: Maximum difficulty level (inclusive).
-        min_level: Minimum difficulty level (inclusive).  Set equal to
-            max_level to lock difficulty to a fixed value.
     """
     if not hasattr(env, "_proc_room_difficulty"):
         env._proc_room_difficulty = torch.zeros(

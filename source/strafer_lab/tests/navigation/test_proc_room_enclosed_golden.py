@@ -221,13 +221,13 @@ _SWEEP_GOLDEN = {
 
 def test_the_sweep_covers_the_enclosed_room_events():
     """The sweep's difficulties are the range the enclosed room's events draw, and its term poses the ceiling and
-    builds the robot spawn pool, so every phase those arguments reach runs under the guard."""
+    places mid-room columns and furniture, so every phase those arguments reach runs under the guard."""
     difficulty = _env_cfg._RANDOMIZE_PROC_ROOM_DIFFICULTY_ENCLOSED.params
     assert (difficulty["min_level"], difficulty["max_level"]) == (DIFFICULTIES[0], DIFFICULTIES[-1])
     params = _enclosed_room_params()
     assert params["ceiling_entity_name"] == "ceiling"
-    assert params["robot_spawn_inflation_cells"] > 0
-    assert params["placement"] is not None
+    assert params["column_prob"] > 0.0
+    assert params["mid_room_furniture_prob"] > 0.0
 
 
 def test_enclosed_room_output_matches_goldens():

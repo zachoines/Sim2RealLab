@@ -360,8 +360,8 @@ class TestSampleEndpointPairs:
 
 class TestPlanOverPairs:
     def test_an_obstacle_free_grid_is_counted_not_raised(self):
-        """Open-field difficulties really do generate these, and one of them
-        must not abort the sweep it appears in."""
+        """A grid with nothing in it has no clearance to measure, and must not
+        abort the sweep it appears in."""
         occ = _open_grid()
         free = np.ones((60, 60), dtype=bool)
         pairs = [(np.array([1.0, 1.0]), np.array([4.0, 1.0]))] * 3

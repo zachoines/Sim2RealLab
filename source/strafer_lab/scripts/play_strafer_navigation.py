@@ -159,7 +159,7 @@ def main() -> None:
 
     if args.open_rooms:
         room = getattr(env_cfg.events, "generate_room", None)
-        if room is None or "p_ceil" not in room.params:
+        if room is None:
             raise SystemExit(f"--open_rooms: {args.env} builds no ceiling to leave off")
         room.params["p_ceil"] = 0.0
 

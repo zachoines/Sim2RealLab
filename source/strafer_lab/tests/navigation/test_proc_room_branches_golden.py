@@ -63,7 +63,7 @@ def _spread_origins(num_envs):
 
 
 def _enclosed(**overrides):
-    return {**_env_cfg._GENERATE_PROC_ROOM_ENCLOSED.params, **overrides}
+    return {**_env_cfg._GENERATE_PROC_ROOM.params, **overrides}
 
 
 _ALL8 = (tuple(range(8)),)

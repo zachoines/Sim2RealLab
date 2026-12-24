@@ -171,7 +171,7 @@ $ISAACLAB -p source/strafer_lab/scripts/play_strafer_navigation.py \
 MP4 lands in `logs/rsl_rl/strafer_navigation/play_videos/play_<timestamp>/`.
 
 The goal, rolling subgoal and path are drawn onto the frames, and the robot is outlined in
-magenta: most enclosed rooms have a ceiling, which leaves their floor black from above. For
+magenta: most rooms have a ceiling, which leaves their floor black from above. For
 cleaner shots, `--open_rooms` builds every room without a ceiling, so the room renders lit and
 the robot reads on its own, and `--no_robot_outline` then drops the outline. Rooms without a
 ceiling are normal in training, but most episodes draw one, so use this for watching tracking,
@@ -478,7 +478,7 @@ without it you get Kit's default pose.
 The goal, subgoal and path are not in the scene, so the stream does not show them: a prim in
 the stage is rendered by every camera, the policy's D555 included. Recorded `--video` frames
 draw them as an overlay, with the robot's footprint outlined in magenta so it stays visible in
-the dark enclosed rooms; the livestream has no such overlay.
+the dark rooms; the livestream has no such overlay.
 
 ```bash
 tools/kit_boot_watchdog.sh --label gui -- "$ISAACLAB" -p \

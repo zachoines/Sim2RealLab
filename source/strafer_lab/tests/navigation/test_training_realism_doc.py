@@ -162,8 +162,8 @@ def _noise(t, term):
     return getattr(_c(t).observations.policy, term).noise
 
 
-def _event(t, name, cls=None):
-    term = getattr((cls or _c(t)).events, name, None)
+def _event(t, name):
+    term = getattr(_c(t).events, name, None)
     return None if term is None else term.params
 
 
@@ -741,8 +741,6 @@ def _():
             return [pose["x"][1], curriculum["initial_range"], curriculum["step_size"], curriculum["success_threshold"],
                     curriculum["max_range"], g.min_goal_distance, *g.resampling_time_range]
         assert _event(t, "reset_robot")["yaw_range"] == (-math.pi, math.pi)
-        # The turning goal draw is the camera stacks' alone.
-        assert _cfg(CAMERA_FREE[t]).commands.goal_command.turning_goal_prob == 0.0
         g = _c(t).commands.goal_command
         return [proc_room.ROBOT_SPAWN_EROSION_CELLS, proc_room.GRID_RES, g.turning_goal_prob, g.turning_goal_candidates]
     return {**_tiers(cell), "models": [], "basis": []}
@@ -757,15 +755,10 @@ def _():
         if p is None:
             return "a plane"
         level = _event(t, "randomize_difficulty")
-        free_cfg = _cfg(CAMERA_FREE[t])
-        free, free_level = _event(t, "generate_room", free_cfg), _event(t, "randomize_difficulty", free_cfg)
-        assert free_level["min_level"] == free_level["max_level"]
-        assert free.get("p_ceil", _signature_default(proc_room.generate_proc_room, "p_ceil")) == 0.0  # open top
-        free_wall = free.get("wall_height", _signature_default(proc_room.generate_proc_room, "wall_height"))
         return [level["min_level"], level["max_level"], p["wall_height"], p["span_max"], p["max_span_sum"],
                 p["door_width_max"], len(proc_room.CLUTTER_TALL_CYL_SLOTS), 100 * p["column_prob"],
                 100 * p["mid_room_furniture_prob"], 100 * p["clutter_wall_bias_prob"],
-                100 * p["p_ceil"], *p["ceiling_height_range"], free_level["min_level"], free_wall]
+                100 * p["p_ceil"], *p["ceiling_height_range"]]
     return {**_tiers(cell), "models": [], "basis": []}
 
 
@@ -1081,7 +1074,7 @@ ANCHORS = {
     "noise_models.py#L511": "class DepthNoiseModel(", "d555_noise.py#L91": "class D555NoiseCfg",
     "d555_sensor.py#L111": "def stereo_validity",
     "observations.py#L47": "def reduce_depth_to_policy_grid", "d555_cfg.py#L150": "focal_length=",
-    "composed_env_cfg.py#L604": "num_rerenders_on_reset = 1", "planner.py#L340": "def perturb_waypoints(",
+    "composed_env_cfg.py#L553": "num_rerenders_on_reset = 1", "planner.py#L340": "def perturb_waypoints(",
     "proc_room.py#L751": "def generate_proc_room", "sim_real_cfg.py#L884": "IDEAL_SIM_CONTRACT",
 }
 

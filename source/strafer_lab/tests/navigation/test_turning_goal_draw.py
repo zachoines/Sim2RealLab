@@ -75,7 +75,7 @@ def _new_rooms(env, root, ids=None):
     """Generate the envs' rooms (every env's by default) with the enclosed arguments and put each robot on a point of
     its robot pool."""
     ids = torch.arange(env.num_envs) if ids is None else torch.tensor(ids)
-    _proc_room.generate_proc_room(env, ids, **dict(_env_cfg._GENERATE_PROC_ROOM_ENCLOSED.params))
+    _proc_room.generate_proc_room(env, ids, **dict(_env_cfg._GENERATE_PROC_ROOM.params))
     pick = (torch.rand(len(ids)) * env._proc_room_robot_spawn_count[ids].clamp(min=1).float()).long()
     root[ids, :2] = env._proc_room_robot_spawn_pts[ids, pick] + env.scene.env_origins[ids, :2]
 

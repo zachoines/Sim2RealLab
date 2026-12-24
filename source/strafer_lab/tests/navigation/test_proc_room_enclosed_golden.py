@@ -55,7 +55,7 @@ def _make_env(num_envs, difficulty):
 
 
 def _enclosed_room_params():
-    return dict(_env_cfg._GENERATE_PROC_ROOM_ENCLOSED.params)
+    return dict(_env_cfg._GENERATE_PROC_ROOM.params)
 
 
 SEEDS = (20260101, 20268020, 20275939, 20283858, 20291777, 20299696,
@@ -222,7 +222,7 @@ _SWEEP_GOLDEN = {
 def test_the_sweep_covers_the_enclosed_room_events():
     """The sweep's difficulties are the range the enclosed room's events draw, and its term poses the ceiling and
     places mid-room columns and furniture, so every phase those arguments reach runs under the guard."""
-    difficulty = _env_cfg._RANDOMIZE_PROC_ROOM_DIFFICULTY_ENCLOSED.params
+    difficulty = _env_cfg._RANDOMIZE_PROC_ROOM_DIFFICULTY.params
     assert (difficulty["min_level"], difficulty["max_level"]) == (DIFFICULTIES[0], DIFFICULTIES[-1])
     params = _enclosed_room_params()
     assert params["ceiling_entity_name"] == "ceiling"

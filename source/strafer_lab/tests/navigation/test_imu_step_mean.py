@@ -367,7 +367,7 @@ def test_every_scene_class_with_an_imu_builds_the_step_mean_imu():
             continue
         _assert_step_mean_imu(name, scene.d555_imu)
         seen += 1
-    assert seen >= 9, "the scene-class sweep collapsed"
+    assert seen >= 7, "the scene-class sweep collapsed"
 
 
 def test_the_stock_sensor_stays_selectable():

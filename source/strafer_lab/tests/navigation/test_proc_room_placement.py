@@ -76,7 +76,7 @@ def _make_env(num_envs, difficulty):
 def _run(seed=20260101, num_envs=8, difficulty=7, **overrides):
     torch.manual_seed(seed)
     env, entities = _make_env(num_envs, difficulty)
-    generate_proc_room(env, torch.arange(num_envs), **{**_env_cfg._GENERATE_PROC_ROOM_ENCLOSED.params, **overrides})
+    generate_proc_room(env, torch.arange(num_envs), **{**_env_cfg._GENERATE_PROC_ROOM.params, **overrides})
     return env, entities
 
 

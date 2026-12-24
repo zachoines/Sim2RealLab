@@ -6,13 +6,11 @@
 ``Isaac-Strafer-Nav-Capture-Bridge-ProcRoom-v0`` is the Bridge capture stack
 (full RGB + full depth + policy depth) on the ``procroom`` scene source — a
 training-distribution scene that isolates the scene axis of the drive-fault
-matrix so the same artifact and Jetson stack can be driven against it. The stack
-carries the policy depth camera, so the room is the enclosed one the depth
-variants train in.
+matrix so the same artifact and Jetson stack can be driven against it.
 
-These tests pin that the env registers, resolves to the CNN depth runner,
+These tests pin that the env registers, resolves to the CNN depth runner, and
 composes its two cameras + contact sensor + ProcRoom geometry / spawn /
-managers, and encloses the room. Config construction only — no Kit / GPU (env cfgs build in ~3s with
+managers. Config construction only — no Kit / GPU (env cfgs build in ~3s with
 ``LD_PRELOAD`` libgomp, which ``env_setup.sh`` sets on aarch64).
 """
 from __future__ import annotations
@@ -106,20 +104,7 @@ def test_procroom_reset_spawns_by_yaw_range(cfg):
 def test_procroom_managers_selected(cfg):
     assert type(cfg.commands).__name__ == "CommandsCfg_ProcRoom"
     assert type(cfg.terminations).__name__ == "TerminationsCfg_ProcRoom"
-    assert type(cfg.events).__name__ == "EventsCfg_ProcRoom_Realistic_Enclosed"
-
-
-def test_the_room_is_enclosed(cfg):
-    """A standalone ceiling entity (outside the collection) and a per-env RGB
-    fill light, with the generator fed the enclosed room's arguments."""
-    assert hasattr(cfg.scene, "ceiling")
-    assert hasattr(cfg.scene, "ceiling_light")
-    gen = cfg.events.generate_room.params
-    assert gen["ceiling_entity_name"] == "ceiling"
-    assert gen["wall_height"] > 1.0
-    # Difficulty is un-pinned to a room-mode range (not the open-top pin at 7).
-    diff = cfg.events.randomize_difficulty.params
-    assert diff["min_level"] < diff["max_level"]
+    assert type(cfg.events).__name__ == "EventsCfg_ProcRoom_Realistic"
 
 
 # ---------------------------------------------------------------------------
@@ -128,20 +113,21 @@ def test_the_room_is_enclosed(cfg):
 
 
 def test_scene_class_keeps_both_cameras_and_procroom_replication(cfg):
-    """The bridge composes the enclosed perception scene; that class keeps both
-    cameras and ProcRoom's per-env physics replication."""
+    """The bridge composes the perception scene; that class keeps both
+    cameras, a fill light for the RGB and ProcRoom's per-env physics replication."""
     from strafer_lab.tasks.navigation.strafer_env_cfg import (
-        StraferSceneCfg_ProcRoomPerceptionEnclosed,
+        StraferSceneCfg_ProcRoomPerception,
     )
 
-    assert type(cfg.scene) is StraferSceneCfg_ProcRoomPerceptionEnclosed
-    scene = StraferSceneCfg_ProcRoomPerceptionEnclosed(num_envs=1, env_spacing=10.0)
+    assert type(cfg.scene) is StraferSceneCfg_ProcRoomPerception
+    scene = StraferSceneCfg_ProcRoomPerception(num_envs=1, env_spacing=10.0)
     # Both render the deploy resolution, so they are told apart by prim path,
     # not by size.
     assert scene.d555_camera.width == PERCEPTION_WIDTH
     assert scene.d555_camera_perception.width == PERCEPTION_WIDTH
     assert scene.d555_camera.prim_path != scene.d555_camera_perception.prim_path
     assert hasattr(scene, "room_primitives")
+    assert hasattr(scene, "ceiling_light")
     # ProcRoom rooms are per-env replicated primitives, so physics replicates.
     assert scene.replicate_physics is True
 

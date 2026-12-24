@@ -27,11 +27,8 @@ standard manager cfgs from them.
 - **`SceneSourceCfg(kind=...)`** — `plane` / `infinigen` / `procroom` / `none`.
   The seam that makes a foreign USD a parameter, not a subclass. `procroom` is
   a fast, low-memory, fairly coarse generator that adds room-like depth
-  characteristics to training. On it the sensor profile selects the room: a
-  stack carrying the policy depth camera (profile `depth` / `full`) composes the
-  enclosed room (tall walls and furniture, a ceiling, the enclosed room's
-  events), and the camera-free profile the open-top room, so NOCAM is untouched
-  by the enclosure.
+  characteristics to training. Every stack on it builds the same room; the
+  sensor profile only adds cameras to its scene.
 - **`RealismCfg(level=..., localization_drift=...)`** — `ideal` / `real` /
   `robust` DR + noise tier. `localization_drift` opts a variant out of the
   tier's referent-frame drift; it is off for the capture and bridge variants,
@@ -54,14 +51,12 @@ Two families, prefix `Isaac-Strafer-Nav-`:
   `-RLNoCam-v0`, `-RLNoCam-Subgoal-{Real,Robust}-v0`, each + `-Play`, and the
   recurrent pair `-RLNoCam-Subgoal-Robust-GRU-v0` /
   `-RLNoCam-Subgoal-Real-Play-GRU-v0`): **fixed** sensor stack — the obs
-  contract a trained policy was fitted against. On ProcRoom the depth IDs
-  compose the enclosed room and the NoCam IDs the open-top room.
+  contract a trained policy was fitted against.
 - **Capture** (`-Capture-Teleop-v0`, `-Capture-Bridge-v0`,
   `-Capture-Bridge-ProcRoom-v0`, `-Capture-Coverage-v0`):
   the registered stack is a **default preset**, operator-overridable per session.
   The `-Bridge-ProcRoom` variant is the Bridge stack on the `procroom` source
-  (a training-distribution scene, the enclosed room since the stack carries
-  the policy depth camera) instead of `infinigen`; it is `--mode bridge`
+  (a training-distribution scene) instead of `infinigen`; it is `--mode bridge`
   only, since ProcRoom has no loaded scene USD for `--scene-usd` / `--mode
   harness` to resolve.
 

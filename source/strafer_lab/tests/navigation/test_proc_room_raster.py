@@ -192,7 +192,7 @@ class _Scene(dict):
 
 def test_the_env_keeps_the_grid_its_free_space_came_from():
     """After a reset of every env, and after one of a few, in any order, which leaves the others' grids alone."""
-    params = _env_cfg._GENERATE_PROC_ROOM_ENCLOSED.params
+    params = _env_cfg._GENERATE_PROC_ROOM.params
     torch.manual_seed(20261223)
     env = SimpleNamespace(num_envs=16, device="cpu", scene=_Scene(room_primitives=_Entity(), ceiling=_Entity()))
     env._proc_room_difficulty = torch.randint(4, 8, (16,))

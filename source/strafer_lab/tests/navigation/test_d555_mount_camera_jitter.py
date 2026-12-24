@@ -63,12 +63,12 @@ def _quat_close(a, b, atol=1e-6):
 
 @pytest.mark.parametrize("name", _DEPTH)
 def test_depth_variants_point_the_rendered_camera(name):
-    assert hasattr(_events(name), _TERM)
+    assert getattr(_events(name), _TERM) is not None
 
 
 @pytest.mark.parametrize("name", _NOCAM)
 def test_camera_free_variants_leave_the_rendered_camera_alone(name):
-    assert not hasattr(_events(name), _TERM)
+    assert getattr(_events(name), _TERM) is None
 
 
 @pytest.mark.parametrize("name", _DEPTH)

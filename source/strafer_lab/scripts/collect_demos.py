@@ -288,8 +288,6 @@ def main():
         resolution=(1280, 720),
     )
 
-    import random
-
     # Create the environment with the resolved config
     env = gym.make(args_cli.task, cfg=env_cfg)
 
@@ -312,28 +310,6 @@ def main():
     )
     print(f"[Demo] Camera set: eye={cam_eye.tolist()}, target={cam_target.tolist()}")
 
-    # Enable random ProcRoom difficulty per episode (levels 0-7)
-    max_difficulty = 7
-    if hasattr(unwrapped, "_proc_room_difficulty"):
-        has_proc_room = True
-        print(f"[Demo] ProcRoom detected — randomizing difficulty 0-{max_difficulty} per episode")
-    else:
-        has_proc_room = False
-        # Create the attribute so generate_proc_room uses it
-        try:
-            unwrapped._proc_room_difficulty = torch.randint(
-                0, max_difficulty + 1, (env_cfg.scene.num_envs,), device=unwrapped.device
-            )
-            has_proc_room = True
-            print(f"[Demo] ProcRoom difficulty injected — randomizing 0-{max_difficulty} per episode")
-        except Exception:
-            print("[Demo] No ProcRoom curriculum — using default env config")
-
-    def _randomize_difficulty():
-        if has_proc_room:
-            unwrapped._proc_room_difficulty[:] = random.randint(0, max_difficulty)
-
-    _randomize_difficulty()
     obs, info = env.reset()
 
     # Extract the policy observation
@@ -434,7 +410,6 @@ def main():
             if buttons["b"]:
                 print(f"  [Episode {writer.num_episodes}] DISCARDED ({episode_step} steps)")
                 writer.end_episode(keep=False)
-                _randomize_difficulty()
                 obs, info = env.reset()
                 writer.begin_episode()
                 episode_step = 0
@@ -516,12 +491,10 @@ def main():
             if done:
                 writer.end_episode(keep=True)
                 n = writer.num_episodes
-                lvl = unwrapped._proc_room_difficulty[0].item() if has_proc_room else "N/A"
-                print(f"  [Episode {n}] saved ({episode_step} steps, difficulty={lvl})")
+                print(f"  [Episode {n}] saved ({episode_step} steps)")
                 if n >= args_cli.max_episodes:
                     print(f"\nReached {args_cli.max_episodes} episodes — stopping.")
                     break
-                _randomize_difficulty()
                 obs, info = env.reset()
                 writer.begin_episode()
                 episode_step = 0

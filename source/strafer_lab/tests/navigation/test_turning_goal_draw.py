@@ -397,14 +397,17 @@ def test_a_replan_from_inside_the_clearance_plans_and_keeps_the_clearance_after_
         start = (np.array([r, c]) + 0.5) * GRID_RES + np.array(_PROC_ROOM_GRID_ORIGIN)
         assert _distance_to_occupied(start[None], occupancy)[0] < PLANNER_CLEARANCE_M
         root[b, :2] = torch.from_numpy(start).float() + env.scene.env_origins[b, :2]
-    term._replan_steps = 1
-    for _ in range(4):
+    # Every other env is due at a time, so that a replan has to pick each one's own grids.
+    term._replan_steps = 2
+    term._steps_since_plan[:] = torch.arange(env.num_envs) % 2
+    for step in range(4):
         before = term.path_cursor.paths.clone()
         term._replan(root[:, :2])
+        due = [b for b in range(env.num_envs) if b % 2 != step % 2]
         for b in range(env.num_envs):
-            assert not torch.equal(term.path_cursor.paths[b], before[b])
-            assert torch.allclose(term.path_cursor.paths[b, 0], root[b, :2], atol=1e-5)
+            assert torch.equal(term.path_cursor.paths[b], before[b]) == (b not in due)
+        assert torch.allclose(term.path_cursor.paths[due, 0], root[due, :2], atol=1e-5)
         # The first step is not tested. It ends one cell past the free cell beside the robot, up to 0.224 m away, so
         # two cells leave out all of it but its end.
-        least = _least_distance(env, term, range(env.num_envs), away_from_start_m=2 * GRID_RES)
+        least = _least_distance(env, term, due, away_from_start_m=2 * GRID_RES)
         assert least >= PLANNER_CLEARANCE_M - _BETWEEN_WAYPOINTS_M

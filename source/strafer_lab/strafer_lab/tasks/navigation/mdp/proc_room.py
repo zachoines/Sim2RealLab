@@ -595,8 +595,8 @@ def _build_occupancy_grid(
     grid_origin_x = -G * GRID_RES / 2.0  # -4.0 for 80 cells
     grid_origin_y = -G * GRID_RES / 2.0
 
-    # From each object's centre to each row's and each column's centre line. In float64, so that the poses decide which
-    # cells an edge reaches, not rounding.
+    # From each object's centre to each row's and each column's centre line. In float64, so that rounding decides only
+    # an edge that falls exactly on a cell's border, where the object covers none of the cell.
     half = GRID_RES / 2.0
     centres = (torch.arange(G, device=device, dtype=torch.float64) + 0.5) * GRID_RES + grid_origin_x
     dx = centres - poses[:, :, 0:1].double()  # (B, N, G)

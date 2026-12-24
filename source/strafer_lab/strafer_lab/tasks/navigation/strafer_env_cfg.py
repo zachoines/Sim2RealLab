@@ -2099,8 +2099,8 @@ class RewardsCfg_ProcRoom_Subgoal_Depth(RewardsCfg_ProcRoom_Subgoal):
     weighted, so it is a native no-op (Isaac Lab's RewardManager skips zero-
     weight terms before calling the func) and re-enabling it is a one-float
     flip. It ships off because the current ProcRoom env structurally starves
-    it: the A* planner line-of-sight-shortcuts paths straight and keeps them
-    clear of obstacles, so a planned path is a pre-cleared near-straight shot and
+    it: the A* planner takes paths around obstacles and keeps them clear of
+    every one, so obstacles stand beside a planned path, not on it, and
     the forward camera rarely faces an on-path obstacle to steer around — the
     validated DEPTH_SUBGOAL win is that the depth *observation* tracks the path
     better than proprioception, not reactive sensed-obstacle avoidance. The

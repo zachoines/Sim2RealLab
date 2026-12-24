@@ -159,6 +159,7 @@ def test_the_raster_unions_active_objects_and_skips_parked_ones():
     both = _raster(poses, torch.tensor([[True, True, False]]), sizes, is_round)
     assert torch.equal(both, torch.maximum(alone[0], alone[1]))
     assert float(torch.minimum(alone[0], alone[1]).sum()) > 0.0  # the two overlap, so the union is a real one
+    assert float(torch.minimum(alone[2], both).sum()) == 0.0  # the third, parked, marks nothing
 
 
 def test_the_shape_table_matches_the_palette():
@@ -217,3 +218,4 @@ def test_the_path_statistics_script_plans_at_the_clearance():
         stats, _, _ = script.measure_procroom(vanilla=vanilla, overrides={}, num_envs=8, resets=1, pairs_per_env=8,
                                            seed=20261223, min_separation_m=1.0)
         assert min(s.min_clearance_m for s in stats) >= _proc_room.PLANNER_CLEARANCE_M - 0.0013
+        assert {s.inflation_radius_m for s in stats} == {_proc_room.PLANNER_CLEARANCE_M}

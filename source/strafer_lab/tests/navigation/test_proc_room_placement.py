@@ -3,7 +3,8 @@
 
 """CPU tests for the generator's placement sequence, park rank and column phase.
 
-The branch goldens' ``no-difficulty`` case pins the *default* path. These
+The branch goldens' ``no-difficulty`` cases pin the default path of an env with
+no level set; no digest pins the camera-free tasks' own level-7 rooms. These
 cover the ``placement`` surface: that an explicitly-vanilla ``PlacementCfg`` is
 byte-for-byte the ``None`` path, that the group-atomic park rank reproduces and
 generalizes the two-tier ladder, that the mid-room column phase is additive and
@@ -127,9 +128,10 @@ _VANILLA_PLACEMENT = PlacementCfg(
 def test_explicit_vanilla_placement_matches_the_none_path(seed, difficulty, num_envs):
     """A ``PlacementCfg`` spelling out the vanilla order is byte-for-byte ``None``.
 
-    The branch goldens' ``no-difficulty`` cases freeze the ``None`` path; this pins
-    the two against each other over a seed × difficulty × batch sweep, so the
-    sequence and rank are the data the loops hold hardcoded."""
+    The branch goldens' ``no-difficulty`` cases freeze the ``None`` path of an env
+    with no level set; this pins the two against each other over a seed ×
+    difficulty × batch sweep, so the sequence and rank are the data the loops hold
+    hardcoded."""
     implicit = _digest(*_run(seed=seed, num_envs=num_envs, difficulty=difficulty))
     explicit = _digest(
         *_run(seed=seed, num_envs=num_envs, difficulty=difficulty,

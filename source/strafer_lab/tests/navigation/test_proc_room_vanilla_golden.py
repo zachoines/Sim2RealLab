@@ -41,9 +41,6 @@ class _Scene(dict):
 # caller that relies on omission.
 _SIGNATURE_GOLDEN = {
     "collection_name": "'room_primitives'",
-    "max_internal_walls": '0',
-    "max_furniture": '0',
-    "max_clutter": '0',
     "wall_height": '1.0',
     "door_width_max": '1.2',
     "span_max": '7.0',

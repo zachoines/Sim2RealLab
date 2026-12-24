@@ -1,15 +1,12 @@
 # Copyright (c) 2025, Strafer Lab Project
 # SPDX-License-Identifier: BSD-3-Clause
 
-"""CPU tests for the generator's placement sequence, park rank and column phase.
+"""CPU tests for the generator's placement levers.
 
-The branch goldens' ``no-difficulty`` cases pin the default path of an env with
-no level set; no digest pins the camera-free tasks' own level-7 rooms. These
-cover the ``placement`` surface: that an explicitly-vanilla ``PlacementCfg`` is
-byte-for-byte the ``None`` path, that the group-atomic park rank reproduces and
-generalizes the two-tier ladder, that the mid-room column phase is additive and
-bounded away from the solvability seed, and that the seed correction
-(``relocate_blocked_bfs_seed``) removes blocked cells from the spawn pool.
+That the park rank protects the columns within their own category, that the
+mid-room column phase is additive and bounded away from the solvability seed,
+and that the seed correction (``relocate_blocked_bfs_seed``) removes blocked
+cells from the spawn pool.
 
 No Kit / GPU. Run with the pure-Python lab tests.
 """
@@ -28,6 +25,7 @@ from strafer_lab.tasks.navigation.mdp import proc_room as _proc_room
 from strafer_lab.tasks.navigation.mdp.commands import _PROC_ROOM_GRID_ORIGIN
 from strafer_lab.tasks.navigation.mdp.proc_room import (
     BFS_SEED_CLEARANCE,
+    CLUTTER_ORDINARY_SLOTS,
     CLUTTER_SLOTS,
     CLUTTER_TALL_CYL_SLOTS,
     FURNITURE_SLOTS,
@@ -36,14 +34,10 @@ from strafer_lab.tasks.navigation.mdp.proc_room import (
     MID_ROOM_FURNITURE_WALL_CLEARANCE,
     OBJECT_SIZES,
     WALL_SLOTS,
-    CompoundCfg,
     PlacementCfg,
     _free_space_components,
     _relocate_blocked_seeds,
     _rotated_aabb_half_extents,
-    _VANILLA_CLUTTER_SEQUENCE,
-    _VANILLA_FURNITURE_SEQUENCE,
-    _VANILLA_PARK_RANK,
     _xy_to_grid,
     column_protected_park_rank,
     generate_proc_room,
@@ -110,36 +104,6 @@ def _digest(env, entities):
     return h.hexdigest()
 
 
-_VANILLA_PLACEMENT = PlacementCfg(
-    furniture_sequence=_VANILLA_FURNITURE_SEQUENCE,
-    clutter_sequence=_VANILLA_CLUTTER_SEQUENCE,
-    park_rank=_VANILLA_PARK_RANK,
-)
-
-
-# ---------------------------------------------------------------------------
-# The refactor's equivalence, stated as data
-# ---------------------------------------------------------------------------
-
-
-@pytest.mark.parametrize("seed", (20260101, 20275939))
-@pytest.mark.parametrize("difficulty", range(8))
-@pytest.mark.parametrize("num_envs", (1, 8))
-def test_explicit_vanilla_placement_matches_the_none_path(seed, difficulty, num_envs):
-    """A ``PlacementCfg`` spelling out the vanilla order is byte-for-byte ``None``.
-
-    The branch goldens' ``no-difficulty`` cases freeze the ``None`` path of an env
-    with no level set; this pins the two against each other over a seed ×
-    difficulty × batch sweep, so the sequence and rank are the data the loops hold
-    hardcoded."""
-    implicit = _digest(*_run(seed=seed, num_envs=num_envs, difficulty=difficulty))
-    explicit = _digest(
-        *_run(seed=seed, num_envs=num_envs, difficulty=difficulty,
-              placement=_VANILLA_PLACEMENT)
-    )
-    assert implicit == explicit
-
-
 def test_health_sink_does_not_perturb_generation():
     """The instrument observes; it must not move a pose or a draw."""
     without = _digest(*_run())
@@ -151,109 +115,17 @@ def test_health_sink_does_not_perturb_generation():
 
 
 # ---------------------------------------------------------------------------
-# Sequences
-# ---------------------------------------------------------------------------
-
-
-def _active_xy(env, entities, slots):
-    mask = env._proc_room_active_mask[:, slots]
-    xy = entities["room_primitives"].body_poses[:, slots, :2]
-    return sorted(tuple(round(v, 6) for v in p) for p in xy[mask].tolist())
-
-
-def test_clutter_permutation_relabels_an_identical_geometry():
-    """The clutter sampler never reads the slot's size and its rejection tests
-    compare XY only, so permuting the clutter sequence attaches the *same*
-    geometric sequence to different slots. This is what lets the mid-room-column
-    presence lever reorder the clutter sequence free of side effects.
-
-    Stated for the placement phase alone: the retry ladder reads slots, so on a
-    room it strips the relabeling does move geometry. Sparse rooms keep the
-    ladder out of it, and the sink proves they did."""
-    promoted = tuple(CLUTTER_TALL_CYL_SLOTS) + tuple(
-        s for s in CLUTTER_SLOTS if s not in set(CLUTTER_TALL_CYL_SLOTS)
-    )
-    sink_base, sink_perm = {}, {}
-    base = _run(difficulty=4, health_sink=sink_base, placement=_VANILLA_PLACEMENT)
-    perm = _run(difficulty=4, health_sink=sink_perm,
-                placement=PlacementCfg(clutter_sequence=promoted))
-    assert sink_base["ladder_passes"] == sink_perm["ladder_passes"] == 0
-    assert _active_xy(*base, CLUTTER_SLOTS) == _active_xy(*perm, CLUTTER_SLOTS)
-    # Non-vacuous: the slots those positions landed on did change.
-    assert not torch.equal(
-        base[0]._proc_room_active_mask[:, CLUTTER_SLOTS],
-        perm[0]._proc_room_active_mask[:, CLUTTER_SLOTS],
-    )
-
-
-def test_furniture_permutation_changes_the_geometry():
-    """The furniture sampler *does* read ``OBJECT_SIZES[slot, :2]`` for its wall
-    inset, so the two categories cannot be assumed symmetric — a furniture
-    permutation of unlike footprints is a real geometry change, not a
-    relabeling."""
-    perm = (22, 21, 20) + tuple(FURNITURE_SLOTS[3:])  # 1.2x0.3 shelf for a 0.8x0.6 table
-    base = _run(difficulty=4, placement=_VANILLA_PLACEMENT)
-    swapped = _run(difficulty=4, placement=PlacementCfg(furniture_sequence=perm))
-    assert _active_xy(*base, FURNITURE_SLOTS) != _active_xy(*swapped, FURNITURE_SLOTS)
-
-
-def test_a_short_sequence_bounds_the_level_budget():
-    """Level 7 asks for 8 furniture; a 3-slot sequence caps it at 3."""
-    env, _ = _run(placement=PlacementCfg(furniture_sequence=(20, 21, 22)))
-    active = env._proc_room_active_mask[:, FURNITURE_SLOTS]
-    assert active.sum(dim=1).max() <= 3
-    assert not active[:, 3:].any()
-
-
-# ---------------------------------------------------------------------------
 # Park rank
 # ---------------------------------------------------------------------------
 
 
-def _park_ladder(active_row, rank, passes):
-    """Reference walk of a rank over one env's active mask."""
-    active = dict(enumerate(active_row))
-    for _ in range(passes):
-        for group in rank:
-            if any(active[s] for s in group):
-                for s in group:
-                    active[s] = False
-                break
-    return active
-
-
 def test_column_protected_rank_reorders_within_clutter_only():
     rank = column_protected_park_rank()
-    assert sorted(s for g in rank for s in g) == sorted(CLUTTER_SLOTS + FURNITURE_SLOTS)
-    flat = [s for g in rank for s in g]
-    columns = set(CLUTTER_TALL_CYL_SLOTS)
-    ordinary = [s for s in CLUTTER_SLOTS if s not in columns]
+    assert sorted(rank) == sorted(CLUTTER_SLOTS + FURNITURE_SLOTS)
     # Every ordinary clutter slot is parked before either column, and every
     # furniture slot after both — protection bounded by its own category.
-    assert max(flat.index(s) for s in ordinary) < min(flat.index(s) for s in columns)
-    assert max(flat.index(s) for s in columns) < min(
-        flat.index(s) for s in FURNITURE_SLOTS
-    )
-
-
-def test_park_rank_parks_groups_atomically():
-    """A compound must leave as a unit — the property groups exist for."""
-    group = (28, 29, 30)
-    rest = [s for s in reversed(CLUTTER_SLOTS) if s not in group]
-    rank = (group,) + tuple((s,) for s in rest + list(reversed(FURNITURE_SLOTS)))
-    active = _park_ladder([True] * 44, rank, passes=1)
-    assert not any(active[s] for s in group)
-    assert all(active[s] for s in rest)
-
-
-def test_park_rank_terminates_in_one_pass_per_group():
-    """Groups are disjoint and nothing re-activates, so the index of the first
-    active group strictly increases; ``len(rank)`` passes strip everything."""
-    rank = column_protected_park_rank()
-    active = _park_ladder([True] * 44, rank, passes=len(rank))
-    assert not any(active[s] for g in rank for s in g)
-    # The terminal geometry is the bare perimeter box — walls are not ranked.
-    assert all(active[s] for s in WALL_SLOTS)
+    assert max(rank.index(s) for s in CLUTTER_ORDINARY_SLOTS) < min(rank.index(s) for s in CLUTTER_TALL_CYL_SLOTS)
+    assert max(rank.index(s) for s in CLUTTER_TALL_CYL_SLOTS) < min(rank.index(s) for s in FURNITURE_SLOTS)
 
 
 def test_unsolvable_rooms_strip_to_the_perimeter_and_stay_solvable():
@@ -267,49 +139,6 @@ def test_unsolvable_rooms_strip_to_the_perimeter_and_stay_solvable():
     )
     assert env._proc_room_spawn_count.min() > 0
     assert env._proc_room_active_mask[:, WALL_SLOTS].any(dim=1).all()
-
-
-# ---------------------------------------------------------------------------
-# Validators
-# ---------------------------------------------------------------------------
-
-
-@pytest.mark.parametrize(
-    "kwargs",
-    (
-        {"furniture_sequence": (20, 20)},
-        {"furniture_sequence": (20, 30)},
-        {"clutter_sequence": (28, 28)},
-        {"clutter_sequence": (28, 20)},
-        {"park_rank": ()},
-        {"park_rank": ((),)},
-        {"park_rank": ((28,), (28,))},
-        {"park_rank": tuple((s,) for s in list(CLUTTER_SLOTS) + FURNITURE_SLOTS + [0])},
-        {"park_rank": tuple((s,) for s in CLUTTER_SLOTS)},
-        {"column_prob": 1.5},
-        {"column_prob": -0.1},
-        {"column_count": 3},
-        {"column_count": -1},
-        {"column_slots": (28, 28)},
-        {"column_slots": (20,)},
-        {"column_seed_clearance": BFS_SEED_CLEARANCE - 0.01},
-        {"column_radius_max": 0.4},
-        {"mid_room_furniture_prob": 1.5},
-        {"mid_room_furniture_prob": -0.1},
-        {"mid_room_furniture_prob": float("nan")},
-        {"mid_room_furniture_prob": True},
-        {"mid_room_furniture_prob": "0.5"},
-    ),
-)
-def test_placement_cfg_rejects_an_unsound_lever(kwargs):
-    with pytest.raises(ValueError):
-        PlacementCfg(**kwargs)
-
-
-def test_placement_cfg_accepts_the_shipped_shapes():
-    PlacementCfg()
-    PlacementCfg(park_rank=column_protected_park_rank())
-    PlacementCfg(column_prob=0.5, column_count=2)
 
 
 # ---------------------------------------------------------------------------
@@ -330,7 +159,7 @@ def _column_presence(env):
 
 @pytest.mark.parametrize("difficulty", (4, 5, 6, 7))
 def test_column_phase_raises_mid_room_presence(difficulty):
-    """The two tall cylinders sit at the end of the clutter sequence, so today
+    """The two tall cylinders are the last clutter slots, so without the phase
     only level 7 reaches them at all. The phase makes them a per-episode draw."""
     off, _ = _run(num_envs=32, difficulty=difficulty)
     on, _ = _run(num_envs=32, difficulty=difficulty, placement=_COLUMNS)
@@ -369,16 +198,25 @@ def test_columns_clear_the_bfs_seed_and_stay_inside_the_room():
     assert inside.all()
 
 
+@pytest.mark.parametrize(("side", "seats"), ((2.2, False), (2.4, True)))
+def test_column_phase_needs_a_band_between_the_seed_and_the_walls(side, seats):
+    """A column's centre keeps 0.64 m from the room's (the seed clearance and its half-diagonal) and 0.5 m from the
+    wall line, so a square room narrower than 2.28 m has no seat for one."""
+    sink = {}
+    _run(num_envs=16, health_sink=sink, placement=_COLUMNS, span_max=4.0, max_span_sum=2 * side)
+    assert sink["column_phase_fired"] == 16
+    assert (sink["placed_columns"] > 0) == seats
+
+
 def test_column_phase_is_additive_not_a_displacement():
     """The phase gives the ordinary scatter its own budget back: at level 4 the
     same four leading clutter slots are still the ones attempted, and the
     columns arrive on top of them rather than in place of two."""
     env, _ = _run(num_envs=32, difficulty=4, placement=_COLUMNS)
     active = env._proc_room_active_mask
-    ordinary = [s for s in CLUTTER_SLOTS if s not in set(CLUTTER_TALL_CYL_SLOTS)]
-    assert active[:, list(CLUTTER_TALL_CYL_SLOTS)].all()
-    assert not active[:, ordinary[4:]].any()
-    assert active[:, ordinary[:4]].sum(dim=1).max() == 4
+    assert active[:, CLUTTER_TALL_CYL_SLOTS].all()
+    assert not active[:, CLUTTER_ORDINARY_SLOTS[4:]].any()
+    assert active[:, CLUTTER_ORDINARY_SLOTS[:4]].sum(dim=1).max() == 4
 
 
 def test_column_phase_off_draws_nothing():
@@ -487,12 +325,11 @@ def test_health_sink_reports_placement_and_park_counts():
     env, _ = _run(num_envs=32, difficulty=7, span_max=4.0, health_sink=sink,
                   placement=_COLUMNS)
     active = env._proc_room_active_mask
-    ordinary = [s for s in CLUTTER_SLOTS if s not in set(CLUTTER_TALL_CYL_SLOTS)]
     assert sink["envs"] == 32
     assert sink["column_phase_fired"] == 32
     assert sink["placed_columns"] == 64
     # Parks are what the ladder took back off the pre-ladder placement.
-    assert sink["parked_clutter"] == sink["placed_clutter"] - int(active[:, ordinary].sum())
+    assert sink["parked_clutter"] == sink["placed_clutter"] - int(active[:, CLUTTER_ORDINARY_SLOTS].sum())
     assert sink["parked_furniture"] == (
         sink["placed_furniture"] - int(active[:, FURNITURE_SLOTS].sum())
     )
@@ -720,22 +557,9 @@ def test_health_sink_counts_corner_rule_components_under_the_corner_rule():
 
 
 # ---------------------------------------------------------------------------
-# Compounds (H1 primitive clusters)
+# Mid-room furniture
 # ---------------------------------------------------------------------------
 
-# A wide "wardrobe": the two 1.2x0.3 shelves side by side against a wall,
-# deliberately overlapping in x (dx = +-0.4 -> 0.4 m within-compound overlap),
-# flush to the wall (dy = 0.15 = half the 0.3 m depth).
-_WARDROBE = CompoundCfg(members=(22, 23), offsets=((-0.4, 0.15), (0.4, 0.15)))
-_COMPOUND_RANK = tuple(
-    [(s,) for s in list(reversed(CLUTTER_SLOTS))]
-    + [(f,) for f in reversed(FURNITURE_SLOTS) if f not in (22, 23)]
-    + [(22, 23)]  # the compound members park as one group, last
-)
-_COMPOUNDS = PlacementCfg(
-    park_rank=_COMPOUND_RANK, compounds=(_WARDROBE,), compound_prob=1.0,
-    furniture_aabb_reject=True,
-)
 _ENCLOSED_KW = dict(
     wall_height=2.7, door_width_max=2.0, span_max=7.5, max_span_sum=13.4,
     clutter_wall_bias_prob=0.3, robot_spawn_inflation_cells=1,
@@ -743,167 +567,8 @@ _ENCLOSED_KW = dict(
 )
 
 
-# A second shape for the menu: the two 0.5x0.5 cabinets side by side (dy=0.25
-# flush to their 0.5 m depth). Disjoint members from the wardrobe.
-_CABINETS = CompoundCfg(members=(24, 25), offsets=((-0.35, 0.25), (0.35, 0.25)))
-_MENU_RANK = tuple(
-    [(s,) for s in list(reversed(CLUTTER_SLOTS))]
-    + [(f,) for f in reversed(FURNITURE_SLOTS) if f not in (22, 23, 24, 25)]
-    + [(22, 23), (24, 25)]
-)
-
-
 def _yaw_of(poses, b, slot):
     return 2.0 * math.atan2(poses[b, slot, 5].item(), poses[b, slot, 6].item())
-
-
-def test_compound_catalogue_places_one_shape_per_episode():
-    """A multi-shape catalogue is a menu, not a set: each firing episode seats
-    exactly one shape. With the catalogue slots held out of the ordinary sequence
-    they can only arrive via a compound, so this reads the menu draw directly."""
-    menu = PlacementCfg(
-        furniture_sequence=(20, 21, 26, 27), park_rank=_MENU_RANK,
-        compounds=(_WARDROBE, _CABINETS), compound_prob=1.0, furniture_aabb_reject=True)
-    env, _ = _run(num_envs=128, difficulty=7, placement=menu, **_ENCLOSED_KW)
-    active = env._proc_room_active_mask
-    wardrobe = active[:, 22] & active[:, 23]
-    cabinets = active[:, 24] & active[:, 25]
-    assert not (wardrobe & cabinets).any(), "an episode seated two shapes"
-    assert not (active[:, 22] ^ active[:, 23]).any(), "a half wardrobe leaked in"
-    assert not (active[:, 24] ^ active[:, 25]).any(), "a half cabinet-pair leaked in"
-    assert wardrobe.any() and cabinets.any(), "the menu never exercised both shapes"
-
-
-def test_compound_phase_off_draws_nothing():
-    """``compound_prob`` at zero draws nothing, so an arm carrying a compound
-    catalogue at zero probability digests identically to one carrying none."""
-    none = _digest(*_run(placement=PlacementCfg(park_rank=_COMPOUND_RANK)))
-    knob_off = _digest(*_run(placement=PlacementCfg(
-        park_rank=_COMPOUND_RANK, compounds=(_WARDROBE,), compound_prob=0.0)))
-    assert none == knob_off
-
-
-def test_compound_places_and_parks_as_a_unit():
-    """A compound is all-or-nothing per env and the retry ladder never splits it,
-    which is the property the group-atomic park rank exists to guarantee."""
-    env, _ = _run(num_envs=64, difficulty=7, placement=_COMPOUNDS, **_ENCLOSED_KW)
-    active = env._proc_room_active_mask
-    assert (active[:, 22] & active[:, 23]).any(), "the wardrobe never seated"
-    assert not (active[:, 22] ^ active[:, 23]).any(), "a member placed without its pair"
-    # Drive the ladder to exhaustion on tight rooms — still never a half-compound.
-    tight, _ = _run(num_envs=16, difficulty=7, placement=_COMPOUNDS,
-                    **{**_ENCLOSED_KW, "span_max": 4.0, "max_span_sum": 8.0})
-    tight_active = tight._proc_room_active_mask
-    assert not (tight_active[:, 22] ^ tight_active[:, 23]).any()
-
-
-def test_compound_keeps_within_overlap_but_rejects_between_overlap():
-    """Within-compound overlap is intentional (the members interpenetrate by
-    design); between-unit overlap is not — the true-AABB test keeps ordinary
-    furniture out of a placed compound member."""
-    env, ents = _run(num_envs=64, difficulty=7, placement=_COMPOUNDS, **_ENCLOSED_KW)
-    active = env._proc_room_active_mask
-    poses = ents["room_primitives"].body_poses
-    placed = torch.where(active[:, 22] & active[:, 23])[0].tolist()
-    assert placed
-
-    for b in placed:
-        hx, hy = _rotated_aabb_half_extents(1.2, 0.3, _yaw_of(poses, b, 22))
-        ox = 2 * hx - abs(poses[b, 22, 0].item() - poses[b, 23, 0].item())
-        oy = 2 * hy - abs(poses[b, 22, 1].item() - poses[b, 23, 1].item())
-        assert ox > 0.001 and oy > 0.001, "within-compound overlap was suppressed"
-
-    worst = 0.0
-    for b in placed:
-        for f in FURNITURE_SLOTS:
-            if f in (22, 23) or not active[b, f]:
-                continue
-            hxf, hyf = _rotated_aabb_half_extents(
-                OBJECT_SIZES[f, 0].item(), OBJECT_SIZES[f, 1].item(), _yaw_of(poses, b, f))
-            for m in (22, 23):
-                hxm, hym = _rotated_aabb_half_extents(1.2, 0.3, _yaw_of(poses, b, m))
-                ox = hxf + hxm - abs(poses[b, f, 0].item() - poses[b, m, 0].item())
-                oy = hyf + hym - abs(poses[b, f, 1].item() - poses[b, m, 1].item())
-                if ox > 0.001 and oy > 0.001:
-                    worst = max(worst, min(ox, oy))
-    assert worst < 0.01, f"ordinary furniture interpenetrates a compound by {worst:.3f} m"
-
-
-def test_compound_footprint_reaches_the_occupancy_grid():
-    """Each member rasterizes its own AABB into occupancy, so BFS sees the whole
-    composite footprint — a member's centre cell is never passable."""
-    env, ents = _run(num_envs=64, difficulty=7, placement=_COMPOUNDS, **_ENCLOSED_KW)
-    active = env._proc_room_active_mask
-    poses = ents["room_primitives"].body_poses
-    free = env._proc_room_free_space
-    b = torch.where(active[:, 22] & active[:, 23])[0][0].item()
-    for m in (22, 23):
-        r, c = _xy_to_grid(poses[b, m, 0], poses[b, m, 1])
-        assert not free[b, r, c], "a compound member's centre is passable in BFS"
-
-
-def test_compound_consumes_the_furniture_budget():
-    """Members count against the level's furniture budget rather than adding to
-    it: at level 4 (budget 4) a placed 2-member compound leaves 4 furniture, not
-    4 + 2 — held by construction so density does not silently inflate."""
-    sink = {}
-    env, _ = _run(num_envs=64, difficulty=4, health_sink=sink,
-                  placement=_COMPOUNDS, **_ENCLOSED_KW)
-    active = env._proc_room_active_mask
-    placed = active[:, 22] & active[:, 23]
-    assert placed.any()
-    per_env = active[:, FURNITURE_SLOTS].sum(dim=1)
-    assert (per_env[placed] <= 4).all(), "compound added to the budget instead of consuming it"
-    assert sink["compound_phase_fired"] == 64
-    assert sink["placed_compound_members"] == 2 * int(placed.sum())
-
-
-@pytest.mark.parametrize(
-    "kwargs",
-    (
-        {"members": (22,), "offsets": ((0.0, 0.15),)},                    # < 2 members
-        {"members": (22, 23), "offsets": ((0.0, 0.15),)},                 # length mismatch
-        {"members": (22, 22), "offsets": ((0.0, 0.15), (0.0, 0.15))},     # repeated member
-        {"members": (22, 30), "offsets": ((0.0, 0.15), (0.0, 0.15))},     # clutter member
-        {"members": (22, 23), "offsets": ((0.0, 0.0), (0.0, 0.15))},      # dy pierces the wall
-    ),
-)
-def test_compound_cfg_rejects_an_unsound_shape(kwargs):
-    with pytest.raises(ValueError):
-        CompoundCfg(**kwargs)
-
-
-@pytest.mark.parametrize(
-    "kwargs",
-    (
-        {"compound_prob": 1.5},
-        {"compound_prob": -0.1},
-        {"compounds": (_WARDROBE,)},  # no park_rank holds the members in one group
-    ),
-)
-def test_placement_cfg_rejects_an_unsound_compound_lever(kwargs):
-    with pytest.raises(ValueError):
-        PlacementCfg(**kwargs)
-
-
-def test_placement_cfg_rejects_compounds_sharing_a_member():
-    rank = tuple([(22, 23, 26)] + [(s,) for s in CLUTTER_SLOTS] + [(20,), (21,), (24,), (25,), (27,)])
-    with pytest.raises(ValueError):
-        PlacementCfg(park_rank=rank, compounds=(
-            CompoundCfg((22, 23), ((-0.4, 0.15), (0.4, 0.15))),
-            CompoundCfg((23, 26), ((-0.4, 0.15), (0.4, 0.30))),
-        ))
-
-
-def test_compound_cfg_accepts_the_shipped_shapes():
-    CompoundCfg(members=(22, 23), offsets=((-0.4, 0.15), (0.4, 0.15)))
-    PlacementCfg(park_rank=_COMPOUND_RANK, compounds=(_WARDROBE,), compound_prob=1.0)
-
-
-# ---------------------------------------------------------------------------
-# Mid-room furniture
-# ---------------------------------------------------------------------------
-
 
 def _mid_room(q):
     return dataclasses.replace(_env_cfg._ENCLOSED_PLACEMENT, mid_room_furniture_prob=q)
@@ -960,11 +625,12 @@ def test_mid_room_furniture_draws_no_coin_on_the_open_field():
     assert _digest(*_run(num_envs=16, difficulty=1, placement=_mid_room(0.5), **_ENCLOSED_KW)) == base
 
 
-def test_mid_room_furniture_keeps_its_footprint_off_every_wall_at_any_yaw():
+@pytest.mark.parametrize("max_span_sum", (13.4, 7.0))
+def test_mid_room_furniture_keeps_its_footprint_off_every_wall_at_any_yaw(max_span_sum):
     """At 1 every placed piece stands mid-room: its rotated footprint at least the clearance off every wall face,
-    at yaws other than the four wall-flush ones."""
+    at yaws other than the four wall-flush ones. The smaller rooms are too narrow for a long piece at some yaws."""
     clearances = _furniture_wall_clearances(*_run(num_envs=64, difficulty=7, placement=_mid_room(1.0),
-                                                  **_ENCLOSED_KW))
+                                                  **{**_ENCLOSED_KW, "max_span_sum": max_span_sum}))
     assert len(clearances) > 64
     assert min(face for face, _ in clearances) >= MID_ROOM_FURNITURE_WALL_CLEARANCE - 1e-5
     off_axis = [yaw for _, yaw in clearances if abs(math.sin(2.0 * yaw)) > 0.1]

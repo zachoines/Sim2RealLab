@@ -14,7 +14,6 @@ Architecture:
 from __future__ import annotations
 
 import math
-import numbers
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
@@ -50,6 +49,7 @@ CLUTTER_SLOTS = list(range(28, 44))
 # ``OBJECT_SIZES`` rows.
 FURNITURE_SHELF_SLOTS = list(range(22, 24))
 FURNITURE_CABINET_SLOTS = list(range(24, 26))
+CLUTTER_ORDINARY_SLOTS = list(range(28, 42))
 CLUTTER_TALL_CYL_SLOTS = list(range(42, 44))
 
 # Object sizes (X, Y, Z) for the occupancy raster and the AABB tests
@@ -136,20 +136,16 @@ _PARK_INIT_STATE = RigidObjectCfg.InitialStateCfg(pos=(100.0, 100.0, -10.0))
 # Placement configuration
 # ===========================================================================
 
-# The slot orders the default path uses, as data. ``FURNITURE_SLOTS[:k]``
-# iterated in order is ``FURNITURE_SLOTS[i] for i in range(k)``, and walking the
-# rank for the first group with an active member reproduces the two-tier
-# "clutter first, then furniture, highest index first" retry ladder.
-_VANILLA_FURNITURE_SEQUENCE = tuple(FURNITURE_SLOTS)
-_VANILLA_CLUTTER_SEQUENCE = tuple(CLUTTER_SLOTS)
-_VANILLA_PARK_RANK = tuple(
-    (slot,) for slot in list(reversed(CLUTTER_SLOTS)) + list(reversed(FURNITURE_SLOTS))
-)
+# The order the retry ladder parks slots in: clutter first, then furniture, highest index first.
+_VANILLA_PARK_RANK = tuple(reversed(FURNITURE_SLOTS + CLUTTER_SLOTS))
 
 # How far a mid-room object's footprint keeps from the room's centre, where the BFS starts. At this distance the seed
 # cell is free: its centre is 0.07 m from the room's, and a cell the footprint touches reaches up to 0.14 m past it, so
 # PLANNER_CLEARANCE_M needs 0.46 m.
 BFS_SEED_CLEARANCE = 0.5
+
+# Upper bound of the column phase's centre-radius sampler; the room's own inset bounds it further.
+COLUMN_RADIUS_MAX = 2.5
 
 # Below this depth a between-unit AABB overlap is flush placement (a shared face),
 # not interpenetration; the rejection ignores it so touching pieces still seat.
@@ -181,92 +177,33 @@ def _rotated_aabb_half_extents(size_x: float, size_y: float, yaw: float) -> tupl
     return hx, hy
 
 
-def column_protected_park_rank(
-    column_slots: tuple[int, ...] | list[int] = tuple(CLUTTER_TALL_CYL_SLOTS),
-) -> tuple[tuple[int, ...], ...]:
-    """The vanilla park rank with ``column_slots`` moved last within clutter.
+def column_protected_park_rank() -> tuple[int, ...]:
+    """The vanilla park rank with the column phase's slots moved last within clutter.
 
     Protection is a rank position, never an exemption: a protected slot stays
     parkable and only moves behind its own category, so the ladder's terminal
     state is unchanged and it can never strip a furniture piece to spare a
     column.
     """
-    protected = set(column_slots)
-    clutter = [s for s in reversed(CLUTTER_SLOTS) if s not in protected]
-    clutter += [s for s in reversed(CLUTTER_SLOTS) if s in protected]
-    return tuple((slot,) for slot in clutter + list(reversed(FURNITURE_SLOTS)))
-
-
-@dataclass
-class CompoundCfg:
-    """A rigid cluster of existing furniture slots placed as one wall-flush unit.
-
-    ``members`` are furniture slots; ``offsets[i]`` gives member ``i``'s centre in
-    the compound's local frame — local +x runs along the wall, +y into the room —
-    so a placement maps the anchor to a wall and rotates the offsets by the wall
-    yaw. Members stay floor-contacting (height from their own ``OBJECT_SIZES`` /
-    ``tall_object_heights`` row); within-compound overlap is intentional, so the
-    occupancy grid unions the members into one composite footprint that BFS and
-    the geometric proximity reward read. Placed and parked as a unit — the park
-    rank must hold the members in one group.
-    """
-
-    members: tuple[int, ...]
-    offsets: tuple[tuple[float, float], ...]
-
-    def __post_init__(self) -> None:
-        if len(self.members) < 2:
-            raise ValueError(f"a compound needs >= 2 members, got {self.members}")
-        if len(self.members) != len(self.offsets):
-            raise ValueError(
-                f"members and offsets differ in length: {self.members} / {self.offsets}"
-            )
-        if len(set(self.members)) != len(self.members):
-            raise ValueError(f"compound repeats a member slot: {self.members}")
-        stray = sorted(set(self.members) - set(FURNITURE_SLOTS))
-        if stray:
-            raise ValueError(f"compound members must be furniture slots, got {stray}")
-        for slot, off in zip(self.members, self.offsets):
-            if len(off) != 2:
-                raise ValueError(f"offset for member {slot} is not (dx, dy): {off}")
-            depth_half = OBJECT_SIZES[slot, 1].item() / 2.0
-            if off[1] < depth_half - 1e-6:
-                raise ValueError(
-                    f"member {slot} offset dy={off[1]} pierces the wall (needs "
-                    f">= {depth_half}, half its {OBJECT_SIZES[slot, 1].item()} m depth)"
-                )
+    return tuple(reversed(FURNITURE_SLOTS + CLUTTER_TALL_CYL_SLOTS + CLUTTER_ORDINARY_SLOTS))
 
 
 @dataclass
 class PlacementCfg:
-    """Placement-order, park-order and mid-room-column levers.
+    """Placement, park-order and mid-room levers.
 
     An all-default instance reproduces the vanilla placement and park order, so
-    every field is a deliberate departure from it. ``None`` sequences resolve to
-    the module's vanilla order.
+    every field is a deliberate departure from it.
 
     Not frozen: Isaac Lab's ``configclass`` post-init walks an event term's
     params and re-assigns every nested dataclass field, which a frozen instance
-    rejects. Fields are validated at construction.
+    rejects.
 
     Attributes:
-        furniture_sequence: Slot order the furniture phase fills; the level's
-            furniture budget takes a prefix of it.
-        clutter_sequence: Slot order the clutter phase fills; the level's clutter
-            budget takes a prefix of it.
-        park_rank: Total order over slot *groups* the retry ladder walks, parking
-            the first group holding an active member. Groups are parked
-            atomically. Perimeter wall slots must stay out of the rank — parking
-            one opens a floor-to-ceiling slit the exterior clip does not see.
+        park_rank: Order the retry ladder walks, parking the first active slot.
         column_prob: Per-episode probability the mid-room column phase runs. The
             phase is additive: it does not consume the level's clutter budget.
         column_count: Columns the phase places when it runs.
-        column_slots: Slots the column phase poses, and which the clutter phase
-            gives up for the episodes the phase runs.
-        column_seed_clearance: Minimum distance from env-local origin to a
-            column's footprint.
-        column_radius_max: Upper bound of the column centre-radius sampler; the
-            room's own inset bounds it further per env.
         relocate_blocked_bfs_seed: Move a grid-blocked solvability seed to the
             nearest free cell before the flood. ``_gpu_bfs`` marks its seed
             reachable whether or not the cell is free, so without this a blocked
@@ -286,18 +223,7 @@ class PlacementCfg:
             (a couch beside a table on one wall) pass while deeply overlapping;
             the AABB test uses each piece's true rotated extents. Furniture-tier
             only — clutter keeps the fixed-distance tests.
-        compounds: A catalogue of rigid clusters of existing furniture slots
-            (empty reproduces the no-compound path). On the episodes the phase runs
-            it draws ONE shape from the catalogue and seats it wall-flush before the
-            ordinary scatter — a menu, not a fixed set placed together. The unit
-            seats with the true-AABB test against placed furniture, so between-unit
-            interpenetration is rejected while within-compound overlap is kept; its
-            members consume the furniture budget and are excluded from the ordinary
-            sequence for that episode. Every catalogue member must form one
-            park-rank group so the compound parks atomically.
-        compound_prob: Per-episode probability the compound phase runs. The phase
-            draws nothing when this is zero, so the non-compound path is unchanged.
-        mid_room_furniture_prob: In a walled room, the probability per ordinary
+        mid_room_furniture_prob: In a walled room, the probability per
             furniture piece that it is attempted mid-room instead of flush against
             a wall: at a uniform random yaw, its rotated footprint kept
             ``MID_ROOM_FURNITURE_WALL_CLEARANCE`` from every wall face and, as the
@@ -309,94 +235,13 @@ class PlacementCfg:
             unchanged; at 1 every piece is attempted mid-room without a coin.
     """
 
-    furniture_sequence: tuple[int, ...] | None = None
-    clutter_sequence: tuple[int, ...] | None = None
-    park_rank: tuple[tuple[int, ...], ...] | None = None
+    park_rank: tuple[int, ...] = _VANILLA_PARK_RANK
     column_prob: float = 0.0
     column_count: int = 0
-    column_slots: tuple[int, ...] = tuple(CLUTTER_TALL_CYL_SLOTS)
-    column_seed_clearance: float = BFS_SEED_CLEARANCE
-    column_radius_max: float = 2.5
     relocate_blocked_bfs_seed: bool = False
     corner_rule_flood: bool = False
     furniture_aabb_reject: bool = False
-    compounds: tuple[CompoundCfg, ...] = ()
-    compound_prob: float = 0.0
     mid_room_furniture_prob: float | None = None
-
-    def __post_init__(self) -> None:
-        _validate_sequence(self.furniture_sequence, FURNITURE_SLOTS, "furniture_sequence")
-        _validate_sequence(self.clutter_sequence, CLUTTER_SLOTS, "clutter_sequence")
-        _validate_park_rank(self.park_rank)
-        if not 0.0 <= self.column_prob <= 1.0:
-            raise ValueError(f"column_prob must be in [0, 1], got {self.column_prob}")
-        if not 0 <= self.column_count <= len(self.column_slots):
-            raise ValueError(
-                f"column_count must be in [0, {len(self.column_slots)}], "
-                f"got {self.column_count}"
-            )
-        _validate_sequence(self.column_slots, CLUTTER_SLOTS, "column_slots")
-        if self.column_seed_clearance < BFS_SEED_CLEARANCE:
-            raise ValueError(
-                f"column_seed_clearance {self.column_seed_clearance} is below the "
-                f"{BFS_SEED_CLEARANCE} m that keeps the BFS seed cell free"
-            )
-        if self.column_radius_max <= self.column_seed_clearance:
-            raise ValueError(
-                f"column_radius_max {self.column_radius_max} leaves no admissible "
-                f"band above the seed clearance {self.column_seed_clearance}"
-            )
-        if not 0.0 <= self.compound_prob <= 1.0:
-            raise ValueError(f"compound_prob must be in [0, 1], got {self.compound_prob}")
-        q = self.mid_room_furniture_prob
-        if q is not None and (isinstance(q, bool) or not isinstance(q, numbers.Real) or not 0.0 <= q <= 1.0):
-            raise ValueError(f"mid_room_furniture_prob must be a number in [0, 1], got {q!r}")
-        seen_members: set[int] = set()
-        for comp in self.compounds:
-            shared = sorted(seen_members & set(comp.members))
-            if shared:
-                raise ValueError(f"compounds share a member slot: {shared}")
-            seen_members |= set(comp.members)
-        if self.compounds:
-            groups = self.park_rank if self.park_rank is not None else _VANILLA_PARK_RANK
-            for comp in self.compounds:
-                members = set(comp.members)
-                if not any(members <= set(group) for group in groups):
-                    raise ValueError(
-                        f"compound {comp.members} is not held in one park-rank group; "
-                        "a compound must park atomically"
-                    )
-
-
-def _validate_sequence(seq, allowed, name: str) -> None:
-    if seq is None:
-        return
-    if len(set(seq)) != len(seq):
-        raise ValueError(f"{name} repeats a slot: {seq}")
-    stray = sorted(set(seq) - set(allowed))
-    if stray:
-        raise ValueError(f"{name} holds slots outside its category: {stray}")
-
-
-def _validate_park_rank(rank) -> None:
-    if rank is None:
-        return
-    seen: set[int] = set()
-    for group in rank:
-        if not group:
-            raise ValueError("park_rank holds an empty group")
-        overlap = sorted(seen & set(group))
-        if overlap:
-            raise ValueError(f"park_rank groups are not disjoint, repeated: {overlap}")
-        seen |= set(group)
-    walls = sorted(seen & set(WALL_SLOTS))
-    if walls:
-        raise ValueError(f"park_rank holds perimeter wall slots: {walls}")
-    missing = sorted((set(FURNITURE_SLOTS) | set(CLUTTER_SLOTS)) - seen)
-    if missing:
-        raise ValueError(
-            f"park_rank does not cover every placeable slot, missing: {missing}"
-        )
 
 
 # ===========================================================================
@@ -999,73 +844,10 @@ def _pose_ceiling_surface(
     ceiling.write_root_pose_to_sim_index(root_pose=root_pose, env_ids=env_ids)
 
 
-def _try_place_compound(
-    compound: CompoundCfg,
-    room_w: float,
-    room_h: float,
-    placed_furn_aabb: list,
-    device: torch.device,
-) -> list | None:
-    """Seat a compound wall-flush without overlapping already-placed furniture.
-
-    Ten attempts, each drawing a wall side and an along-wall anchor (never
-    reached when ``placement`` is None). Local +x runs along the wall and
-    +y into the room, member yaw is the wall yaw, matching the single-furniture
-    convention. Between-unit overlap (any member vs an already-placed piece) is
-    rejected with the true rotated-AABB test; within-compound overlap is kept.
-
-    Returns ``[(slot, x, y, yaw, hx, hy), ...]`` in env-local coordinates on
-    success, or ``None`` if no attempt seated the whole unit.
-    """
-    members = compound.members
-    offsets = compound.offsets
-    sx = [OBJECT_SIZES[m, 0].item() for m in members]
-    sy = [OBJECT_SIZES[m, 1].item() for m in members]
-    span_along = (max(offsets[i][0] + sx[i] / 2.0 for i in range(len(members)))
-                  - min(offsets[i][0] - sx[i] / 2.0 for i in range(len(members))))
-    max_depth = max(offsets[i][1] + sy[i] / 2.0 for i in range(len(members)))
-    for _ in range(10):
-        wall_side = torch.randint(0, 4, (1,), device=device).item()
-        wall_len = room_w if wall_side < 2 else room_h
-        room_depth = room_h if wall_side < 2 else room_w
-        # Skip a wall the unit cannot fit along or that it would reach across.
-        if wall_len - span_along - 0.5 <= 0.0 or max_depth >= room_depth / 2.0 - 0.075:
-            continue
-        anchor = (torch.rand(1, device=device).item() - 0.5) * (wall_len - span_along - 0.5)
-        seated = []
-        overlaps = False
-        for i, slot in enumerate(members):
-            dx, dy = offsets[i]
-            along = anchor + dx
-            if wall_side == 0:      # N
-                x, y, yaw = along, room_h / 2.0 - 0.075 - dy, 0.0
-            elif wall_side == 1:    # S
-                x, y, yaw = along, -room_h / 2.0 + 0.075 + dy, math.pi
-            elif wall_side == 2:    # E
-                x, y, yaw = room_w / 2.0 - 0.075 - dy, along, math.pi / 2.0
-            else:                   # W
-                x, y, yaw = -room_w / 2.0 + 0.075 + dy, along, -math.pi / 2.0
-            hx, hy = _rotated_aabb_half_extents(sx[i], sy[i], yaw)
-            for pfx, pfy, hx_p, hy_p in placed_furn_aabb:
-                if (abs(x - pfx) < hx + hx_p - FURNITURE_OVERLAP_EPS
-                        and abs(y - pfy) < hy + hy_p - FURNITURE_OVERLAP_EPS):
-                    overlaps = True
-                    break
-            if overlaps:
-                break
-            seated.append((slot, x, y, yaw, hx, hy))
-        if not overlaps:
-            return seated
-    return None
-
-
 def generate_proc_room(
     env: ManagerBasedEnv,
     env_ids: torch.Tensor,
     collection_name: str = "room_primitives",
-    max_internal_walls: int = 0,
-    max_furniture: int = 0,
-    max_clutter: int = 0,
     wall_height: float = 1.0,
     door_width_max: float = 1.2,
     span_max: float = 7.0,
@@ -1088,9 +870,6 @@ def generate_proc_room(
         env: The environment instance.
         env_ids: Indices of environments to regenerate rooms for.
         collection_name: Scene entity name for the RigidObjectCollectionCfg.
-        max_internal_walls: Max internal wall segments (from curriculum).
-        max_furniture: Max furniture pieces to place (from curriculum).
-        max_clutter: Max clutter items to place (from curriculum).
         wall_height: Wall vertical extent; the wall pose-z is ``wall_height / 2``.
             Must match the ``wall_height`` the palette was built with.
         door_width_max: Upper bound of the doorway width sampler ``U[0.8, x]``.
@@ -1113,8 +892,8 @@ def generate_proc_room(
             instead of the ``OBJECT_SIZES`` default. Must match the map the
             palette was built with. ``None`` keeps every slot at its
             ``OBJECT_SIZES`` height.
-        placement: Placement-order, park-order and mid-room-column levers.
-            ``None`` keeps the vanilla slot sequences and retry-ladder order.
+        placement: Placement, park-order and mid-room levers. ``None`` keeps
+            the vanilla placement and retry-ladder order.
         health_sink: When given, a dict the generator fills with per-call
             placement, park, BFS and seed-relocation counters. Production passes
             nothing.
@@ -1130,50 +909,16 @@ def generate_proc_room(
     sizes = OBJECT_SIZES.to(device)
     wall_z = wall_height / 2.0
 
-    # Resolve the placement levers once; every one of them is a plain module
-    # constant when ``placement`` is None.
-    furn_seq = _VANILLA_FURNITURE_SEQUENCE
-    clut_seq = _VANILLA_CLUTTER_SEQUENCE
-    park_rank = _VANILLA_PARK_RANK
-    column_prob = 0.0
-    column_count = 0
-    column_slots: tuple[int, ...] = ()
-    clut_seq_columns = clut_seq
-    relocate_seed = False
-    corner_rule = False
-    reject_furn_overlap = False
-    compounds: tuple[CompoundCfg, ...] = ()
-    compound_prob = 0.0
-    mid_room_prob = 0.0
-    if placement is not None:
-        if placement.furniture_sequence is not None:
-            furn_seq = placement.furniture_sequence
-        if placement.clutter_sequence is not None:
-            clut_seq = placement.clutter_sequence
-        if placement.park_rank is not None:
-            park_rank = placement.park_rank
-        relocate_seed = placement.relocate_blocked_bfs_seed
-        corner_rule = placement.corner_rule_flood
-        reject_furn_overlap = placement.furniture_aabb_reject
-        compounds = placement.compounds
-        compound_prob = placement.compound_prob
-        mid_room_prob = placement.mid_room_furniture_prob or 0.0
-        if placement.column_prob > 0.0 and placement.column_count > 0:
-            column_prob = placement.column_prob
-            column_count = placement.column_count
-            column_slots = placement.column_slots
-            # The column phase owns these slots on the episodes it runs, so the
-            # clutter budget still fills with ordinary items rather than losing
-            # two of them to the column phase.
-            clut_seq_columns = tuple(s for s in clut_seq if s not in set(column_slots))
-            column_r_min = placement.column_seed_clearance + max(
-                math.hypot(OBJECT_SIZES[s, 0].item(), OBJECT_SIZES[s, 1].item()) / 2.0
-                for s in column_slots
-            )
-            column_r_max = placement.column_radius_max
-    park_groups = [list(group) for group in park_rank]
+    placement = placement or PlacementCfg()
+    relocate_seed = placement.relocate_blocked_bfs_seed
+    corner_rule = placement.corner_rule_flood
+    reject_furn_overlap = placement.furniture_aabb_reject
+    mid_room_prob = placement.mid_room_furniture_prob or 0.0
+    column_r_min = BFS_SEED_CLEARANCE + max(
+        math.hypot(OBJECT_SIZES[s, 0].item(), OBJECT_SIZES[s, 1].item()) / 2.0
+        for s in CLUTTER_TALL_CYL_SLOTS
+    )
     n_column_promotions = 0
-    n_compound_fired = 0
     ladder_passes = 0
     seed_relocations = 0
 
@@ -1185,34 +930,24 @@ def generate_proc_room(
             if key in tall_object_heights:
                 object_z[list(slots)] = tall_object_heights[key] / 2.0
 
-    # Read curriculum difficulty if available
-    if hasattr(env, "_proc_room_difficulty"):
-        difficulty = env._proc_room_difficulty[env_ids]
-        # Curriculum levels override the max params per-env
-        # Columns: (internal_walls, furniture, clutter, has_room_walls)
-        # Levels 0-1: open field (no perimeter walls) for easy early learning
-        # Levels 2+: walled rooms with increasing complexity
-        level_table = torch.tensor([
-            [0, 0, 0, 0],   # level 0: open field — just goals
-            [0, 2, 4, 0],   # level 1: scattered obstacles on open ground
-            [0, 0, 0, 1],   # level 2: empty rectangular room
-            [0, 2, 0, 1],   # level 3: room + sparse furniture
-            [0, 4, 4, 1],   # level 4: room + moderate obstacles
-            [1, 4, 8, 1],   # level 5: room + internal wall + clutter
-            [1, 6, 12, 1],  # level 6: room + dense clutter
-            [2, 8, 16, 1],  # level 7: full complexity
-        ], device=device, dtype=torch.long)
-        difficulty_clamped = difficulty.clamp(0, 7).long()
-        per_env_limits = level_table[difficulty_clamped]  # (B, 4)
-        max_iw = per_env_limits[:, 0]
-        max_furn = per_env_limits[:, 1]
-        max_clut = per_env_limits[:, 2]
-        has_room_walls = per_env_limits[:, 3]  # (B,) 0=open field, 1=room
-    else:
-        max_iw = torch.full((B,), max_internal_walls, device=device, dtype=torch.long)
-        max_furn = torch.full((B,), max_furniture, device=device, dtype=torch.long)
-        max_clut = torch.full((B,), max_clutter, device=device, dtype=torch.long)
-        has_room_walls = torch.ones(B, device=device, dtype=torch.long)  # default: room walls on
+    difficulty = env._proc_room_difficulty[env_ids]
+    # Columns: (furniture, clutter, has_room_walls)
+    # Levels 0-1: open field (no perimeter walls) for easy early learning
+    # Levels 2+: walled rooms with increasing complexity
+    level_table = torch.tensor([
+        [0, 0, 0],   # level 0: open field — just goals
+        [2, 4, 0],   # level 1: scattered obstacles on open ground
+        [0, 0, 1],   # level 2: empty rectangular room
+        [2, 0, 1],   # level 3: room + sparse furniture
+        [4, 4, 1],   # level 4: room + moderate obstacles
+        [4, 8, 1],   # level 5: room + clutter
+        [6, 12, 1],  # level 6: room + dense clutter
+        [8, 16, 1],  # level 7: full complexity
+    ], device=device, dtype=torch.long)
+    per_env_limits = level_table[difficulty.clamp(0, 7).long()]  # (B, 3)
+    max_furn = per_env_limits[:, 0]
+    max_clut = per_env_limits[:, 1]
+    has_room_walls = per_env_limits[:, 2]  # (B,) 0=open field, 1=room
 
     # --- Phase 1: Parameter sampling ---
     span_range = span_max - 4.0
@@ -1332,45 +1067,12 @@ def generate_proc_room(
                         cursor += seg_len
 
         # --- Phase 3: Furniture placement ---
-        n_furn = max(0, max_furn[b_idx].item())  # a negative budget must take no prefix
         placed_furn_xy = []
-        # Rotated-AABB records (px, py, hx, hy) for the overlap test; populated by
-        # the compound phase and, under ``furniture_aabb_reject``, the scatter — so
-        # the ordinary furniture then rejects overlap against the compound members.
+        # Rotated-AABB records (px, py, hx, hy) for the overlap test.
         placed_furn_aabb = []
         is_open_field = has_room_walls[b_idx].item() == 0
 
-        # --- Phase 3a: Compound furniture (rigid wall-flush clusters, only with a compound catalogue) ---
-        # One shape per episode drawn from the catalogue (a menu, not a fixed set
-        # placed together), seated before the ordinary scatter so the tall unit
-        # anchors the room and later pieces avoid it. Its members consume the
-        # furniture budget and drop out of the ordinary sequence; the true-AABB test
-        # keeps the unit from interpenetrating placed furniture (its own members
-        # overlap by design). Needs walls to seat against, so the phase is room-only.
-        episode_furn_seq = furn_seq
-        n_ord_furn = n_furn
-        if compound_prob > 0.0 and compounds and not is_open_field:
-            if torch.rand(1, device=device).item() < compound_prob:
-                n_compound_fired += 1
-                choice = torch.randint(0, len(compounds), (1,), device=device).item()
-                seated = _try_place_compound(compounds[choice], w, h, placed_furn_aabb, device)
-                if seated is not None:
-                    consumed = []
-                    for slot, cxm, cym, cyaw, hx, hy in seated:
-                        poses[b_idx, slot, 0] = cxm
-                        poses[b_idx, slot, 1] = cym
-                        poses[b_idx, slot, 2] = object_z[slot].item()
-                        poses[b_idx, slot, 3:7] = _yaw_to_quat(
-                            torch.tensor(cyaw, device=device)
-                        )
-                        active_mask[b_idx, slot] = True
-                        placed_furn_xy.append((cxm, cym))
-                        placed_furn_aabb.append((cxm, cym, hx, hy))
-                        consumed.append(slot)
-                    episode_furn_seq = tuple(s for s in furn_seq if s not in consumed)
-                    n_ord_furn = max(0, n_furn - len(consumed))
-
-        for slot in episode_furn_seq[:n_ord_furn]:
+        for slot in FURNITURE_SLOTS[:max_furn[b_idx].item()]:
             furn_sx = OBJECT_SIZES[slot, 0].item()
             furn_sy = OBJECT_SIZES[slot, 1].item()
 
@@ -1456,7 +1158,6 @@ def generate_proc_room(
             # If not placed after 10 attempts, slot stays parked
 
         # --- Phase 4: Clutter scatter ---
-        n_clut = max(0, max_clut[b_idx].item())  # a negative budget must take no prefix
         placed_clutter_xy = []
         inset = 0.5
 
@@ -1465,13 +1166,15 @@ def generate_proc_room(
         # bias vacates and the scatter then avoids them. The radial law is
         # bounded below by the BFS seed clearance and above by the room inset,
         # so no candidate can enclose the solvability seed or leave the room.
-        env_clut_seq = clut_seq
-        if column_prob > 0.0:
-            if torch.rand(1, device=device).item() < column_prob:
-                env_clut_seq = clut_seq_columns
+        clutter_slots = CLUTTER_SLOTS
+        if placement.column_prob > 0.0:
+            if torch.rand(1, device=device).item() < placement.column_prob:
+                # The phase owns its slots on the episodes it runs, so the clutter budget still fills with ordinary
+                # items rather than losing two of them to the columns.
+                clutter_slots = CLUTTER_ORDINARY_SLOTS
                 n_column_promotions += 1
-                r_hi = min(column_r_max, min(w, h) / 2.0 - inset)
-                for slot in column_slots[:column_count]:
+                r_hi = min(COLUMN_RADIUS_MAX, min(w, h) / 2.0 - inset)
+                for slot in CLUTTER_TALL_CYL_SLOTS[:placement.column_count]:
                     if r_hi <= column_r_min:
                         break
                     for _ in range(10):
@@ -1516,7 +1219,7 @@ def generate_proc_room(
         if clutter_wall_bias_prob > 0.0:
             clutter_wall_bias = torch.rand(1, device=device).item() < clutter_wall_bias_prob
 
-        for slot in env_clut_seq[:n_clut]:
+        for slot in clutter_slots[:max_clut[b_idx].item()]:
             for _ in range(10):
                 if clutter_wall_bias:
                     # Push the item toward a random wall, small inward margin.
@@ -1589,22 +1292,21 @@ def generate_proc_room(
     reachable_count = reachable.view(B, -1).sum(dim=-1)  # (B,)
     failed = reachable_count < MIN_REACHABLE_CELLS
 
-    # Retry: walk the park rank for failed envs, parking the first group that
-    # still holds an active member. With dense level-7 rooms (16 clutter + 8
-    # furniture) we may need many passes. Each pass removes one group and
-    # re-checks BFS, keeping rooms as full as possible. Groups are pairwise
-    # disjoint and nothing re-activates, so the first-active index strictly
-    # increases and the ladder terminates in at most one pass per group.
+    # Retry: walk the park rank for failed envs, parking the first slot that is
+    # still active. With dense level-7 rooms (16 clutter + 8 furniture) we may
+    # need many passes. Each pass removes one object and re-checks BFS, keeping
+    # rooms as full as possible. Nothing re-activates, so the ladder terminates
+    # in at most one pass per slot.
     if failed.any():
-        for retry in range(len(park_groups)):
+        for _ in range(len(placement.park_rank)):
             if not failed.any():
                 break
             failed_ids = torch.where(failed)[0]
             for fi in failed_ids:
-                for members in park_groups:
-                    if active_mask[fi, members].any():
-                        active_mask[fi, members] = False
-                        poses[fi, members, :3] = PARK_POS.to(device)
+                for slot in placement.park_rank:
+                    if active_mask[fi, slot]:
+                        active_mask[fi, slot] = False
+                        poses[fi, slot, :3] = PARK_POS.to(device)
                         break
 
             # Rebuild and re-check
@@ -1670,27 +1372,17 @@ def generate_proc_room(
         env._proc_room_robot_spawn_count[env_ids] = robot_spawn_count
 
     if health_sink is not None:
-        column_slots_seen = column_slots or tuple(CLUTTER_TALL_CYL_SLOTS)
-        ordinary = [s for s in CLUTTER_SLOTS if s not in set(column_slots_seen)]
-        compound_member_slots = sorted(
-            {s for comp in compounds for s in comp.members}
-        )
         parked = placed_mask & ~active_mask
         n_components, largest_share = _free_space_components(free_space, corner_rule=corner_rule)
         health_sink.update({
             "envs": B,
             "column_phase_fired": n_column_promotions,
-            "compound_phase_fired": n_compound_fired,
-            "placed_compound_members": (
-                int(placed_mask[:, compound_member_slots].sum())
-                if compound_member_slots else 0
-            ),
             "placed_furniture": int(placed_mask[:, FURNITURE_SLOTS].sum()),
-            "placed_clutter": int(placed_mask[:, ordinary].sum()),
-            "placed_columns": int(placed_mask[:, list(column_slots_seen)].sum()),
+            "placed_clutter": int(placed_mask[:, CLUTTER_ORDINARY_SLOTS].sum()),
+            "placed_columns": int(placed_mask[:, CLUTTER_TALL_CYL_SLOTS].sum()),
             "parked_furniture": int(parked[:, FURNITURE_SLOTS].sum()),
-            "parked_clutter": int(parked[:, ordinary].sum()),
-            "parked_columns": int(parked[:, list(column_slots_seen)].sum()),
+            "parked_clutter": int(parked[:, CLUTTER_ORDINARY_SLOTS].sum()),
+            "parked_columns": int(parked[:, CLUTTER_TALL_CYL_SLOTS].sum()),
             "ladder_passes": ladder_passes,
             "bfs_failed": int(failed.sum()),
             # Relocation *events* over this call — the initial BFS plus one per

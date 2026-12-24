@@ -1547,9 +1547,7 @@ _ENCLOSED_PLACEMENT = PlacementCfg(
     # Flood the solvability BFS with A*'s moves, so every spawn point the flood reaches has a plan to every other.
     corner_rule_flood=True,
     # Reject interpenetrating furniture by the box around its rotated footprint rather than the
-    # extent-blind centre test, so a couch no longer seats inside a table. The
-    # compound catalogue lever (compounds/compound_prob) stays at its default —
-    # the primitive-cluster machinery is available but unused on this arm.
+    # extent-blind centre test, so a couch no longer seats inside a table.
     furniture_aabb_reject=True,
     # Part of the furniture stands mid-room, at any yaw, instead of against a wall, so paths have to go around it.
     # Mid-room pieces take reachable floor that a wall-flush piece leaves free, so the subgoal command more often finds

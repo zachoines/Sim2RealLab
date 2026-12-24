@@ -742,7 +742,7 @@ def _():
                     curriculum["max_range"], g.min_goal_distance, *g.resampling_time_range]
         assert _event(t, "reset_robot")["yaw_range"] == (-math.pi, math.pi)
         # The turning goal draw is the camera stacks' alone.
-        assert not hasattr(_cfg(CAMERA_FREE[t]).commands.goal_command, "turning_goal_prob")
+        assert _cfg(CAMERA_FREE[t]).commands.goal_command.turning_goal_prob == 0.0
         g = _c(t).commands.goal_command
         return [proc_room.ROBOT_SPAWN_EROSION_CELLS, proc_room.GRID_RES, g.turning_goal_prob, g.turning_goal_candidates]
     return {**_tiers(cell), "models": [], "basis": []}
@@ -995,7 +995,7 @@ COMMAND_FIELDS = {
     "turning_goal_prob": "Spawn and goal", "turning_goal_candidates": "Spawn and goal",
 }
 COMMAND_TERMS = {"GoalCommandCfg": "GoalCommand", "GoalCommandProcRoomCfg": "GoalCommandProcRoom",
-                 "SubgoalCommandCfg": "SubgoalCommand", "TurningGoalSubgoalCommandCfg": "TurningGoalSubgoalCommand"}
+                 "SubgoalCommandCfg": "SubgoalCommand"}
 
 
 def test_every_command_field_is_documented():

@@ -1999,12 +1999,11 @@ class CommandsCfg_ProcRoom_Subgoal:
 class CommandsCfg_ProcRoom_Subgoal_Enclosed:
     """Commands for the enclosed room's subgoal tracking: the same command, with a goal draw that prefers turning
     paths."""
-    goal_command = mdp.TurningGoalSubgoalCommandCfg(
+    goal_command = mdp.SubgoalCommandCfg(
         **_PROC_ROOM_SUBGOAL_COMMAND,
-        # On 57 % of resets the goal is the most-turning of 8 planned candidates, so that more of the enclosed room's
+        # On 57 % of resets the goal is the most-turning of the planned candidates, so that more of the enclosed room's
         # paths bend around something than a uniform goal gives.
         turning_goal_prob=0.57,
-        turning_goal_candidates=8,
     )
 
 

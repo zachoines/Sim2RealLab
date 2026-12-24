@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import math
-import numbers
 from collections.abc import Sequence
 from dataclasses import MISSING
 from typing import TYPE_CHECKING
@@ -704,8 +703,9 @@ class SubgoalCommand(CommandTerm):
     def _plan_goal(
         self, start: np.ndarray, candidates: np.ndarray, shuffled: np.ndarray, room: dict
     ) -> tuple[np.ndarray | None, np.ndarray]:
-        """The goal draw: plan to the first of the shuffled candidates that plans, trying at most
-        ``max_goal_attempts``.
+        """The goal draw. With probability ``turning_goal_prob`` the goal is the one whose plan turns most among the first
+        ``turning_goal_candidates`` shuffled candidates, the first of them on a tie. Otherwise, and when none of those
+        plans, it is the first of the shuffled candidates that plans, trying at most ``max_goal_attempts``.
 
         Args:
             start: The robot's position in the env's frame.
@@ -716,6 +716,19 @@ class SubgoalCommand(CommandTerm):
         Returns:
             The path, or None when no candidate plans; and its goal, or the last candidate tried.
         """
+        if self._np_rng.random() < self.cfg.turning_goal_prob:
+            best = None
+            for cand_idx in shuffled[: self.cfg.turning_goal_candidates]:
+                goal = candidates[cand_idx]
+                try:
+                    path = plan_path(start, goal, discretization_m=self.cfg.path_spacing_m, **room)
+                except PathPlanningError:
+                    continue
+                turning = total_turning(path[: self.cfg.max_path_points])
+                if best is None or turning > best[0]:
+                    best = (turning, path, goal)
+            if best is not None:
+                return best[1], best[2]
         order = shuffled[: self.cfg.max_goal_attempts]
         goal = candidates[order[-1]]
         for cand_idx in order:
@@ -824,49 +837,6 @@ _PATH_POINTS_CFG = VisualizationMarkersCfg(
 )
 
 
-class TurningGoalSubgoalCommand(SubgoalCommand):
-    """The subgoal command whose goal draw can prefer turning paths: the enclosed room's.
-
-    Each reset, with probability ``turning_goal_prob``, the goal is the one whose plan turns most among the first
-    ``turning_goal_candidates`` shuffled candidates that plan, the first of them on a tie. Otherwise, and when none of
-    them plans, it is the base command's draw. The coin is drawn only when its outcome is uncertain (0 < p < 1), so with
-    the two fields unset, or at p = 0, the draw and its random stream are the base command's.
-    """
-
-    cfg: TurningGoalSubgoalCommandCfg
-
-    def __init__(self, cfg: TurningGoalSubgoalCommandCfg, env: ManagerBasedRLEnv):
-        p, k = cfg.turning_goal_prob, cfg.turning_goal_candidates
-        if (p is None) != (k is None):
-            raise ValueError("turning_goal_prob and turning_goal_candidates are set together or not at all")
-        if p is not None and (isinstance(p, (bool, np.bool_)) or not isinstance(p, numbers.Real)
-                              or not 0.0 <= p <= 1.0):
-            raise ValueError(f"turning_goal_prob must be a number in [0, 1], got {p!r}")
-        if k is not None and (isinstance(k, (bool, np.bool_)) or not isinstance(k, numbers.Integral) or k < 1):
-            raise ValueError(f"turning_goal_candidates must be an int of at least 1, got {k!r}")
-        super().__init__(cfg, env)
-
-    def _plan_goal(
-        self, start: np.ndarray, candidates: np.ndarray, shuffled: np.ndarray, room: dict
-    ) -> tuple[np.ndarray | None, np.ndarray]:
-        p = self.cfg.turning_goal_prob
-        if p is None or p == 0.0 or (p < 1.0 and self._np_rng.random() >= p):
-            return super()._plan_goal(start, candidates, shuffled, room)
-        best = None
-        for cand_idx in shuffled[: self.cfg.turning_goal_candidates]:
-            goal = candidates[cand_idx]
-            try:
-                path = plan_path(start, goal, discretization_m=self.cfg.path_spacing_m, **room)
-            except PathPlanningError:
-                continue
-            turning = total_turning(path[: self.cfg.max_path_points])
-            if best is None or turning > best[0]:
-                best = (turning, path, goal)
-        if best is None:
-            return super()._plan_goal(start, candidates, shuffled, room)
-        return best[1], best[2]
-
-
 @configclass
 class SubgoalCommandCfg(CommandTermCfg):
     """Configuration for the rolling-subgoal command term."""
@@ -912,6 +882,14 @@ class SubgoalCommandCfg(CommandTermCfg):
     """Goal candidates tried per env before falling back to a straight
     segment."""
 
+    turning_goal_prob: float = 0.0
+    """Probability, per env and reset, that the goal is the one whose path turns most among
+    ``turning_goal_candidates`` candidates, rather than the first candidate that plans."""
+
+    turning_goal_candidates: int = 8
+    """How many candidates the turning draw plans: the first this many of the shuffled spawn points far enough from the
+    robot."""
+
     path_spacing_m: float = MAP_RESOLUTION
     """Arc-length spacing (meters) of path waypoints. Defaults to the shared
     deployment map resolution so training paths match the discretization of
@@ -953,19 +931,3 @@ class SubgoalCommandCfg(CommandTermCfg):
 
     path_points_visualizer_cfg: VisualizationMarkersCfg = _PATH_POINTS_CFG
     """Path waypoint dot style for the video overlay."""
-
-
-@configclass
-class TurningGoalSubgoalCommandCfg(SubgoalCommandCfg):
-    """Configuration for the subgoal command whose goal draw can prefer turning paths: the enclosed room's."""
-
-    class_type: type = TurningGoalSubgoalCommand
-
-    turning_goal_prob: float | None = None
-    """Probability, per env and reset, that the goal is the most-turning of ``turning_goal_candidates`` planned
-    candidates rather than the base draw's. Unset, together with ``turning_goal_candidates``, the draw is the base
-    command's."""
-
-    turning_goal_candidates: int | None = None
-    """How many candidates the turning draw plans: the first this many of the shuffled spawn points far enough from the
-    robot. Set together with ``turning_goal_prob``."""

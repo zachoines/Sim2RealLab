@@ -140,7 +140,7 @@ from .events import (
 
 # Custom commands
 from .capture_commands import CaptureSubgoalCommandCfg
-from .commands import GoalCommandCfg, GoalCommandProcRoomCfg, SubgoalCommandCfg, TurningGoalSubgoalCommandCfg
+from .commands import GoalCommandCfg, GoalCommandProcRoomCfg, SubgoalCommandCfg
 
 # Curriculum learning
 from .curriculums import GoalDistanceCurriculum, ObstacleCurriculum

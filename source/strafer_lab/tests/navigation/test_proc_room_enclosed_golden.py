@@ -225,7 +225,6 @@ def test_the_sweep_covers_the_enclosed_room_events():
     difficulty = _env_cfg._RANDOMIZE_PROC_ROOM_DIFFICULTY.params
     assert (difficulty["min_level"], difficulty["max_level"]) == (DIFFICULTIES[0], DIFFICULTIES[-1])
     params = _enclosed_room_params()
-    assert params["ceiling_entity_name"] == "ceiling"
     assert params["column_prob"] > 0.0
     assert params["mid_room_furniture_prob"] > 0.0
 

@@ -755,7 +755,8 @@ def _():
         if p is None:
             return "a plane"
         level = _event(t, "randomize_difficulty")
-        return [level["min_level"], level["max_level"], p["wall_height"], p["span_max"], p["max_span_sum"],
+        (wall_height,) = {size[2] for name, _, size, *_ in proc_room.PALETTE if name.startswith("wall_")}
+        return [level["min_level"], level["max_level"], wall_height, p["span_max"], p["max_span_sum"],
                 p["door_width_max"], len(proc_room.CLUTTER_TALL_CYL_SLOTS), 100 * p["column_prob"],
                 100 * p["mid_room_furniture_prob"], 100 * p["clutter_wall_bias_prob"],
                 100 * p["p_ceil"], *p["ceiling_height_range"]]
@@ -1075,7 +1076,7 @@ ANCHORS = {
     "d555_sensor.py#L111": "def stereo_validity",
     "observations.py#L47": "def reduce_depth_to_policy_grid", "d555_cfg.py#L150": "focal_length=",
     "composed_env_cfg.py#L553": "num_rerenders_on_reset = 1", "planner.py#L340": "def perturb_waypoints(",
-    "proc_room.py#L751": "def generate_proc_room", "sim_real_cfg.py#L884": "IDEAL_SIM_CONTRACT",
+    "proc_room.py#L606": "def generate_proc_room", "sim_real_cfg.py#L884": "IDEAL_SIM_CONTRACT",
 }
 
 

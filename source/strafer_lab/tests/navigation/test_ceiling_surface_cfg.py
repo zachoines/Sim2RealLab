@@ -16,10 +16,10 @@ import numpy as np
 import pytest
 
 from strafer_lab.tasks.navigation.ceiling_surface import CeilingSurfaceCfg, quad_points
+from strafer_lab.tasks.navigation.mdp.proc_room import CLUTTER_SLOTS, FURNITURE_SLOTS, OBJECT_SIZES
 from strafer_lab.tasks.navigation.strafer_env_cfg import (
-    _ENCLOSED_CEILING_HEIGHT_RANGE,
-    _ENCLOSED_CEILING_SURFACE_OFFSET,
-    _ENCLOSED_TALL_OBJECT_HEIGHTS,
+    _GENERATE_PROC_ROOM,
+    StraferSceneCfg_ProcRoom,
     _apply_one_sided_ceiling_culling,
 )
 
@@ -64,9 +64,10 @@ def test_quad_spans_the_requested_extent_at_one_height():
 
 
 def test_lowest_surface_clears_the_tallest_object():
-    lowest = _ENCLOSED_CEILING_HEIGHT_RANGE[0] + _ENCLOSED_CEILING_SURFACE_OFFSET
+    scene = StraferSceneCfg_ProcRoom(num_envs=1, env_spacing=10.0)
+    lowest = _GENERATE_PROC_ROOM.params["ceiling_height_range"][0] + scene.ceiling.spawn.surface_offset
     assert lowest == pytest.approx(2.15)
-    assert max(_ENCLOSED_TALL_OBJECT_HEIGHTS.values()) < lowest
+    assert OBJECT_SIZES[FURNITURE_SLOTS + CLUTTER_SLOTS, 2].max() < lowest
 
 
 def test_spawn_cfg_has_no_collider():

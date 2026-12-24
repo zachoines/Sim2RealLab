@@ -22,7 +22,7 @@ widens corridors.
 Run with a python that carries numpy + torch + the package::
 
     <python> source/strafer_lab/scripts/measure_path_statistics.py \
-        --scene <scene>.usdc --arm vanilla --arm enclosed \
+        --scene <scene>.usdc --arm training \
         --arm 'lowbias:clutter_wall_bias_prob=0.1'
 """
 from __future__ import annotations
@@ -67,16 +67,13 @@ class _StubScene:
         return self._entities[key]
 
 
-def _enclosed_room_params():
-    """The generator kwargs and difficulty range the depth variants ship (the
-    enclosed room's generator path)."""
+def _room_params():
+    """The generator kwargs and difficulty range the ProcRoom tasks ship."""
     from strafer_lab.tasks.navigation import composed_env_cfg as composed
 
     events = composed.StraferNavCfg_RLDepth_Real().events
-    params = dict(events.generate_room.params)
-    params.pop("collection_name", None)
     diff = events.randomize_difficulty.params
-    return params, (int(diff["min_level"]), int(diff["max_level"]))
+    return dict(events.generate_room.params), (int(diff["min_level"]), int(diff["max_level"]))
 
 
 def _generate_rooms(num_envs, seed, difficulty_range, params):
@@ -101,12 +98,9 @@ def _generate_rooms(num_envs, seed, difficulty_range, params):
     }
 
 
-def measure_procroom(*, vanilla, overrides, num_envs, resets, pairs_per_env,
+def measure_procroom(*, overrides, num_envs, resets, pairs_per_env,
                      seed, min_separation_m):
-    if vanilla:
-        params, difficulty_range = {}, (7, 7)
-    else:
-        params, difficulty_range = _enclosed_room_params()
+    params, difficulty_range = _room_params()
     params.update(overrides)
 
     rng = np.random.default_rng(seed)
@@ -235,10 +229,8 @@ def main(argv=None):
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--arm", action="append", default=[],
                    metavar="LABEL[:KEY=VALUE,...]",
-                   help="one procroom leg (repeatable). LABEL 'vanilla' runs the "
-                        "default generator path at difficulty 7; any other label "
-                        "runs the enclosed room's params with the listed kwargs "
-                        "replaced")
+                   help="one procroom leg (repeatable): the training room's params "
+                        "with the listed kwargs replaced")
     p.add_argument("--num-envs", type=int, default=64)
     p.add_argument("--resets", type=int, default=1)
     p.add_argument("--pairs-per-env", type=int, default=6)
@@ -293,7 +285,7 @@ def main(argv=None):
             key, _, value = item.partition("=")
             overrides[key] = _parse_override(value)
         stats, failures, params = measure_procroom(
-            vanilla=(label == "vanilla"), overrides=overrides,
+            overrides=overrides,
             num_envs=args.num_envs, resets=args.resets,
             pairs_per_env=args.pairs_per_env, seed=args.seed,
             min_separation_m=args.min_separation_m,

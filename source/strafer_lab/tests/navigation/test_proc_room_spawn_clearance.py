@@ -59,10 +59,8 @@ def _enclosed_room_params():
     from strafer_lab.tasks.navigation import composed_env_cfg as composed
 
     events = composed.StraferNavCfg_RLDepth_Real().events
-    params = dict(events.generate_room.params)
-    params.pop("collection_name", None)
     diff = events.randomize_difficulty.params
-    return params, (int(diff["min_level"]), int(diff["max_level"]))
+    return events.generate_room.params, (int(diff["min_level"]), int(diff["max_level"]))
 
 
 def _generate(seed, params, difficulty_range, num_envs=NUM_ENVS):
@@ -159,12 +157,6 @@ def test_enclosed_spawn_pool_never_offers_a_contact_start(enclosed):
 
 def test_enclosed_spawn_pool_clears_walls_too(enclosed):
     assert float(enclosed["wall"].min()) >= _proc_room.ROBOT_HALF_WIDTH
-
-
-def test_the_open_top_pool_never_offers_a_contact_start():
-    """With the generator's defaults, at the level the camera-free tasks train at."""
-    clearances = _pool_clearances({}, (7, 7), range(_proc_room.NUM_OBJECTS))
-    assert float(clearances.min()) >= _proc_room.ROBOT_HALF_WIDTH
 
 
 def test_the_shared_pool_alone_does_not_deliver_the_floor(enclosed):

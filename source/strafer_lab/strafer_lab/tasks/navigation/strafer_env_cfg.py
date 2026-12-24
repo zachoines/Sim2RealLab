@@ -1154,7 +1154,6 @@ class RewardsCfg_ProcRoom(RewardsCfg):
         func=mdp.procroom_obstacle_proximity_penalty,
         weight=-1.0,
         params={
-            "collection_name": "room_primitives",
             "sigma": 0.12,
             "distance_threshold": 0.35,
         },
@@ -1490,7 +1489,7 @@ _INFINIGEN_PERCEPTION_TRAIN_NUM_ENVS = 1
 # =============================================================================
 # PROCROOM: Procedural primitive rooms with GPU BFS solvability
 #
-# Lightweight primitive shapes (walls, furniture, clutter) generated at each
+# Lightweight primitive shapes (walls, furniture, clutter, a ceiling) generated at each
 # episode reset. Supports 256+ envs with replicated physics. GPU BFS
 # guarantees solvable layouts.
 # =============================================================================
@@ -1499,33 +1498,6 @@ from .mdp.proc_room import (
     GRID_RES,
     build_proc_room_collection_cfg,
 )
-
-
-# --- The room's parameters ---
-# ProcRoom is a fast, low-memory, fairly coarse generator that adds room-like depth
-# characteristics to training: tall walls and furniture, a ceiling on most episodes,
-# mid-room columns and wall-biased clutter.
-_ENCLOSED_WALL_HEIGHT = 2.7               # enclosing walls (open-top default 1.0)
-_ENCLOSED_DOOR_WIDTH_MAX = 2.0            # doorway U[0.8, 2.0] (default 1.2)
-_ENCLOSED_SPAN_MAX = 7.5                  # room span U[4.0, 7.5] (default 7.0)
-_ENCLOSED_MAX_SPAN_SUM = 13.4            # perimeter cap for the 26 m wall stock
-_ENCLOSED_CLUTTER_WALL_BIAS = 0.3        # per-episode perimeter-biased clutter prob
-_ENCLOSED_MIN_LEVEL = 4                  # un-pin difficulty to U[4, 7] (default pins 7)
-_ENCLOSED_MAX_LEVEL = 7
-_ENCLOSED_P_CEIL = 0.7                    # per-episode ceiling probability
-_ENCLOSED_CEILING_HEIGHT_RANGE = (2.2, 2.9)
-_ENCLOSED_CEILING_SPAN = (7.6, 7.6)       # spans the largest room + overhang
-# The rendered surface hangs 5 cm under the entity's pose, which is where the
-# height band's 2.2 m lower bound puts the ceiling the camera sees at 2.15 m.
-_ENCLOSED_CEILING_SURFACE_OFFSET = -0.05
-# Open-top defaults shelf 0.8 / cabinet 0.6 / tall_cyl 0.7. Must stay under the
-# lowest ceiling surface (2.15 m) or a tall object pierces the ceiling.
-_ENCLOSED_TALL_OBJECT_HEIGHTS = {"shelf": 2.0, "cabinet": 2.1, "tall_cyl": 1.8}
-# Mid-room tall columns, by a coin per episode. The two tall cylinders are the last clutter slots, so the ordinary
-# scatter alone would place them only at level 7.
-_ENCLOSED_COLUMN_PROB = 0.5
-# Part of the furniture stands mid-room, at any yaw, instead of against a wall, so paths have to go around it.
-_ENCLOSED_MID_ROOM_FURNITURE_PROB = 0.35
 
 
 @configclass
@@ -1556,10 +1528,7 @@ class StraferSceneCfg_ProcRoom_NoCam(InteractiveSceneCfg):
 
     # 44-object primitive palette (walls, furniture, clutter)
     room_primitives: RigidObjectCollectionCfg = RigidObjectCollectionCfg(
-        rigid_objects=build_proc_room_collection_cfg(
-            wall_height=_ENCLOSED_WALL_HEIGHT,
-            tall_object_heights=_ENCLOSED_TALL_OBJECT_HEIGHTS,
-        ),
+        rigid_objects=build_proc_room_collection_cfg(),
     )
 
     # The ceiling, which the generator poses per env. It is outside the collection so that it never enters the
@@ -1569,8 +1538,8 @@ class StraferSceneCfg_ProcRoom_NoCam(InteractiveSceneCfg):
     ceiling: RigidObjectCfg = RigidObjectCfg(
         prim_path="{ENV_REGEX_NS}/Ceiling",
         spawn=CeilingSurfaceCfg(
-            size=_ENCLOSED_CEILING_SPAN,
-            surface_offset=_ENCLOSED_CEILING_SURFACE_OFFSET,
+            size=(7.6, 7.6),  # the largest room and an overhang
+            surface_offset=-0.05,  # so the lowest ceiling, posed at 2.2 m, is seen at 2.15 m
             rigid_props=sim_utils.RigidBodyPropertiesCfg(kinematic_enabled=True),
             mass_props=sim_utils.MassPropertiesCfg(mass=1.0),
             visual_material=sim_utils.PreviewSurfaceCfg(diffuse_color=(0.6, 0.6, 0.62)),
@@ -1645,18 +1614,17 @@ _GENERATE_PROC_ROOM = EventTerm(
     func=mdp.generate_proc_room,
     mode="reset",
     params={
-        "collection_name": "room_primitives",
-        "wall_height": _ENCLOSED_WALL_HEIGHT,
-        "door_width_max": _ENCLOSED_DOOR_WIDTH_MAX,
-        "span_max": _ENCLOSED_SPAN_MAX,
-        "max_span_sum": _ENCLOSED_MAX_SPAN_SUM,
-        "clutter_wall_bias_prob": _ENCLOSED_CLUTTER_WALL_BIAS,
-        "column_prob": _ENCLOSED_COLUMN_PROB,
-        "mid_room_furniture_prob": _ENCLOSED_MID_ROOM_FURNITURE_PROB,
-        "ceiling_entity_name": "ceiling",
-        "p_ceil": _ENCLOSED_P_CEIL,
-        "ceiling_height_range": _ENCLOSED_CEILING_HEIGHT_RANGE,
-        "tall_object_heights": _ENCLOSED_TALL_OBJECT_HEIGHTS,
+        "door_width_max": 2.0,
+        "span_max": 7.5,
+        "max_span_sum": 13.4,  # what the 26 m of wall segments can close
+        "clutter_wall_bias_prob": 0.3,
+        # The two tall cylinders are the last clutter slots, so the ordinary scatter alone would place them only at
+        # level 7.
+        "column_prob": 0.5,
+        # Part of the furniture stands mid-room, at any yaw, instead of against a wall, so paths have to go around it.
+        "mid_room_furniture_prob": 0.35,
+        "p_ceil": 0.7,
+        "ceiling_height_range": (2.2, 2.9),
     },
 )
 
@@ -1670,7 +1638,7 @@ _RESET_ROBOT_PROC_ROOM = EventTerm(
 _RANDOMIZE_PROC_ROOM_DIFFICULTY = EventTerm(
     func=mdp.randomize_proc_room_difficulty,
     mode="reset",
-    params={"min_level": _ENCLOSED_MIN_LEVEL, "max_level": _ENCLOSED_MAX_LEVEL},
+    params={"min_level": 4, "max_level": 7},
 )
 
 # Point the rendered policy camera through the mount offset the IMU
@@ -1854,7 +1822,6 @@ class RewardsCfg_ProcRoom_Subgoal:
         func=mdp.procroom_obstacle_proximity_penalty,
         weight=-1.0,
         params={
-            "collection_name": "room_primitives",
             "sigma": 0.12,
             "distance_threshold": 0.35,
         },

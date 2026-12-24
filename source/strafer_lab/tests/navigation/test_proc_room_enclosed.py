@@ -1,17 +1,11 @@
 # Copyright (c) 2025, Strafer Lab Project
 # SPDX-License-Identifier: BSD-3-Clause
 
-"""CPU smoke tests for the ProcRoom generator with the enclosed room's arguments.
+"""CPU tests of the generated room's heights: walls and objects on the floor, a ceiling per episode, a capped span.
 
 ``generate_proc_room`` normally runs inside a live Kit env, but its geometry is
 pure torch (occupancy raster, inflation, GPU-BFS via conv/max-pool), so it
-runs on CPU against a stub scene that captures the batched pose writes. These
-tests pin two things the GPU descriptor run cannot cheaply re-check every time:
-
-1. With the argument defaults the walls stand at z=0.5 and no ceiling is written.
-2. With the enclosed room's arguments the walls stand at ``wall_height/2``,
-   the standalone ceiling slab is posed per env, and the robot's own spawn
-   pool is built.
+runs on CPU against a stub scene that captures the batched pose writes.
 
 No Kit / GPU. Run with the pure-Python lab tests.
 """
@@ -19,13 +13,12 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
-import pytest
 import torch
 
+from strafer_lab.tasks.navigation import strafer_env_cfg as _env_cfg
 from strafer_lab.tasks.navigation.mdp.proc_room import (
-    NUM_OBJECTS,
     OBJECT_SIZES,
-    TALL_OBJECT_SLOTS,
+    PARK_POS,
     WALL_SLOTS,
     _erode_reachable,
     generate_proc_room,
@@ -55,7 +48,7 @@ class _StubScene:
         return self._entities[key]
 
 
-def _make_env(num_envs: int = 4, difficulty: int = 5):
+def _make_env(num_envs: int, difficulty: int):
     entities = {"room_primitives": _CaptureEntity(), "ceiling": _CaptureEntity()}
     env = SimpleNamespace(
         num_envs=num_envs,
@@ -66,71 +59,30 @@ def _make_env(num_envs: int = 4, difficulty: int = 5):
     return env, entities
 
 
-def _active_wall_z(env, body_poses):
-    """Z of the walls the generator marked active, from the captured poses."""
-    mask = env._proc_room_active_mask[:, WALL_SLOTS]  # (B, 20)
-    zs = body_poses[:, WALL_SLOTS, 2]  # (B, 20)
-    return zs[mask]
+def _generate(num_envs=8, difficulty=7, seed=1234, **overrides):
+    """One generator call with the tasks' arguments, some replaced; the env, the object poses and the ceiling's."""
+    torch.manual_seed(seed)
+    env, entities = _make_env(num_envs, difficulty)
+    generate_proc_room(env, torch.arange(num_envs), **{**_env_cfg._GENERATE_PROC_ROOM.params, **overrides})
+    return env, entities["room_primitives"].body_poses, entities["ceiling"].root_pose
 
 
-# ---------------------------------------------------------------------------
-# The argument defaults
-# ---------------------------------------------------------------------------
+def test_every_placed_object_stands_on_the_floor():
+    """At half its own height, so that its geometry and its pose agree; the env origins are zero here."""
+    env, poses, _ = _generate(num_envs=16)
+    active = env._proc_room_active_mask
+    assert active.any(dim=0).all(), "a slot was placed in no room: the test does not cover it"
+    standing = (OBJECT_SIZES[:, 2] / 2.0).expand(active.shape)
+    assert torch.equal(poses[..., 2][active], standing[active])
+    assert (poses[..., 2][~active] == PARK_POS[2]).all()
 
 
-def test_default_path_walls_at_half_meter_no_ceiling():
-    env, entities = _make_env()
-    env_ids = torch.arange(env.num_envs)
-    generate_proc_room(env, env_ids)  # all defaults
-
-    wall_z = _active_wall_z(env, entities["room_primitives"].body_poses)
-    assert wall_z.numel() > 0
-    assert torch.allclose(wall_z, torch.full_like(wall_z, 0.5))
-    assert entities["ceiling"].root_pose is None
-
-
-# ---------------------------------------------------------------------------
-# The enclosed room: tall walls, a ceiling, a robot-only spawn pool
-# ---------------------------------------------------------------------------
-
-
-def test_enclosed_room_has_tall_walls_a_ceiling_and_a_robot_pool():
-    env, entities = _make_env()
-    env_ids = torch.arange(env.num_envs)
-    wall_height = 2.7
-    generate_proc_room(
-        env,
-        env_ids,
-        wall_height=wall_height,
-        door_width_max=2.0,
-        span_max=7.5,
-        max_span_sum=13.4,
-        clutter_wall_bias_prob=1.0,  # force the perimeter law for coverage
-        ceiling_entity_name="ceiling",
-        p_ceil=1.0,  # force the ceiling so its z is deterministic-in-range
-        ceiling_height_range=(2.2, 2.9),
-    )
-
-    # Walls stand at wall_height / 2.
-    wall_z = _active_wall_z(env, entities["room_primitives"].body_poses)
-    assert wall_z.numel() > 0
-    assert torch.allclose(wall_z, torch.full_like(wall_z, wall_height / 2.0))
-
-    # The ceiling slab was posed; with p_ceil=1.0 every env gets a ceiling at a
-    # height in the sampled band (env origins are zero here).
-    ceil_pose = entities["ceiling"].root_pose
-    assert ceil_pose is not None and ceil_pose.shape == (env.num_envs, 7)
-    assert torch.all(ceil_pose[:, 2] >= 2.2 - 1e-4)
-    assert torch.all(ceil_pose[:, 2] <= 2.9 + 1e-4)
-
-    # A separate robot-spawn pool exists, is populated, and is never larger than
-    # the shared pool it erodes from (extra standoff => a subset of cells; the
-    # per-env fallback makes them equal at most, never exceeds).
-    assert hasattr(env, "_proc_room_robot_spawn_pts")
-    assert env._proc_room_robot_spawn_count.sum() > 0
-    assert torch.all(
-        env._proc_room_robot_spawn_count <= env._proc_room_spawn_count
-    )
+def test_the_ceiling_is_drawn_per_episode_in_its_height_range():
+    env, _, ceiling = _generate(p_ceil=1.0)
+    assert ceiling.shape == (env.num_envs, 7)
+    lo, hi = _env_cfg._GENERATE_PROC_ROOM.params["ceiling_height_range"]
+    assert torch.all((ceiling[:, 2] >= lo - 1e-4) & (ceiling[:, 2] <= hi + 1e-4))
+    assert torch.all(_generate(p_ceil=0.0)[2][:, 2] < -5.0)  # parked
 
 
 def _room_dims_from_walls(env, body_poses):
@@ -147,76 +99,17 @@ def _room_dims_from_walls(env, body_poses):
     return 2.0 * wx.max(dim=1).values, 2.0 * wy.max(dim=1).values
 
 
-def test_enclosed_span_cap_bounds_perimeter():
-    torch.manual_seed(7)
-    env, entities = _make_env(num_envs=32)
-    env_ids = torch.arange(env.num_envs)
-    generate_proc_room(env, env_ids, span_max=7.5, max_span_sum=13.4, wall_height=2.7)
-    w, h = _room_dims_from_walls(env, entities["room_primitives"].body_poses)
+def test_the_span_cap_bounds_the_perimeter():
+    env, poses, _ = _generate(num_envs=32, seed=7)
+    w, h = _room_dims_from_walls(env, poses)
     # The cap holds for every room (tol: wall thickness half-extent 0.075 m).
     assert torch.all(w + h <= 13.4 + 0.2)
 
     # Non-vacuous: the SAME seed with the cap off exceeds the budget on some env,
     # so the cap actively shrank those rooms rather than never engaging.
-    torch.manual_seed(7)
-    env2, ent2 = _make_env(num_envs=32)
-    generate_proc_room(env2, env_ids, span_max=7.5, max_span_sum=None, wall_height=2.7)
-    w2, h2 = _room_dims_from_walls(env2, ent2["room_primitives"].body_poses)
+    env2, poses2, _ = _generate(num_envs=32, seed=7, max_span_sum=15.0)
+    w2, h2 = _room_dims_from_walls(env2, poses2)
     assert torch.any(w2 + h2 > 13.4 + 0.2)
-
-
-def test_ceiling_mixture_parks_the_slab_without_a_ceiling():
-    # p_ceil=0.0 => no env gets a ceiling => the slab parks below the floor.
-    env, entities = _make_env(num_envs=8)
-    env_ids = torch.arange(env.num_envs)
-    generate_proc_room(
-        env, env_ids, wall_height=2.7, ceiling_entity_name="ceiling", p_ceil=0.0,
-    )
-    ceil_pose = entities["ceiling"].root_pose
-    assert ceil_pose is not None
-    assert torch.all(ceil_pose[:, 2] < -5.0)  # parked
-
-
-# ---------------------------------------------------------------------------
-# The enclosed room's tall objects stand full-height (pose-z half of the palette lockstep)
-# ---------------------------------------------------------------------------
-
-
-def test_enclosed_tall_objects_stand_full_height():
-    """With the ``tall_object_heights`` map the shelf / cabinet / tall-cylinder
-    slots are posed at ``height/2``; without it they keep the OBJECT_SIZES
-    default. Both runs share a seed, so the map is the only difference."""
-    heights = {"shelf": 2.0, "cabinet": 2.1, "tall_cyl": 1.8}
-
-    def _run(tall):
-        torch.manual_seed(1234)
-        # Difficulty 7 places every furniture + clutter slot, so every tall slot
-        # is a placement candidate; env origins are zero, so pose z is local z.
-        env, ent = _make_env(num_envs=8, difficulty=7)
-        generate_proc_room(
-            env,
-            torch.arange(env.num_envs),
-            wall_height=2.7,
-            tall_object_heights=tall,
-        )
-        return env, ent["room_primitives"].body_poses
-
-    env_e, poses_e = _run(heights)
-    env_d, poses_d = _run(None)
-
-    placed_any = False
-    for key, slots in TALL_OBJECT_SLOTS.items():
-        for slot in slots:
-            active = env_e._proc_room_active_mask[:, slot]
-            if not active.any():
-                continue
-            placed_any = True
-            z_e = poses_e[:, slot, 2][active]
-            assert torch.allclose(z_e, torch.full_like(z_e, heights[key] / 2.0))
-            z_d = poses_d[:, slot, 2][active]
-            assert torch.allclose(z_d, torch.full_like(z_d, OBJECT_SIZES[slot, 2].item() / 2.0))
-            assert (z_e > z_d + 1e-3).all()
-    assert placed_any, "no tall slot was placed — test is vacuous"
 
 
 # ---------------------------------------------------------------------------

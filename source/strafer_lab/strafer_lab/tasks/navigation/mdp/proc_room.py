@@ -169,6 +169,11 @@ CLUTTER_MIN_SEPARATION = 0.3             # clutter / column vs placed clutter
 MID_ROOM_FURNITURE_WALL_CLEARANCE = 0.5
 
 
+def _too_close(x: float, y: float, placed: list[tuple], separation: float) -> bool:
+    """Whether (x, y) is nearer than ``separation``, on both axes, to the centre of a piece in ``placed``."""
+    return any(abs(x - px) < separation and abs(y - py) < separation for px, py, *_ in placed)
+
+
 def _rotated_aabb_half_extents(size_x: float, size_y: float, yaw: float) -> tuple[float, float]:
     """Half-extents of a footprint's axis-aligned bounding box after a yaw.
 
@@ -859,80 +864,31 @@ def generate_proc_room(
         # Build 4 walls: N(top), S(bottom), E(right), W(left)
         # Convention: room spans [-w/2, w/2] x [-h/2, h/2]
         sides = [
-            # (start_x, start_y, end_x, end_y, is_horizontal)
-            (-w / 2, h / 2, w / 2, h / 2, True),     # N
-            (-w / 2, -h / 2, w / 2, -h / 2, True),   # S
-            (w / 2, -h / 2, w / 2, h / 2, False),     # E
-            (-w / 2, -h / 2, -w / 2, h / 2, False),   # W
+            # (start_x, start_y, is_horizontal)
+            (-w / 2, h / 2, True),    # N
+            (-w / 2, -h / 2, True),   # S
+            (w / 2, -h / 2, False),   # E
+            (-w / 2, -h / 2, False),  # W
         ]
-
-        for side_idx, (sx, sy, ex, ey, is_horiz) in enumerate(sides):
+        for side_idx, (sx, sy, is_horiz) in enumerate(sides):
             wall_length = w if is_horiz else h
-
+            stretches = [(0.0, wall_length)]  # (start along the side, length)
             if side_idx == door_side:
-                # Split wall around doorway
                 door_center = door_pos * (wall_length - door_width - 0.5) + door_width / 2 + 0.25
-                left_len = door_center - door_width / 2
-                right_len = wall_length - door_center - door_width / 2
-
-                left_segs = _pack_wall_segments(left_len, long_avail, med_avail, short_avail)
-                right_segs = _pack_wall_segments(right_len, long_avail, med_avail, short_avail)
-
-                # Place left segments
-                cursor = 0.0
-                for slot, seg_len in left_segs:
+                stretches = [
+                    (0.0, door_center - door_width / 2),
+                    (door_center + door_width / 2, wall_length - door_center - door_width / 2),
+                ]
+            for cursor, length in stretches:
+                for slot, seg_len in _pack_wall_segments(length, long_avail, med_avail, short_avail):
                     if is_horiz:
-                        px = sx + cursor + seg_len / 2
-                        py = sy
-                        yaw = 0.0
+                        px, py, yaw = sx + cursor + seg_len / 2, sy, 0.0
                     else:
-                        px = sx
-                        py = sy + cursor + seg_len / 2
-                        yaw = math.pi / 2
-                    poses[b_idx, slot, 0] = px
-                    poses[b_idx, slot, 1] = py
-                    poses[b_idx, slot, 2] = wall_z  # wall_height/2
-                    q = _yaw_to_quat(torch.tensor(yaw, device=device))
-                    poses[b_idx, slot, 3:7] = q
-                    active_mask[b_idx, slot] = True
-                    cursor += seg_len
-
-                # Place right segments (start after doorway gap)
-                cursor = door_center + door_width / 2
-                for slot, seg_len in right_segs:
-                    if is_horiz:
-                        px = sx + cursor + seg_len / 2
-                        py = sy
-                        yaw = 0.0
-                    else:
-                        px = sx
-                        py = sy + cursor + seg_len / 2
-                        yaw = math.pi / 2
+                        px, py, yaw = sx, sy + cursor + seg_len / 2, math.pi / 2
                     poses[b_idx, slot, 0] = px
                     poses[b_idx, slot, 1] = py
                     poses[b_idx, slot, 2] = wall_z
-                    q = _yaw_to_quat(torch.tensor(yaw, device=device))
-                    poses[b_idx, slot, 3:7] = q
-                    active_mask[b_idx, slot] = True
-                    cursor += seg_len
-            else:
-                # Full wall (no doorway)
-                segs = _pack_wall_segments(wall_length, long_avail, med_avail, short_avail)
-                cursor = 0.0
-                for slot, seg_len in segs:
-                    if is_horiz:
-                        px = sx + cursor + seg_len / 2
-                        py = sy
-                        yaw = 0.0
-                    else:
-                        px = sx
-                        py = sy + cursor + seg_len / 2
-                        yaw = math.pi / 2
-                    poses[b_idx, slot, 0] = px
-                    poses[b_idx, slot, 1] = py
-                    poses[b_idx, slot, 2] = wall_z
-                    q = _yaw_to_quat(torch.tensor(yaw, device=device))
-                    poses[b_idx, slot, 3:7] = q
+                    poses[b_idx, slot, 3:7] = _yaw_to_quat(torch.tensor(yaw, device=device))
                     active_mask[b_idx, slot] = True
                     cursor += seg_len
 
@@ -1027,20 +983,8 @@ def generate_proc_room(
                     cx_ = radius * math.cos(theta)
                     cy_ = radius * math.sin(theta)
 
-                    too_close = False
-                    for pfx, pfy, *_ in placed_furn:
-                        if (abs(cx_ - pfx) < CLUTTER_FURNITURE_MIN_SEPARATION
-                            and abs(cy_ - pfy) < CLUTTER_FURNITURE_MIN_SEPARATION):
-                            too_close = True
-                            break
-                    if too_close:
-                        continue
-                    for pcx, pcy in placed_clutter_xy:
-                        if (abs(cx_ - pcx) < CLUTTER_MIN_SEPARATION
-                                and abs(cy_ - pcy) < CLUTTER_MIN_SEPARATION):
-                            too_close = True
-                            break
-                    if too_close:
+                    if (_too_close(cx_, cy_, placed_furn, CLUTTER_FURNITURE_MIN_SEPARATION)
+                            or _too_close(cx_, cy_, placed_clutter_xy, CLUTTER_MIN_SEPARATION)):
                         continue
 
                     cyaw = torch.rand(1, device=device).item() * 2.0 * math.pi - math.pi
@@ -1078,23 +1022,8 @@ def generate_proc_room(
                     cx_ = (torch.rand(1, device=device).item() - 0.5) * (w - 2 * inset)
                     cy_ = (torch.rand(1, device=device).item() - 0.5) * (h - 2 * inset)
 
-                # Min distance from furniture
-                too_close = False
-                for pfx, pfy, *_ in placed_furn:
-                    if (abs(cx_ - pfx) < CLUTTER_FURNITURE_MIN_SEPARATION
-                            and abs(cy_ - pfy) < CLUTTER_FURNITURE_MIN_SEPARATION):
-                        too_close = True
-                        break
-                if too_close:
-                    continue
-
-                # Min distance from other clutter
-                for pcx, pcy in placed_clutter_xy:
-                    if (abs(cx_ - pcx) < CLUTTER_MIN_SEPARATION
-                            and abs(cy_ - pcy) < CLUTTER_MIN_SEPARATION):
-                        too_close = True
-                        break
-                if too_close:
+                if (_too_close(cx_, cy_, placed_furn, CLUTTER_FURNITURE_MIN_SEPARATION)
+                        or _too_close(cx_, cy_, placed_clutter_xy, CLUTTER_MIN_SEPARATION)):
                     continue
 
                 cyaw = torch.rand(1, device=device).item() * 2.0 * math.pi - math.pi

@@ -5,12 +5,9 @@
 
 The pool the robot reset draws from must never offer a start pose already in
 contact range: reset yaw is drawn independently of the spawn point, so a
-candidate closer than the robot's own footprint radius is a collision at some
-yaws, and the episode opens with an error the policy could not have avoided.
-
-The threshold is ``ROBOT_HALF_WIDTH``, the bare frame's half-diagonal; the
-wheels are wider than the frame, so the real robot circumscribes larger and
-this floor is the generous one.
+candidate closer than the wheels reach from the robot's centre is a collision
+at some yaws, and the episode opens with an error the policy could not have
+avoided.
 
 The shared pool does *not* deliver that: its cells keep only the planner's
 clearance, 0.25 m, which is sized for a robot already driving along a path.
@@ -29,6 +26,10 @@ import pytest
 import torch
 
 from strafer_lab.tasks.navigation.mdp import proc_room as _proc_room
+from strafer_shared.constants import TRACK_WIDTH, WHEEL_BASE, WHEEL_RADIUS, WHEEL_WIDTH
+
+# How far a wheel's outer corner is from the robot's centre, 0.312 m.
+WHEEL_REACH_M = math.hypot(WHEEL_BASE / 2 + WHEEL_RADIUS, (TRACK_WIDTH + WHEEL_WIDTH) / 2)
 
 SEEDS = (20260101, 20268020, 20275939)
 NUM_ENVS = 32
@@ -55,7 +56,7 @@ class _StubScene:
         return self._entities[key]
 
 
-def _enclosed_room_params():
+def _room_params():
     from strafer_lab.tasks.navigation import composed_env_cfg as composed
 
     events = composed.StraferNavCfg_RLDepth_Real().events
@@ -131,8 +132,8 @@ def _pool_clearances(params, difficulty_range, slots, pool="_proc_room_robot_spa
 
 
 @pytest.fixture(scope="module")
-def enclosed():
-    params, difficulty_range = _enclosed_room_params()
+def pools():
+    params, difficulty_range = _room_params()
     obstacles = _proc_room.FURNITURE_SLOTS + _proc_room.CLUTTER_SLOTS
     return {
         "params": params,
@@ -142,37 +143,37 @@ def enclosed():
     }
 
 
-def test_enclosed_spawn_pool_never_offers_a_contact_start(enclosed):
-    """No candidate within the chassis radius of an object."""
-    clearances = enclosed["object"]
+def test_the_robot_pool_never_offers_a_contact_start(pools):
+    """No candidate within the wheels' reach of an object."""
+    clearances = pools["object"]
     assert len(clearances) > 1000
     worst = float(clearances.min())
-    assert worst >= _proc_room.ROBOT_HALF_WIDTH, (
-        f"{int((clearances < _proc_room.ROBOT_HALF_WIDTH).sum())} of "
-        f"{len(clearances)} enclosed-room spawn candidates sit inside the "
-        f"{_proc_room.ROBOT_HALF_WIDTH} m footprint radius (worst {worst:.3f} m); "
+    assert worst >= WHEEL_REACH_M, (
+        f"{int((clearances < WHEEL_REACH_M).sum())} of "
+        f"{len(clearances)} spawn candidates sit inside the "
+        f"{WHEEL_REACH_M:.3f} m the wheels reach (worst {worst:.3f} m); "
         f"the robot would start in contact at some reset yaws"
     )
 
 
-def test_enclosed_spawn_pool_clears_walls_too(enclosed):
-    assert float(enclosed["wall"].min()) >= _proc_room.ROBOT_HALF_WIDTH
+def test_the_robot_pool_clears_walls_too(pools):
+    assert float(pools["wall"].min()) >= WHEEL_REACH_M
 
 
-def test_the_shared_pool_alone_does_not_deliver_the_floor(enclosed):
+def test_the_shared_pool_alone_does_not_deliver_the_floor(pools):
     """The erosion is load-bearing, not decorative.
 
     Reading the shared pool instead of the eroded one puts candidates inside
-    the chassis radius: its cells keep the planner's clearance, which is less.
+    the wheels' reach: its cells keep the planner's clearance, which is less.
     """
     obstacles = _proc_room.FURNITURE_SLOTS + _proc_room.CLUTTER_SLOTS
     clearances = _pool_clearances(
-        enclosed["params"], enclosed["difficulty_range"], obstacles, pool="_proc_room_spawn"
+        pools["params"], pools["difficulty_range"], obstacles, pool="_proc_room_spawn"
     )
-    assert float(clearances.min()) < _proc_room.ROBOT_HALF_WIDTH
+    assert float(clearances.min()) < WHEEL_REACH_M
 
 
-def test_erosion_is_the_smallest_that_holds_the_floor(enclosed):
+def test_erosion_is_the_smallest_that_holds_the_floor(pools):
     """One cell is the smallest erosion that holds the floor.
 
     Pins the shipped value against the measurement rather than by fiat: the
@@ -180,8 +181,8 @@ def test_erosion_is_the_smallest_that_holds_the_floor(enclosed):
     one cell buys is reported so a future re-range can see what it is spending.
     """
     assert _proc_room.ROBOT_SPAWN_EROSION_CELLS == 1
-    margin = float(enclosed["object"].min()) - _proc_room.ROBOT_HALF_WIDTH
-    assert margin > 0.05, f"only {margin * 1000:.0f} mm above the floor"
+    margin = float(pools["object"].min()) - WHEEL_REACH_M
+    assert margin > 0.03, f"only {margin * 1000:.0f} mm above the floor"
 
 
 def _on_the_shared_pool(env):
@@ -191,7 +192,7 @@ def _on_the_shared_pool(env):
     return torch.nonzero(same).flatten().tolist()
 
 
-def test_no_env_falls_back_to_the_uneroded_pool(enclosed):
+def test_no_env_falls_back_to_the_uneroded_pool(pools):
     """The floor is conditional on the erosion never emptying a room.
 
     ``generate_proc_room`` silently falls back per env to the shared pool when
@@ -200,14 +201,14 @@ def test_no_env_falls_back_to_the_uneroded_pool(enclosed):
     future re-range cannot quietly reintroduce the hole.
     """
     for seed in SEEDS:
-        env, _ = _generate(seed, enclosed["params"], enclosed["difficulty_range"])
+        env, _ = _generate(seed, pools["params"], pools["difficulty_range"])
         identical = _on_the_shared_pool(env)
         assert not identical, (
             f"seed {seed}: envs {identical} fell back to the un-eroded shared pool"
         )
 
 
-def test_only_an_env_with_an_empty_eroded_pool_falls_back(enclosed, monkeypatch):
+def test_only_an_env_with_an_empty_eroded_pool_falls_back(pools, monkeypatch):
     erode = _proc_room._erode_reachable
 
     def emptied(reachable):
@@ -216,7 +217,7 @@ def test_only_an_env_with_an_empty_eroded_pool_falls_back(enclosed, monkeypatch)
         return eroded
 
     monkeypatch.setattr(_proc_room, "_erode_reachable", emptied)
-    env, _ = _generate(SEEDS[0], enclosed["params"], enclosed["difficulty_range"], num_envs=5)
+    env, _ = _generate(SEEDS[0], pools["params"], pools["difficulty_range"], num_envs=5)
     assert _on_the_shared_pool(env) == [1, 3]
     assert torch.equal(env._proc_room_robot_spawn_count[[1, 3]], env._proc_room_spawn_count[[1, 3]])
 
@@ -247,7 +248,7 @@ class _StubRobot:
         pass
 
 
-def test_the_reset_event_reads_the_eroded_pool(enclosed, monkeypatch):
+def test_the_reset_event_reads_the_eroded_pool(pools, monkeypatch):
     """The clearance only reaches the robot if the reset event reads the pool
     the erosion built, so it is asserted here through the event."""
     from strafer_lab.tasks.navigation.mdp import events as _events
@@ -261,12 +262,12 @@ def test_the_reset_event_reads_the_eroded_pool(enclosed, monkeypatch):
         num_envs=NUM_ENVS, device="cpu",
         scene=_StubScene(entities, torch.zeros(NUM_ENVS, 3)),
     )
-    lo, hi = enclosed["difficulty_range"]
+    lo, hi = pools["difficulty_range"]
     env._proc_room_difficulty = torch.randint(
         lo, hi + 1, (NUM_ENVS,), generator=torch.Generator().manual_seed(DIFFICULTY_SEED)
     )
     torch.manual_seed(SEEDS[0])
-    _proc_room.generate_proc_room(env, torch.arange(NUM_ENVS), **enclosed["params"])
+    _proc_room.generate_proc_room(env, torch.arange(NUM_ENVS), **pools["params"])
     _events.reset_robot_proc_room(
         env, torch.arange(NUM_ENVS), yaw_range=(-math.pi, math.pi)
     )
@@ -287,4 +288,4 @@ def test_the_reset_event_reads_the_eroded_pool(enclosed, monkeypatch):
         poses, env._proc_room_active_mask, placed.unsqueeze(1),
         torch.ones(NUM_ENVS, dtype=torch.long), obstacles,
     )
-    assert float(clearances.min()) >= _proc_room.ROBOT_HALF_WIDTH
+    assert float(clearances.min()) >= WHEEL_REACH_M

@@ -4,11 +4,10 @@
 """Kit-free checks for the rendered-camera arm of the D555 mount DR.
 
 The mount offset is sampled once per episode and consumed twice: the IMU
-observation rotates its readings through it, and the depth variants, on the
-enclosed room, also point the rendered camera prim through it. These pin the
-composition sense that makes those two the same misalignment, and pin which
-variants carry the term — the camera-free NOCAM arms must not, or their frozen
-contracts move.
+observation rotates its readings through it, and the depth variants also
+point the rendered camera prim through it. These pin the composition sense
+that makes those two the same misalignment, and pin which variants carry the
+term: the camera-free ones have no camera prim to point.
 
 Config construction and pure quaternion math only — no Kit / GPU.
 """

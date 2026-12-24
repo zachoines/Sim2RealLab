@@ -10,7 +10,7 @@ import torch
 from strafer_shared.constants import PERCEPTION_HEIGHT, PERCEPTION_WIDTH
 
 from .observations import reduce_depth_to_policy_grid
-from .proc_room import OBJECT_SIZES, ROBOT_HALF_WIDTH
+from .proc_room import OBJECT_SIZES, ROBOT_FRAME_RADIUS
 
 if TYPE_CHECKING:
     from isaaclab.envs import ManagerBasedEnv
@@ -654,7 +654,7 @@ def procroom_obstacle_proximity_penalty(
         object_yaw,
         half_extents_xy,
     )
-    surface_clearance = torch.clamp(point_to_box - ROBOT_HALF_WIDTH, min=0.0)
+    surface_clearance = torch.clamp(point_to_box - ROBOT_FRAME_RADIUS, min=0.0)
 
     return _sum_exponential_clearance_penalty(
         surface_clearance,

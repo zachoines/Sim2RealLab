@@ -84,10 +84,9 @@ GRID_SIZE = 80           # cells per axis (covers 8m x 8m)
 # from an occupied cell. It covers the robot's half-width over its wheels, 0.226 m ((TRACK_WIDTH + WHEEL_WIDTH) / 2).
 # Keeping farther away where there is room is the policy's to learn.
 PLANNER_CLEARANCE_M = 0.25
-# Robot footprint modeled as a circle, for the proximity reward.
-# 0.28 m is the chassis circumscribing radius (half the 0.432x0.360 footprint
-# diagonal), so a disc of this radius covers the holonomic chassis at any yaw.
-ROBOT_HALF_WIDTH = 0.28  # meters (chassis half-diagonal; rotation-invariant)
+# The disc the proximity reward measures from: half the diagonal of the bare 0.432 m x 0.360 m frame, so it covers the
+# frame at any yaw. The wheels reach farther, 0.312 m.
+ROBOT_FRAME_RADIUS = 0.28
 MIN_REACHABLE_CELLS = 100
 NUM_SPAWN_POINTS = 200   # per env
 

@@ -1,13 +1,13 @@
 # Copyright (c) 2025, Strafer Lab Project
 # SPDX-License-Identifier: BSD-3-Clause
 
-"""Frozen-output guard for the enclosed room, which every depth stack trains on: the generator with its arguments.
+"""Frozen-output guard for the room every ProcRoom task builds: the generator with the arguments of its event term.
 
-Pins absolute values: one digest per case of the generator's output and its RNG stream position, driven with the
-arguments of the enclosed room's ``generate_room`` term. The frozen manager hashes see those arguments but not the
-code that consumes them.
+Pins absolute values: one digest per case of the generator's output and its RNG stream position, over full resets of
+envs at the origin and over partial resets away from it. The partial resets' health counters are pinned by value. The
+frozen manager hashes see the arguments but not the code that consumes them.
 
-A diff is a change to the enclosed room, not a test to update.
+A diff is a change to the room, not a test to update.
 
 No Kit, no GPU. Run with the pure-Python lab tests.
 """
@@ -16,6 +16,7 @@ from __future__ import annotations
 import hashlib
 from types import SimpleNamespace
 
+import pytest
 import torch
 
 from strafer_lab.tasks.navigation import strafer_env_cfg as _env_cfg
@@ -43,24 +44,24 @@ class _StubScene:
         return self._entities[key]
 
 
-def _make_env(num_envs, difficulty):
+def _make_env(num_envs, difficulty, env_origins=None):
     entities = {"room_primitives": _CaptureEntity(), "ceiling": _CaptureEntity()}
     env = SimpleNamespace(
         num_envs=num_envs,
         device="cpu",
-        scene=_StubScene(entities, torch.zeros(num_envs, 3)),
+        scene=_StubScene(entities, torch.zeros(num_envs, 3) if env_origins is None else env_origins),
     )
-    env._proc_room_difficulty = torch.full((num_envs,), difficulty, dtype=torch.long)
+    env._proc_room_difficulty = torch.as_tensor(difficulty, dtype=torch.long).expand(num_envs).clone()
     return env, entities
 
 
-def _enclosed_room_params():
+def _room_params():
     return dict(_env_cfg._GENERATE_PROC_ROOM.params)
 
 
 SEEDS = (20260101, 20268020, 20275939, 20283858, 20291777, 20299696,
          20307615, 20315534, 20323453, 20331372, 20339291, 20347210)
-# The enclosed room's events draw the difficulty from this range at each reset.
+# The room's events draw the difficulty from this range at each reset.
 DIFFICULTIES = (4, 5, 6, 7)
 
 # Every scalar draw is issued inside the per-env loop, so the stream is positionally coupled across envs and the
@@ -105,8 +106,8 @@ def _case_digest(module, params, seed, difficulty, num_envs):
 
 
 def sweep_digests(module=_proc_room, params=None):
-    """{case-key: digest} over the sweep, with the enclosed room's arguments unless ``params`` is given."""
-    params = _enclosed_room_params() if params is None else params
+    """{case-key: digest} over the sweep, with the room's arguments unless ``params`` is given."""
+    params = _room_params() if params is None else params
     return {
         f"s{seed}-d{difficulty}-b{num_envs}": _case_digest(module, params, seed, difficulty, num_envs)
         for seed, difficulty, num_envs in CASES
@@ -219,20 +220,81 @@ _SWEEP_GOLDEN = {
 }
 
 
-def test_the_sweep_covers_the_enclosed_room_events():
-    """The sweep's difficulties are the range the enclosed room's events draw, and its term poses the ceiling and
+def test_the_sweep_covers_the_rooms_events():
+    """The sweep's difficulties are the range the room's events draw, and its term poses the ceiling and
     places mid-room columns and furniture, so every phase those arguments reach runs under the guard."""
     difficulty = _env_cfg._RANDOMIZE_PROC_ROOM_DIFFICULTY.params
     assert (difficulty["min_level"], difficulty["max_level"]) == (DIFFICULTIES[0], DIFFICULTIES[-1])
-    params = _enclosed_room_params()
+    params = _room_params()
     assert params["column_prob"] > 0.0
     assert params["mid_room_furniture_prob"] > 0.0
 
 
-def test_enclosed_room_output_matches_goldens():
+def test_the_sweep_matches_its_goldens():
     got = sweep_digests()
     assert set(got) == set(_SWEEP_GOLDEN), "sweep shape changed — goldens are stale"
     diverged = sorted(k for k in got if got[k] != _SWEEP_GOLDEN[k])
     assert not diverged, (
-        f"{len(diverged)} of {len(got)} enclosed-room cases diverged from the frozen output; first: {diverged[:5]}"
+        f"{len(diverged)} of {len(got)} cases diverged from the frozen output; first: {diverged[:5]}"
     )
+
+
+# ---------------------------------------------------------------------------
+# Partial resets of envs away from the origin
+# ---------------------------------------------------------------------------
+
+_CALLS = (tuple(range(8)), (1, 4, 6), (0, 7, 3, 2, 5))  # each call's env ids, in order on one env
+_ATTRS = (
+    "_proc_room_spawn_pts",
+    "_proc_room_spawn_count",
+    "_proc_room_active_mask",
+    "_proc_room_free_space",
+    "_proc_room_robot_spawn_pts",
+    "_proc_room_robot_spawn_count",
+)
+_PARTIAL_RESETS_GOLDEN = {
+    20283858: "b602505cfad88d3e310abe804668f48eba278947010a2694a1b028acdff13bd7",
+    20291777: "ade4116438e2d65c2f2b7ffafe78ae5bd4db109c606606ebd35478d64d7ecd62",
+}
+
+# The health counters, a row per call.
+_HEALTH_COUNTERS = (
+    "bfs_failed", "bfs_seed_relocated", "column_phase_fired", "envs", "free_components",
+    "free_largest_share_min", "free_largest_share_sum", "free_multi_component_envs", "ladder_passes", "parked_clutter",
+    "parked_columns", "parked_furniture", "placed_clutter", "placed_columns",
+    "placed_furniture", "spawn_count_min",
+)
+_HEALTH_GOLDEN = {
+    20283858: (
+        (0, 19, 3, 8, 21, 0.6774942278862, 7.560014188289642, 7, 9, 14, 0, 0, 76, 6, 43, 102),
+        (0, 10, 0, 3, 6, 0.9512711763381958, 2.892613410949707, 3, 10, 10, 0, 0, 30, 2, 15, 200),
+        (0, 14, 3, 5, 16, 0.6994773745536804, 4.344079852104187, 4, 4, 4, 0, 0, 46, 8, 26, 200),
+    ),
+    20291777: (
+        (0, 0, 4, 8, 16, 0.7546468377113342, 7.48407119512558, 5, 0, 0, 0, 0, 76, 10, 43, 200),
+        (0, 2, 1, 3, 5, 0.8495145440101624, 2.8495145440101624, 1, 2, 2, 0, 0, 30, 2, 16, 200),
+        (0, 1, 3, 5, 11, 0.7950617074966431, 4.660458087921143, 3, 0, 0, 0, 0, 46, 8, 27, 200),
+    ),
+}
+
+
+@pytest.mark.parametrize("seed", sorted(_PARTIAL_RESETS_GOLDEN))
+def test_partial_resets_match_their_golden_and_counters(seed):
+    torch.manual_seed(seed)
+    i = torch.arange(8, dtype=torch.float32)
+    origins = torch.stack([i * 10.0 - 35.0, i * -7.5 + 12.0, torch.full((8,), 0.25)], dim=-1)
+    env, entities = _make_env(8, (4, 5, 6, 7, 7, 6, 5, 4), origins)
+    h = hashlib.sha256()
+    sinks = []
+    for ids in _CALLS:
+        sinks.append({})
+        _proc_room.generate_proc_room(env, torch.tensor(ids), **_room_params(), health_sink=sinks[-1])
+        _feed(h, entities["room_primitives"].body_poses)
+        h.update(b"ceiling")
+        _feed(h, entities["ceiling"].root_pose)
+    for name in _ATTRS:
+        h.update(name.encode())
+        _feed(h, getattr(env, name))
+    _feed(h, torch.rand(4))
+    assert h.hexdigest() == _PARTIAL_RESETS_GOLDEN[seed]
+    assert sinks == [dict(zip(_HEALTH_COUNTERS, row)) for row in _HEALTH_GOLDEN[seed]]

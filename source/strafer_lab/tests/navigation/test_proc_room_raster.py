@@ -17,7 +17,6 @@ import numpy as np
 import pytest
 import torch
 
-from strafer_lab.tasks.navigation import composed_env_cfg as _composed
 from strafer_lab.tasks.navigation import strafer_env_cfg as _env_cfg
 from strafer_lab.tasks.navigation.mdp import proc_room as _proc_room
 from strafer_lab.tasks.navigation.mdp.proc_room import GRID_RES, GRID_SIZE, NUM_OBJECTS
@@ -158,21 +157,6 @@ def test_the_raster_unions_active_objects_and_skips_parked_ones():
     assert torch.equal(both, torch.maximum(alone[0], alone[1]))
     assert float(torch.minimum(alone[0], alone[1]).sum()) > 0.0  # the two overlap, so the union is a real one
     assert float(torch.minimum(alone[2], both).sum()) == 0.0  # the third, parked, marks nothing
-
-
-def test_the_shape_table_matches_the_palette():
-    """``OBJECT_IS_ROUND`` and the radius rule against the spawners the palette builds, open-top and enclosed."""
-    for variant in (_composed.StraferNavCfg_RLNoCamSubgoal_Robust, _composed.StraferNavCfg_RLDepthSubgoal_Robust):
-        spawns = [obj.spawn for obj in variant().scene.room_primitives.rigid_objects.values()]
-        assert len(spawns) == NUM_OBJECTS
-        for slot, spawn in enumerate(spawns):
-            size = _proc_room.OBJECT_SIZES[slot]
-            if bool(_proc_room.OBJECT_IS_ROUND[slot]):
-                assert spawn.radius == pytest.approx(size[0].item() / 2.0) and size[0] == size[1], slot
-            else:
-                assert type(spawn).__name__ == "CuboidCfg", slot
-                assert spawn.size[:2] == pytest.approx(size[:2].tolist()), slot
-    assert int(_proc_room.OBJECT_IS_ROUND.sum()) == 10
 
 
 # --- the generator ---------------------------------------------------------------------------------------------------

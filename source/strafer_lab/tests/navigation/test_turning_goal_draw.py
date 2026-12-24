@@ -72,7 +72,7 @@ def _env(seed, num_envs=_NUM_ENVS):
 
 
 def _new_rooms(env, root, ids=None):
-    """Generate the envs' rooms (every env's by default) with the enclosed arguments and put each robot on a point of
+    """Generate the envs' rooms (every env's by default) with the tasks' arguments and put each robot on a point of
     its robot pool."""
     ids = torch.arange(env.num_envs) if ids is None else torch.tensor(ids)
     _proc_room.generate_proc_room(env, ids, **dict(_env_cfg._GENERATE_PROC_ROOM.params))
@@ -262,7 +262,7 @@ _BETWEEN_WAYPOINTS_M = 0.0075
 
 
 def test_followed_paths_keep_the_clearance_after_the_noise(monkeypatch):
-    """On the enclosed room's own rooms no point of a followed path is nearer to an occupied cell than the clearance,
+    """On the tasks' own rooms no point of a followed path is nearer to an occupied cell than the clearance,
     less the few millimetres it can lose between waypoints. The same command on the same rooms does come nearer when it
     asks only for what every point of a free cell has: the bound is the distance test's doing."""
     cfg = _shipped_cfg()

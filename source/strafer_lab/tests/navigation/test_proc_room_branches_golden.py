@@ -10,7 +10,8 @@ with partial resets, the health sink, custom furniture and clutter sequences, th
 robot pool's fallback to the shared pool, and the mid-room furniture lever at 1 (where it draws no coin) and in rooms
 too small to seat a piece mid-room. Each case below drives one of them, but for the ``mid-room`` case: the enclosed
 sweep reaches the lever's coin at its shipped share, and that case pins it at another. Each case pins one digest per
-seed of the generator's output, its health sink where one is passed, and its RNG stream position.
+seed of the generator's output, its health sink where one is passed, and its RNG stream position. The partial resets'
+health counters are pinned by value instead.
 
 A diff is a change to the generator, not a test to update.
 
@@ -164,9 +165,9 @@ CASES = {
     "enclosed-args-levels-2-3": (
         (20260101, 20268020, 20275939), 8, _ALL8, (2, 3, 2, 3, 3, 2, 3, 2), _zero_origins, _enclosed(), False,
     ),
-    "origins-partial-resets-sink": (
+    "origins-partial-resets": (
         (20283858, 20291777), 8, (tuple(range(8)), (1, 4, 6), (0, 7, 3, 2, 5)), (4, 5, 6, 7, 7, 6, 5, 4),
-        _spread_origins, _enclosed(), True,
+        _spread_origins, _enclosed(), False,
     ),
     "custom-sequences": (
         (20291777, 20299696, 20307615), 8, _ALL8, 7, _zero_origins,
@@ -295,8 +296,8 @@ _SWEEP_GOLDEN = {
     "enclosed-args-levels-2-3-s20260101": "5e8cf0f9f5431ad3d2114d1ab4099c513334a7504ceda6e9c2e6c9a3549aeb8b",
     "enclosed-args-levels-2-3-s20268020": "5a3e93bc28c91fcbd5e4614a7effeeecfa81c6bdbe99a0c453161730f9570c36",
     "enclosed-args-levels-2-3-s20275939": "06c17b159e9922a0fc59cc034cc5915b953616b4577f7286c74c38ba38cc34b4",
-    "origins-partial-resets-sink-s20283858": "484a25523389d0713cc8993ec586edd907e18db4aad0c37f3b96426e93722324",
-    "origins-partial-resets-sink-s20291777": "81a9c3883ac8a4d153ce000de822abab8f4c8e96c4aff3e05301dd28558707ee",
+    "origins-partial-resets-s20283858": "b602505cfad88d3e310abe804668f48eba278947010a2694a1b028acdff13bd7",
+    "origins-partial-resets-s20291777": "ade4116438e2d65c2f2b7ffafe78ae5bd4db109c606606ebd35478d64d7ecd62",
     "custom-sequences-s20291777": "cc7fe0d25f92031c4724f0eac3c8f29ebe0fb9238f2d7a4e60966fee3b6e80c0",
     "custom-sequences-s20299696": "0fc134c9b75f91ca9d10bde5c7ee70d4abb6d3a320d82de4c2135aa6ff0a53e6",
     "custom-sequences-s20307615": "0e54124425d2378b72396a1006db4162918d09c15df7436df8c9e52c49346733",
@@ -318,6 +319,27 @@ _SWEEP_GOLDEN = {
     "mid-room-s20394724": "2fe5ecc462b82457961c6072e92d552b51b4f34dd17d5867aaf5fb9d0c568838",
     "mid-room-all-sink-s20402643": "858e3d31ce4d43b3c0e8421d16c5657b4ebfb48a6c3b5f4c8899dc213ffc8e1f",
     "mid-room-small-rooms-sink-s20410562": "897e5d9d2761f54712625ca832cf550ee65961cf7b2f1439cf646aaaa5380fc6",
+}
+
+# The health counters of the ``origins-partial-resets`` case, a row per call. Apart from its digest, so that a counter
+# can come or go while the frozen room stays the same.
+_HEALTH_COUNTERS = (
+    "bfs_failed", "bfs_seed_relocated", "column_phase_fired", "compound_phase_fired", "envs", "free_components",
+    "free_largest_share_min", "free_largest_share_sum", "free_multi_component_envs", "ladder_passes", "parked_clutter",
+    "parked_columns", "parked_furniture", "placed_clutter", "placed_columns", "placed_compound_members",
+    "placed_furniture", "spawn_count_min",
+)
+_HEALTH_GOLDEN = {
+    20283858: (
+        (0, 19, 3, 0, 8, 21, 0.6774942278862, 7.560014188289642, 7, 9, 14, 0, 0, 76, 6, 0, 43, 102),
+        (0, 10, 0, 0, 3, 6, 0.9512711763381958, 2.892613410949707, 3, 10, 10, 0, 0, 30, 2, 0, 15, 200),
+        (0, 14, 3, 0, 5, 16, 0.6994773745536804, 4.344079852104187, 4, 4, 4, 0, 0, 46, 8, 0, 26, 200),
+    ),
+    20291777: (
+        (0, 0, 4, 0, 8, 16, 0.7546468377113342, 7.48407119512558, 5, 0, 0, 0, 0, 76, 10, 0, 43, 200),
+        (0, 2, 1, 0, 3, 5, 0.8495145440101624, 2.8495145440101624, 1, 2, 2, 0, 0, 30, 2, 0, 16, 200),
+        (0, 1, 3, 0, 5, 11, 0.7950617074966431, 4.660458087921143, 3, 0, 0, 0, 0, 46, 8, 0, 27, 200),
+    ),
 }
 
 
@@ -395,7 +417,7 @@ def test_each_case_reaches_its_branch(monkeypatch):
     assert any(min(bound - hx, bound - hy) <= 0.0 for hx, hy in half_extents)
     assert sum(s["placed_furniture"] for s in small) == 0
 
-    seeds, n, calls, difficulty, origins, make_params, _ = CASES["origins-partial-resets-sink"]
+    seeds, n, calls, difficulty, origins, make_params, _ = CASES["origins-partial-resets"]
     assert len(calls) > 1 and any(len(c) < n for c in calls)
     assert bool((origins(n)[:, :2] != 0).all())
 
@@ -407,3 +429,10 @@ def test_branch_outputs_match_goldens():
     assert not diverged, (
         f"{len(diverged)} of {len(got)} branch cases diverged from the frozen output; first: {diverged[:5]}"
     )
+
+
+def test_the_health_counters_match_their_values():
+    seeds, n, calls, difficulty, origins, make_params, _ = CASES["origins-partial-resets"]
+    for seed in seeds:
+        sinks = _run_case(_proc_room, seed, n, calls, difficulty, origins, make_params, True)[2]
+        assert sinks == [dict(zip(_HEALTH_COUNTERS, row)) for row in _HEALTH_GOLDEN[seed]]

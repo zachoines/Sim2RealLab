@@ -771,7 +771,6 @@ def generate_proc_room(
     max_span_sum: float | None = None,
     clutter_wall_bias_prob: float = 0.0,
     column_prob: float = 0.0,
-    column_count: int = 0,
     mid_room_furniture_prob: float = 0.0,
     ceiling_entity_name: str | None = None,
     p_ceil: float = 0.0,
@@ -798,8 +797,7 @@ def generate_proc_room(
             clutter placement law (large objects near walls, floor center open)
             instead of the uniform interior scatter.
         column_prob: Per-episode probability of mid-room columns, which come on
-            top of the level's clutter budget.
-        column_count: Columns attempted on those episodes, at most the two
+            top of the level's clutter budget: one attempted in each of the two
             tall-cylinder slots.
         mid_room_furniture_prob: Probability per furniture piece that it is
             attempted mid-room, at a uniform random yaw, instead of flush against
@@ -1040,7 +1038,7 @@ def generate_proc_room(
             clutter_slots = CLUTTER_ORDINARY_SLOTS
             n_column_phases += 1
             r_hi = min(COLUMN_RADIUS_MAX, min(w, h) / 2.0 - inset)
-            for slot in CLUTTER_TALL_CYL_SLOTS[:column_count]:
+            for slot in CLUTTER_TALL_CYL_SLOTS:
                 if r_hi <= COLUMN_RADIUS_MIN:
                     break
                 for _ in range(10):

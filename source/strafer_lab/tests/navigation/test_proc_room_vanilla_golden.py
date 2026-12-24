@@ -47,7 +47,6 @@ _SIGNATURE_GOLDEN = {
     "max_span_sum": 'None',
     "clutter_wall_bias_prob": '0.0',
     "column_prob": '0.0',
-    "column_count": '0',
     "mid_room_furniture_prob": '0.0',
     "ceiling_entity_name": 'None',
     "p_ceil": '0.0',

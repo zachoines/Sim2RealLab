@@ -1531,7 +1531,6 @@ _ENCLOSED_TALL_OBJECT_HEIGHTS = {"shelf": 2.0, "cabinet": 2.1, "tall_cyl": 1.8}
 # presence a per-episode draw. A probability rather than an earlier place in the
 # slot order, which would put them in nearly every room.
 _ENCLOSED_COLUMN_PROB = 0.5
-_ENCLOSED_COLUMN_COUNT = 2
 # Part of the furniture stands mid-room, at any yaw, instead of against a wall, so paths have to go around it.
 # Mid-room pieces take reachable floor that a wall-flush piece leaves free, so the subgoal command more often finds
 # no spawn point at least min_goal_distance from the robot and takes the farthest one.
@@ -1877,7 +1876,6 @@ _GENERATE_PROC_ROOM_ENCLOSED = EventTerm(
         "max_span_sum": _ENCLOSED_MAX_SPAN_SUM,
         "clutter_wall_bias_prob": _ENCLOSED_CLUTTER_WALL_BIAS,
         "column_prob": _ENCLOSED_COLUMN_PROB,
-        "column_count": _ENCLOSED_COLUMN_COUNT,
         "mid_room_furniture_prob": _ENCLOSED_MID_ROOM_FURNITURE_PROB,
         "ceiling_entity_name": "ceiling",
         "p_ceil": _ENCLOSED_P_CEIL,

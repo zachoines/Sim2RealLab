@@ -46,12 +46,13 @@ _SIGNATURE_GOLDEN = {
     "span_max": '7.0',
     "max_span_sum": 'None',
     "clutter_wall_bias_prob": '0.0',
-    "robot_spawn_inflation_cells": '1',
+    "column_prob": '0.0',
+    "column_count": '0',
+    "mid_room_furniture_prob": '0.0',
     "ceiling_entity_name": 'None',
     "p_ceil": '0.0',
     "ceiling_height_range": '(2.2, 2.9)',
     "tall_object_heights": 'None',
-    "placement": 'None',
     "health_sink": 'None',
 }
 

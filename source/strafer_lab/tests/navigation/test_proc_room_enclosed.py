@@ -106,7 +106,6 @@ def test_enclosed_room_has_tall_walls_a_ceiling_and_a_robot_pool():
         span_max=7.5,
         max_span_sum=13.4,
         clutter_wall_bias_prob=1.0,  # force the perimeter law for coverage
-        robot_spawn_inflation_cells=2,
         ceiling_entity_name="ceiling",
         p_ceil=1.0,  # force the ceiling so its z is deterministic-in-range
         ceiling_height_range=(2.2, 2.9),
@@ -228,13 +227,6 @@ def test_enclosed_tall_objects_stand_full_height():
 def test_erode_reachable_shrinks_interior():
     reachable = torch.zeros(1, 20, 20, dtype=torch.bool)
     reachable[0, 5:15, 5:15] = True  # a 10x10 free block
-    eroded = _erode_reachable(reachable, cells=2)
-    # A 10x10 block eroded by 2 leaves a 6x6 interior.
-    assert int(eroded.sum()) == 36
-    # Every eroded cell is a subset of the original reachable set.
-    assert bool((eroded & ~reachable).sum() == 0)
-
-
-def test_erode_reachable_zero_cells_is_identity():
-    reachable = torch.rand(2, 12, 12) > 0.3
-    assert torch.equal(_erode_reachable(reachable, 0), reachable)
+    expected = torch.zeros_like(reachable)
+    expected[0, 6:14, 6:14] = True
+    assert torch.equal(_erode_reachable(reachable), expected)

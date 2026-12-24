@@ -797,12 +797,8 @@ def reset_robot_proc_room(
     device = env.device
 
     # The robot starts at any yaw, so its own pool keeps more than the planner's clearance.
-    if hasattr(env, "_proc_room_robot_spawn_pts"):
-        spawn_pts = env._proc_room_robot_spawn_pts[env_ids]       # (B, K, 2)
-        spawn_count = env._proc_room_robot_spawn_count[env_ids]    # (B,)
-    else:
-        spawn_pts = env._proc_room_spawn_pts[env_ids]       # (B, K, 2)
-        spawn_count = env._proc_room_spawn_count[env_ids]    # (B,)
+    spawn_pts = env._proc_room_robot_spawn_pts[env_ids]       # (B, K, 2)
+    spawn_count = env._proc_room_robot_spawn_count[env_ids]    # (B,)
 
     # Sample random index per env (bounded by actual count)
     max_idx = spawn_count.clamp(min=1)  # avoid div-by-zero

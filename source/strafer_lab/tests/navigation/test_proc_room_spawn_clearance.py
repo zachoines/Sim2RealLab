@@ -78,9 +78,7 @@ def _generate(seed, params, difficulty_range, num_envs=NUM_ENVS):
     )
     torch.manual_seed(seed)
     _proc_room.generate_proc_room(env, torch.arange(num_envs), **params)
-    pts = getattr(env, "_proc_room_robot_spawn_pts", env._proc_room_spawn_pts)
-    count = getattr(env, "_proc_room_robot_spawn_count", env._proc_room_spawn_count)
-    return entities["room_primitives"].body_poses, env._proc_room_active_mask, pts, count
+    return env, entities["room_primitives"].body_poses
 
 
 def _distance_to_box(px, py, cx, cy, yaw, size_x, size_y):
@@ -125,11 +123,12 @@ def spawn_clearances(poses, active_mask, spawn_pts, spawn_count, slots):
     return np.asarray(out)
 
 
-def _pool_clearances(params, difficulty_range, slots):
+def _pool_clearances(params, difficulty_range, slots, pool="_proc_room_robot_spawn"):
     parts = []
     for seed in SEEDS:
-        poses, active, pts, count = _generate(seed, params, difficulty_range)
-        parts.append(spawn_clearances(poses, active, pts, count, slots))
+        env, poses = _generate(seed, params, difficulty_range)
+        pts, count = getattr(env, f"{pool}_pts"), getattr(env, f"{pool}_count")
+        parts.append(spawn_clearances(poses, env._proc_room_active_mask, pts, count, slots))
     return np.concatenate(parts)
 
 
@@ -174,23 +173,30 @@ def test_the_shared_pool_alone_does_not_deliver_the_floor(enclosed):
     Reading the shared pool instead of the eroded one puts candidates inside
     the chassis radius: its cells keep the planner's clearance, which is less.
     """
-    params = dict(enclosed["params"])
-    params["robot_spawn_inflation_cells"] = 0
     obstacles = _proc_room.FURNITURE_SLOTS + _proc_room.CLUTTER_SLOTS
-    clearances = _pool_clearances(params, enclosed["difficulty_range"], obstacles)
+    clearances = _pool_clearances(
+        enclosed["params"], enclosed["difficulty_range"], obstacles, pool="_proc_room_spawn"
+    )
     assert float(clearances.min()) < _proc_room.ROBOT_HALF_WIDTH
 
 
 def test_erosion_is_the_smallest_that_holds_the_floor(enclosed):
     """One cell is the smallest erosion that holds the floor.
 
-    Pins the shipped value against the measurement rather than by fiat: zero
-    cells breaches (asserted above), and the clearance one cell buys is
-    reported so a future re-range can see what it is spending.
+    Pins the shipped value against the measurement rather than by fiat: the
+    shared pool, with no erosion, breaches (asserted above), and the clearance
+    one cell buys is reported so a future re-range can see what it is spending.
     """
-    assert enclosed["params"]["robot_spawn_inflation_cells"] == 1
+    assert _proc_room.ROBOT_SPAWN_EROSION_CELLS == 1
     margin = float(enclosed["object"].min()) - _proc_room.ROBOT_HALF_WIDTH
     assert margin > 0.05, f"only {margin * 1000:.0f} mm above the floor"
+
+
+def _on_the_shared_pool(env):
+    """The envs whose robot pool is the shared one: the fallback copies it verbatim, two independent draws never
+    agree."""
+    same = (env._proc_room_robot_spawn_pts == env._proc_room_spawn_pts).all(dim=2).all(dim=1)
+    return torch.nonzero(same).flatten().tolist()
 
 
 def test_no_env_falls_back_to_the_uneroded_pool(enclosed):
@@ -202,29 +208,25 @@ def test_no_env_falls_back_to_the_uneroded_pool(enclosed):
     future re-range cannot quietly reintroduce the hole.
     """
     for seed in SEEDS:
-        entities = {"room_primitives": _CaptureEntity(), "ceiling": _CaptureEntity()}
-        env = SimpleNamespace(
-            num_envs=NUM_ENVS, device="cpu",
-            scene=_StubScene(entities, torch.zeros(NUM_ENVS, 3)),
-        )
-        lo, hi = enclosed["difficulty_range"]
-        env._proc_room_difficulty = torch.randint(
-            lo, hi + 1, (NUM_ENVS,), generator=torch.Generator().manual_seed(DIFFICULTY_SEED)
-        )
-        torch.manual_seed(seed)
-        _proc_room.generate_proc_room(
-            env, torch.arange(NUM_ENVS), **enclosed["params"]
-        )
-        # The fallback copies the shared pool verbatim, so an env that took it
-        # has point-identical pools; two independent draws never do.
-        eroded = env._proc_room_robot_spawn_pts
-        shared = env._proc_room_spawn_pts
-        identical = torch.nonzero(
-            (eroded == shared).all(dim=2).all(dim=1)
-        ).flatten().tolist()
+        env, _ = _generate(seed, enclosed["params"], enclosed["difficulty_range"])
+        identical = _on_the_shared_pool(env)
         assert not identical, (
             f"seed {seed}: envs {identical} fell back to the un-eroded shared pool"
         )
+
+
+def test_only_an_env_with_an_empty_eroded_pool_falls_back(enclosed, monkeypatch):
+    erode = _proc_room._erode_reachable
+
+    def emptied(reachable):
+        eroded = erode(reachable)
+        eroded[[1, 3]] = False
+        return eroded
+
+    monkeypatch.setattr(_proc_room, "_erode_reachable", emptied)
+    env, _ = _generate(SEEDS[0], enclosed["params"], enclosed["difficulty_range"], num_envs=5)
+    assert _on_the_shared_pool(env) == [1, 3]
+    assert torch.equal(env._proc_room_robot_spawn_count[[1, 3]], env._proc_room_spawn_count[[1, 3]])
 
 
 class _StubRobotData:
@@ -255,9 +257,7 @@ class _StubRobot:
 
 def test_the_reset_event_reads_the_eroded_pool(enclosed, monkeypatch):
     """The clearance only reaches the robot if the reset event reads the pool
-    the erosion built. That branch has no config flag behind it — it is a
-    ``hasattr`` on a lazily created attribute — so it is asserted here through
-    the event rather than by reading the attribute directly."""
+    the erosion built, so it is asserted here through the event."""
     from strafer_lab.tasks.navigation.mdp import events as _events
 
     monkeypatch.setattr(_events.wp, "to_torch", lambda t: t)

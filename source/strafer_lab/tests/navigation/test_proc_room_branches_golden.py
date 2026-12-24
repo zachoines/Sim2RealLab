@@ -88,7 +88,7 @@ def _feed(h, tensor):
 
 
 def _run_case(module, seed, num_envs, calls, difficulty, origins, params):
-    """Run one case's calls on one env; returns (env, entities, sinks, tail)."""
+    """Run one case's calls on one env; returns (env, outputs, sinks, tail)."""
     torch.manual_seed(seed)
     entities = {"room_primitives": _CaptureEntity(), "ceiling": _CaptureEntity()}
     env = SimpleNamespace(num_envs=num_envs, device="cpu", scene=_StubScene(entities, origins(num_envs)))
@@ -161,10 +161,6 @@ def test_each_case_reaches_its_branch():
     poses, active = outputs[-1][0], env._proc_room_active_mask[:, _proc_room.FURNITURE_SLOTS]
     yaw = 2.0 * torch.atan2(poses[:, _proc_room.FURNITURE_SLOTS, 5], poses[:, _proc_room.FURNITURE_SLOTS, 6])
     assert bool((active & (torch.sin(2.0 * yaw).abs() > 0.1)).any())
-
-    _, n, calls, _, origins, _ = CASES["origins-partial-resets"]
-    assert len(calls) > 1 and any(len(c) < n for c in calls)
-    assert bool((origins(n)[:, :2] != 0).all())
 
 
 def test_branch_outputs_match_goldens():

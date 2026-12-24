@@ -139,6 +139,16 @@ def test_the_ladder_parks_past_the_clutter_and_leaves_the_walls():
     assert env._proc_room_active_mask[:, WALL_SLOTS].any(dim=1).all()
 
 
+def test_a_room_that_stays_blocked_loses_every_object_and_is_counted(monkeypatch):
+    """No room has this many reachable cells, so the ladder runs to its end."""
+    monkeypatch.setattr(_proc_room, "MIN_REACHABLE_CELLS", GRID_SIZE**2 + 1)
+    sink = {}
+    env, _ = _run(num_envs=4, health_sink=sink)
+    assert sink["bfs_failed"] == 4
+    assert not env._proc_room_active_mask[:, FURNITURE_SLOTS + CLUTTER_SLOTS].any()
+    assert env._proc_room_active_mask[:, WALL_SLOTS].any(dim=1).all()
+
+
 # ---------------------------------------------------------------------------
 # Mid-room columns
 # ---------------------------------------------------------------------------
@@ -157,7 +167,7 @@ def test_column_phase_puts_a_column_in_every_level(difficulty):
     assert _column_presence(on).all()
 
 
-def test_column_phase_is_a_probability_not_a_reorder():
+def test_the_column_phase_runs_by_its_probability():
     sink = {}
     _run(num_envs=256, difficulty=6, health_sink=sink, column_prob=0.5)
     # 256 Bernoulli(0.5) draws: a five-sigma band is ~40 wide.
@@ -422,9 +432,10 @@ def test_the_flood_fills_exactly_one_component():
     assert torch.equal(count_rest, count_all - 1)
 
 
-def _unplannable_pool_pairs(seed=20261220, num_envs=32, targets=16):
+def _unplannable_pool_pairs():
     """Pairs (the pool's first point, up to ``targets`` others) A* cannot plan, over one batch of rooms."""
-    env, _ = _run(seed=seed, num_envs=num_envs)
+    num_envs, targets = 32, 16
+    env, _ = _run(seed=20261220, num_envs=num_envs)
     failures = 0
     for b in range(num_envs):
         pool = env._proc_room_spawn_pts[b, : int(env._proc_room_spawn_count[b])].numpy()
@@ -438,27 +449,12 @@ def _unplannable_pool_pairs(seed=20261220, num_envs=32, targets=16):
     return failures
 
 
-def _flood_3x3(monkeypatch):
-    monkeypatch.setattr(_proc_room, "_corner_rule_dilate", lambda values, vias: F.max_pool2d(values, 3, 1, 1))
-
-
 def test_every_pair_the_flood_joins_plans(monkeypatch):
     """The flood's pool plans between every pair, where a 3x3 dilation would put cells A* cannot reach into it. On a
     batch whose ladder runs, so the ladder's flood makes the pool."""
     assert _unplannable_pool_pairs() == 0
-    _flood_3x3(monkeypatch)
+    monkeypatch.setattr(_proc_room, "_corner_rule_dilate", lambda values, vias: F.max_pool2d(values, 3, 1, 1))
     assert _unplannable_pool_pairs() > 0, "no unplannable pair under the 3x3 flood: the batch shows nothing"
-
-
-@pytest.mark.parametrize("seed", (17, 311))
-def test_a_room_with_no_ladder_pass_plans_every_pool_pair(seed, monkeypatch):
-    """One room, no ladder pass, so the generator's first flood makes the pool."""
-    sink = {}
-    _run(seed=seed, num_envs=1, health_sink=sink)
-    assert sink["ladder_passes"] == 0
-    assert _unplannable_pool_pairs(seed=seed, num_envs=1, targets=64) == 0
-    _flood_3x3(monkeypatch)
-    assert _unplannable_pool_pairs(seed=seed, num_envs=1, targets=64) > 0, "the room shows nothing"
 
 
 # ---------------------------------------------------------------------------

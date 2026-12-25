@@ -94,6 +94,7 @@ class Piece(NamedTuple):
 THIN = 0.1
 
 WOOD, DARK_WOOD, FABRIC, LEAF = (0.55, 0.35, 0.15), (0.50, 0.30, 0.12), (0.40, 0.25, 0.55), (0.2, 0.45, 0.15)
+WHITE = (0.85, 0.85, 0.82)
 
 WALL = Place(x=(-1, 1), y=(1, 1))  # the back to a wall, anywhere along it
 CORNER = Place(x=(-1, -1), y=(1, 1))  # the same, with the low side of x at the next wall
@@ -207,6 +208,74 @@ def plant(name: str, crown: float, height: Range) -> Piece:
     )),), {beside_a_seat: 0.5, CORNER: 0.35, WALL: 0.25, FREE: 0.4})
 
 
+def bed(name: str, width: Range, length: float, height: Range) -> Piece:
+    """A mattress down to the floor, of two halves that slide apart, with or without a board at its head."""
+    head = (0.85, 1.0)
+    halves = [box((width[1] / 2.0 + 0.05, length, height[1]), FABRIC, (x, 0, 1)) for x in (-1, 1)]
+    return Piece(name, (
+        Form((width, (length, length), height), tuple(halves)),
+        Form((width, (length, length), head), (
+            *(half._replace(at=(half.at[0], 0, -1)) for half in halves),
+            *(box((width[1] / 2.0 + 0.05, THIN, head[1]), DARK_WOOD, (x, 1, 1)) for x in (-1, 1)),
+        )),
+    ), {WALL: 0.6, CORNER: 0.4}, often=0.4)
+
+
+def sofa(name: str, width: float, depth: Range, height: Range) -> Piece:
+    """A back and a seat, with an arm at both ends or at one."""
+    back, arm = 0.2, 0.18
+    body = (
+        box((width, back, height[1]), FABRIC, (0, 1, 1)),
+        box((width, depth[1] - back, 0.42), FABRIC, (0, -1, -1)),
+        box((arm, depth[0], 0.6), FABRIC, (-1, -1, -1)),
+    )
+    size = ((width, width), depth, height)
+    return Piece(name, (Form(size, (*body, box((arm, depth[0], 0.6), FABRIC, (1, -1, -1)))), Form(size, body)),
+                 {WALL: 0.6, FREE: 0.4}, often=0.6)
+
+
+def daybed(name: str, width: Range, depth: float, height: Range) -> Piece:
+    """A long seat with a back at one end, out of which it slides."""
+    head = 0.25
+    return Piece(name, (Form((width, (depth, depth), height), (
+        box((head, depth, height[1]), FABRIC, (-1, 0, 1)),
+        box((width[1] - head, depth, 0.4), FABRIC, (1, 0, -1)),
+    )),), {FREE: 0.5, WALL: 0.5}, often=0.5)
+
+
+def chest(name: str, width: Range, depth: float, height: Range, places: dict[Place, float]) -> Piece:
+    """A closed block of two halves that slide apart: a dresser, a wardrobe, a television bench."""
+    halves = tuple(box((width[1] / 2.0 + 0.05, depth, height[1]), DARK_WOOD, (x, 0, 1)) for x in (-1, 1))
+    return Piece(name, (Form((width, (depth, depth), height), halves),), places, often=0.4)
+
+
+def kitchen(name: str, height: Range) -> Piece:
+    """A row of two, three or four cupboards."""
+    side = 0.6
+    return Piece(name, tuple(
+        Form(((n * side, n * side), (side, side), height),
+             tuple(box((side, side, height[1]), WOOD, (2 * k / (n - 1) - 1, 0, 1)) for k in range(n)))
+        for n in (2, 3, 4)
+    ), {CORNER: 0.6, WALL: 0.4}, often=0.4)
+
+
+def toilet(name: str, depth: Range, height: Range) -> Piece:
+    """A bowl before its tank."""
+    bowl, tank = 0.4, 0.2
+    return Piece(name, (Form(((bowl, bowl), depth, height), (
+        box((bowl, tank, height[1]), WHITE, (0, 1, 1)),
+        cylinder(bowl, 0.42, WHITE, (0, -1, -1)),
+    )),), {WALL: 1}, often=0.5)
+
+
+def conifer(name: str, crowns: tuple[float, ...], height: Range) -> Piece:
+    """A cone over a pot, in a few widths; the lower it is, the more of the pot it hides."""
+    pot = cylinder(0.3, height[1] - height[0] + 0.1, DARK_WOOD, (0, 0, -1))
+    return Piece(name, tuple(
+        Form(((crown, crown), (crown, crown), height), (cone(crown, height[0], LEAF), pot)) for crown in crowns
+    ), {CORNER: 0.4, WALL: 0.3, FREE: 0.3})
+
+
 # ===========================================================================
 # The room's pieces
 # ===========================================================================
@@ -223,14 +292,32 @@ WALLS = [
 # The large ones first: a room's pieces are tried in this order, and a large one finds its place in a still empty room.
 # A piece that stands by another comes after it.
 FURNITURE = [
+    bed("furn_bed_0", width=(0.9, 1.6), length=2.0, height=(0.45, 0.55)),
+    Piece("furn_nightstand_0", (
+        solid(cylinder(0.4, 0.45, DARK_WOOD)),
+        solid(cylinder(0.5, 0.55, DARK_WOOD)),
+        solid(box((0.5, 0.4, 0.55), WOOD)),
+    ), {Place(x=(2, 2), y=(1, 1), gap=(0.05, 0.2), by="furn_bed"): 9, WALL: 1}, often=0.7),
+    kitchen("furn_kitchen_0", height=(0.85, 0.92)),
     corner_sofa("furn_corner_sofa_0", width=1.8, depth=(1.2, 1.5), height=(0.75, 0.95)),
     table("furn_low_table_0", width=(0.9, 1.1), depth=0.55, height=(0.45, 0.50), places={
         Place(x=(-0.5, 0.5), y=(-2, -2), gap=(0.35, 0.8), by="furn_corner_sofa"): 4, FREE: 1}),
+    chest("furn_tv_bench_0", width=(1.2, 1.7), depth=0.4, height=(0.45, 0.6), places={
+        Place(x=(-0.5, 0.5), y=(-2, -2), gap=(1.2, 2.0), turn=(180, 180), by="furn_corner_sofa"): 2, WALL: 1}),
+    sofa("furn_sofa_0", width=1.6, depth=(0.8, 0.95), height=(0.75, 0.95)),
+    daybed("furn_daybed_0", width=(1.55, 1.8), depth=0.7, height=(0.65, 0.8)),
+    chest("furn_wardrobe_0", width=(1.0, 1.6), depth=0.6, height=(1.9, 2.1), places={WALL: 0.7, CORNER: 0.3}),
     table("furn_table_0", width=(1.0, 1.5), depth=0.8, height=(0.71, 0.78), places={FREE: 0.9, WALL: 0.1}),
     desk("furn_desk_0", width=(1.0, 1.5), depth=0.65, height=(0.70, 0.78)),
     round_table("furn_round_table_0", width=(0.9, 1.2), height=(0.70, 0.78)),
     *(Piece(f"furn_shelf_{i}", (solid(box((1.2, 0.3, 2.0), DARK_WOOD)),), {WALL: 1}) for i in range(2)),
     armchair("furn_armchair_0", width=0.8, depth=(0.75, 0.9), height=(0.70, 0.95)),
+    Piece("furn_pouf_0", (solid(cylinder(0.5, 0.42, FABRIC)), solid(cylinder(0.7, 0.38, FABRIC))), {
+        Place(x=(-0.5, 0.5), y=(-2, -2), gap=(0.2, 0.7), by="furn_armchair"): 1, FREE: 1}),
+    conifer("furn_conifer_0", crowns=(0.5, 0.65), height=(1.2, 1.4)),
+    Piece("furn_beanbag_0", (solid(sphere(0.7, FABRIC)), solid(sphere(0.9, FABRIC))), {FREE: 0.5, CORNER: 0.5}),
+    toilet("furn_toilet_0", depth=(0.55, 0.6), height=(0.75, 0.85)),
+    chest("furn_dresser_0", width=(0.8, 1.4), depth=0.45, height=(0.75, 1.0), places={WALL: 0.8, CORNER: 0.2}),
     plant("furn_plant_0", crown=0.7, height=(1.1, 1.4)),
     plant("furn_plant_1", crown=0.5, height=(0.95, 1.4)),
     *(Piece(f"furn_cabinet_{i}", (solid(box((0.5, 0.5, 2.1), (0.45, 0.28, 0.10))),), {WALL: 0.6, CORNER: 0.4}, 0.8)
@@ -249,6 +336,10 @@ CLUTTER = [
     Piece("clutter_cone_1", (solid(cone(0.34, 0.5, (0.8, 0.5, 0.1))),), LOOSE),
     Piece("clutter_capsule_0", (solid(capsule(0.2, 0.6, (0.3, 0.3, 0.6))),), LOOSE),
     Piece("clutter_capsule_1", (solid(capsule(0.26, 0.45, (0.3, 0.3, 0.6))),), LOOSE),
+    Piece("clutter_bin_0", (solid(cylinder(0.28, 0.35, WOOD)), solid(cylinder(0.38, 0.65, WOOD))), LOOSE),
+    Piece("clutter_bag_0", (solid(sphere(0.4, DARK_WOOD)), solid(sphere(0.5, DARK_WOOD))), LOOSE),
+    Piece("clutter_planter_0", (solid(cylinder(0.3, 0.3, WOOD)), solid(cone(0.4, 0.8, LEAF))), LOOSE),
+    Piece("clutter_drum_0", (solid(cylinder(0.33, 0.45, WOOD)), solid(cylinder(0.4, 0.5, WOOD))), LOOSE),
     *(Piece(f"clutter_flat_{i}", (solid(box((0.4, 0.4, 0.15), (0.5, 0.5, 0.2))),), LOOSE) for i in range(2)),
     *(Piece(f"clutter_box_{i}", (solid(box((0.3, 0.3, 0.3), (0.6, 0.2, 0.2))),), LOOSE) for i in range(4)),
 ]

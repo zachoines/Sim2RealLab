@@ -14,25 +14,26 @@ import pytest
 import torch
 import warp as wp
 
-from strafer_lab.tasks.navigation.mdp.proc_room import FURNITURE_SLOTS, NUM_OBJECTS, OBJECT_SIZES, ROBOT_FRAME_RADIUS
+from strafer_lab.tasks.navigation.mdp.proc_room import FURNITURE, NUM_OBJECTS, ROBOT_FRAME_RADIUS, SLOTS
 from strafer_lab.tasks.navigation.mdp.rewards import procroom_obstacle_proximity_penalty
 from strafer_shared.constants import CHASSIS_LENGTH, CHASSIS_WIDTH
 
 
 def test_the_penalty_counts_the_active_objects_near_the_frame():
-    """Turned by 90 degrees, a table's face is 0.1 m from the frame's disc: one table on each side, one inactive table,
+    """Turned by 90 degrees, a shelf's face is 0.1 m from the frame's disc: one shelf on each side, one inactive shelf,
     and one too far away."""
     assert ROBOT_FRAME_RADIUS == pytest.approx(math.hypot(CHASSIS_LENGTH, CHASSIS_WIDTH) / 2.0, abs=0.002)
-    table = FURNITURE_SLOTS[0]
-    face = OBJECT_SIZES[table, 1].item() / 2.0 + ROBOT_FRAME_RADIUS
+    shelves = [piece for piece in FURNITURE if piece.name.startswith("furn_shelf")]
+    shelf, other = (SLOTS[piece.name].start for piece in shelves)
+    face = shelves[0].forms[0].parts[0].size[1] / 2.0 + ROBOT_FRAME_RADIUS
     robot = torch.tensor([[5.0, -3.0, 0.1]]).repeat(3, 1)
     position = robot[:, None].repeat(1, NUM_OBJECTS, 1)  # the other objects are inactive, on the robot
-    position[:, table, 0] += torch.tensor([face + 0.1, face + 0.1, face + 0.36])
+    position[:, shelf, 0] += torch.tensor([face + 0.1, face + 0.1, face + 0.36])
     quat = torch.tensor([0.0, 0.0, math.sqrt(0.5), math.sqrt(0.5)]).repeat(3, NUM_OBJECTS, 1)
     active = torch.zeros(3, NUM_OBJECTS, dtype=torch.bool)
-    active[[0, 2], table] = True
-    position[0, table + 1, 0] -= face + 0.1
-    active[0, table + 1] = True
+    active[[0, 2], shelf] = True
+    position[0, other, 0] -= face + 0.1
+    active[0, other] = True
     env = SimpleNamespace(
         num_envs=3,
         device="cpu",
@@ -40,7 +41,7 @@ def test_the_penalty_counts_the_active_objects_near_the_frame():
         scene={
             "robot": SimpleNamespace(data=SimpleNamespace(root_pos_w=wp.from_torch(robot))),
             "room_primitives": SimpleNamespace(
-                data=SimpleNamespace(body_link_pos_w=wp.from_torch(position), body_link_quat_w=wp.from_torch(quat))
+                data=SimpleNamespace(body_link_pose_w=wp.from_torch(torch.cat([position, quat], dim=2)))
             ),
         },
     )

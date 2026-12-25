@@ -1,19 +1,21 @@
-"""Procedural primitive room generation with GPU BFS solvability checking.
+"""Procedural room generation with a solvability check on the GPU.
 
-Generates house-like rooms from primitive shapes (walls, furniture, clutter)
-at each episode reset. Uses parallel BFS via morphological dilation to
-guarantee a solvable path between robot spawn and goal.
+Generates house-like rooms from the pieces (walls, furniture, clutter) at each
+episode reset. Labels the free space by morphological dilation to guarantee a
+solvable path between robot spawn and goal.
 
 Architecture:
-    - 44 objects per env in a single RigidObjectCollectionCfg
-    - 20 wall segments, 8 furniture pieces, 16 clutter items
-    - GPU BFS on 80x80 occupancy grids, inflated by the planner's clearance
-    - Spawn points extracted from BFS reachable mask
+    - One palette of pieces, listed in ``proc_room_pieces.py``: walls, furniture, clutter and columns
+    - Every part is one kinematic body of a single RigidObjectCollectionCfg; the forms of a piece share bodies
+    - An 80x80 occupancy grid per room, inflated by the planner's clearance
+    - Spawn points from the largest connected part of what stays free
 """
 
 from __future__ import annotations
 
 import math
+import random
+from itertools import count, product
 from typing import TYPE_CHECKING
 
 import torch
@@ -23,6 +25,7 @@ import isaaclab.sim as sim_utils
 from isaaclab.assets import RigidObjectCollectionCfg, RigidObjectCfg
 
 from ..path_planner.planner import CLEARANCE_TOL_CELLS
+from .proc_room_pieces import CLUTTER, COLUMNS, FURNITURE, WALLS, XYZ, Form, Part, Piece
 
 if TYPE_CHECKING:
     from isaaclab.envs import ManagerBasedEnv
@@ -31,53 +34,46 @@ if TYPE_CHECKING:
 # Constants
 # ===========================================================================
 
-NUM_WALLS = 20
-NUM_FURNITURE = 8
-NUM_CLUTTER = 16
-NUM_OBJECTS = NUM_WALLS + NUM_FURNITURE + NUM_CLUTTER  # 44
+PIECES = WALLS + FURNITURE + CLUTTER + COLUMNS
 
-# Slot index ranges (into the 44-object palette)
-WALL_LONG_SLOTS = list(range(0, 8))
-WALL_MED_SLOTS = list(range(8, 16))
-WALL_SHORT_SLOTS = list(range(16, 20))
-WALL_SLOTS = list(range(0, 20))
-FURNITURE_SLOTS = list(range(20, 28))
-CLUTTER_SLOTS = list(range(28, 44))
 
-CLUTTER_ORDINARY_SLOTS = list(range(28, 42))
-CLUTTER_TALL_CYL_SLOTS = list(range(42, 44))
+def _seat(at: float, whole: float, own: float, gap: float = 0.0) -> float:
+    """The centre, along one axis, of a side ``own`` seated ``at`` a side ``whole``: from -1 to 1 inside it, at 2 and -2
+    outside; ``gap`` away from the end it sits at."""
+    out = 1 if abs(at) > 1 else -1
+    return max(-1.0, min(1.0, at)) * ((whole + out * own) / 2.0 + out * gap)
 
-# The palette, one row per kind of object, in the order of the slots above: name, count, size (X, Y, Z) in metres,
-# shape, colour. A round shape's size is its bounding box. Furniture and clutter have to stay under the lowest ceiling
-# surface, 2.15 m.
-PALETTE = (
-    ("wall_long", 8, (2.0, 0.15, 2.7), sim_utils.CuboidCfg, (0.75, 0.75, 0.75)),
-    ("wall_med", 8, (1.0, 0.15, 2.7), sim_utils.CuboidCfg, (0.70, 0.70, 0.72)),
-    ("wall_short", 4, (0.5, 0.15, 2.7), sim_utils.CuboidCfg, (0.65, 0.65, 0.68)),
-    ("furn_table", 2, (0.8, 0.6, 0.4), sim_utils.CuboidCfg, (0.55, 0.35, 0.15)),
-    ("furn_shelf", 2, (1.2, 0.3, 2.0), sim_utils.CuboidCfg, (0.50, 0.30, 0.12)),
-    ("furn_cabinet", 2, (0.5, 0.5, 2.1), sim_utils.CuboidCfg, (0.45, 0.28, 0.10)),
-    ("furn_couch", 2, (1.4, 0.6, 0.35), sim_utils.CuboidCfg, (0.40, 0.25, 0.55)),
-    ("clutter_box", 4, (0.3, 0.3, 0.3), sim_utils.CuboidCfg, (0.6, 0.2, 0.2)),
-    ("clutter_cyl", 2, (0.3, 0.3, 0.4), sim_utils.CylinderCfg, (0.2, 0.5, 0.2)),
-    ("clutter_flat", 2, (0.4, 0.4, 0.15), sim_utils.CuboidCfg, (0.5, 0.5, 0.2)),
-    ("clutter_sphere", 2, (0.3, 0.3, 0.3), sim_utils.SphereCfg, (0.7, 0.4, 0.1)),
-    ("clutter_cone", 2, (0.24, 0.24, 0.35), sim_utils.ConeCfg, (0.8, 0.5, 0.1)),
-    ("clutter_capsule", 2, (0.2, 0.2, 0.6), sim_utils.CapsuleCfg, (0.3, 0.3, 0.6)),
-    ("clutter_tall_cyl", 2, (0.2, 0.2, 1.8), sim_utils.CylinderCfg, (0.4, 0.6, 0.3)),
-)
 
-# Each slot's size (X, Y, Z), and whether its footprint is a disc of radius x / 2 rather than its rectangle at its yaw.
-OBJECT_SIZES = torch.tensor(
-    [size for _, count, size, _, _ in PALETTE for _ in range(count)], dtype=torch.float32
-)  # (44, 3)
-OBJECT_IS_ROUND = torch.tensor(
-    [shape is not sim_utils.CuboidCfg for _, count, _, shape, _ in PALETTE for _ in range(count)]
-)  # (44,)
+BODIES: list[Part] = []  # the collection's, by slot
+SLOTS: dict[str, slice] = {}  # each piece's
+FORM_SLOTS: dict[str, list[list[int]]] = {}  # for each form of a piece, the slot of each of its parts
+for _piece in PIECES:
+    _first = len(BODIES)
+    FORM_SLOTS[_piece.name] = []
+    for _form in _piece.forms:
+        _slots = []
+        for _part in _form.parts:
+            # The forms of a piece share the bodies that are alike, since only one form stands at a time.
+            _alike = (s for s in range(_first, len(BODIES)) if s not in _slots and BODIES[s].spawn == _part.spawn)
+            _slots.append(next(_alike, len(BODIES)))
+            if _slots[-1] == len(BODIES):
+                BODIES.append(_part)
+        FORM_SLOTS[_piece.name].append(_slots)
+    SLOTS[_piece.name] = slice(_first, len(BODIES))
+NUM_OBJECTS = len(BODIES)
 
-assert OBJECT_SIZES.shape[0] == NUM_OBJECTS
+# A row per outline, of which a body may have several: its size (X, Y); whether it is a disc of radius x / 2 rather than
+# its rectangle at its body's yaw; its centre from its body's; its body's slot; and its piece, by its place in PIECES.
+_OUTLINES = [(outline, body, slot) for slot, body in enumerate(BODIES) for outline in body.footprint]
+OUTLINE_SIZES = torch.tensor([outline.size for outline, _, _ in _OUTLINES])
+OUTLINE_IS_ROUND = torch.tensor([outline.is_round for outline, _, _ in _OUTLINES])
+OUTLINE_AT = torch.tensor([list(map(_seat, outline.at, body.size, outline.size)) for outline, body, _ in _OUTLINES])
+OUTLINE_SLOT = torch.tensor([slot for _, _, slot in _OUTLINES])
+OUTLINE_PIECE = torch.tensor([
+    i for i, piece in enumerate(PIECES) for body in BODIES[SLOTS[piece.name]] for _ in body.footprint
+])
 
-# BFS grid parameters
+# The occupancy grid
 GRID_RES = 0.1          # meters per cell
 GRID_SIZE = 80           # cells per axis (covers 8m x 8m)
 # Hard clearance of planned paths: every free cell's centre, and every point a path is tested at, is at least this far
@@ -91,51 +87,27 @@ MIN_REACHABLE_CELLS = 100
 NUM_SPAWN_POINTS = 200   # per env
 
 # Park position for inactive objects
-PARK_POS = torch.tensor([100.0, 100.0, -10.0])
-_PARK_INIT_STATE = RigidObjectCfg.InitialStateCfg(pos=(100.0, 100.0, -10.0))
+PARK_POSE = [100.0, 100.0, -10.0, 0.0, 0.0, 0.0, 1.0]  # x, y, z and the quaternion, XYZW
+_PARK_INIT_STATE = RigidObjectCfg.InitialStateCfg(pos=tuple(PARK_POSE[:3]))
 
 
 # ===========================================================================
 # Placement
 # ===========================================================================
 
-# Furniture and clutter pieces attempted per difficulty level. A dict, so that a level outside it raises.
-LEVEL_OBJECTS = {4: (4, 4), 5: (4, 8), 6: (6, 12), 7: (8, 16)}
+# Furniture, columns and clutter pieces attempted per difficulty level. A dict, so that a level outside it raises.
+LEVEL_OBJECTS = {4: (4, 1, 4), 5: (4, 1, 8), 6: (6, 1, 12), 7: (8, 1, 14)}
 
-# The order the retry ladder parks slots in: the ordinary clutter, then the columns, so that it does not first take what
-# the column phase placed, then furniture; highest index first within each.
-PARK_ORDER = tuple(reversed(FURNITURE_SLOTS + CLUTTER_TALL_CYL_SLOTS + CLUTTER_ORDINARY_SLOTS))
-
-# How far a mid-room object's footprint keeps from the room's centre, where the BFS starts. At this distance the seed
-# cell is free: its centre is 0.07 m from the room's, and a cell the footprint touches reaches up to 0.14 m past it, so
-# PLANNER_CLEARANCE_M needs 0.46 m.
-BFS_SEED_CLEARANCE = 0.5
-
-# How far from the room's centre a mid-room column's own centre is drawn: at least the seed clearance beyond the half
-# diagonal of its bounding square, at most 2.5 m or what the room's inset leaves.
-COLUMN_DISTANCE_MIN = BFS_SEED_CLEARANCE + math.hypot(*OBJECT_SIZES[CLUTTER_TALL_CYL_SLOTS[0], :2].tolist()) / 2.0
-COLUMN_DISTANCE_MAX = 2.5
+# A wall's inner face lies this far in from its centre line, to which the room's sides are measured.
+WALL_HALF_THICKNESS = max(wall.forms[0].parts[0].size[1] for wall in WALLS) / 2.0
 
 # Below this depth an overlap of two pieces' boxes is flush placement (a shared face),
 # not interpenetration; the rejection ignores it so touching pieces still seat.
-FURNITURE_OVERLAP_EPS = 0.001  # 1 mm
+OVERLAP_EPS = 0.001  # 1 mm
 
 # Cells the robot's own spawn pool is eroded by beyond the shared pool. The robot spawns at any yaw, where its wheels
 # reach 0.312 m from its centre: more than PLANNER_CLEARANCE_M's 0.25 m, less than the 0.35 m one more cell gives.
 ROBOT_SPAWN_EROSION_CELLS = 1
-
-# A clutter piece or a column is rejected when its centre is nearer than this, on both axes, to a placed piece's centre.
-CLUTTER_FURNITURE_MIN_SEPARATION = 0.4   # clutter / column vs placed furniture
-CLUTTER_MIN_SEPARATION = 0.3             # clutter / column vs placed clutter
-
-# A furniture piece placed mid-room keeps its rotated footprint this far from every wall's inner face. Taken from the
-# footprint rather than the centre, so a long piece at any yaw stays clear of the walls.
-MID_ROOM_FURNITURE_WALL_CLEARANCE = 0.5
-
-
-def _too_close(x: float, y: float, placed: list[tuple], separation: float) -> bool:
-    """Whether (x, y) is nearer than ``separation``, on both axes, to the centre of a piece in ``placed``."""
-    return any(abs(x - px) < separation and abs(y - py) < separation for px, py, *_ in placed)
 
 
 def _rotated_aabb_half_extents(size_x: float, size_y: float, yaw: float) -> tuple[float, float]:
@@ -155,40 +127,30 @@ def _rotated_aabb_half_extents(size_x: float, size_y: float, yaw: float) -> tupl
 # Palette builder (for RigidObjectCollectionCfg)
 # ===========================================================================
 
-def _spawner(size: tuple, shape: type, color: tuple) -> sim_utils.ShapeCfg:
-    """A ``PALETTE`` row's kinematic spawner."""
-    x, _, z = size
-    if shape is sim_utils.CuboidCfg:
-        dimensions = {"size": size}
-    elif shape is sim_utils.SphereCfg:
-        dimensions = {"radius": x / 2.0}
-    elif shape is sim_utils.CapsuleCfg:
-        dimensions = {"radius": x / 2.0, "height": round(z - x, 6)}  # without its two half-spheres
-    else:
-        dimensions = {"radius": x / 2.0, "height": z}
-    return shape(
-        **dimensions,
-        rigid_props=sim_utils.RigidBodyPropertiesCfg(kinematic_enabled=True),
-        collision_props=sim_utils.CollisionPropertiesCfg(),
-        visual_material=sim_utils.PreviewSurfaceCfg(diffuse_color=color),
-    )
-
-
 def build_proc_room_collection_cfg() -> dict[str, RigidObjectCfg]:
-    """The palette's objects by name, in slot order, for a ``RigidObjectCollectionCfg``."""
-    return {
-        f"{name}_{i}": RigidObjectCfg(
-            prim_path=f"{{ENV_REGEX_NS}}/{name}_{i}",
-            spawn=_spawner(size, shape, color),
-            init_state=_PARK_INIT_STATE,
-        )
-        for name, count, size, shape, color in PALETTE
-        for i in range(count)
-    }
+    """The pieces' bodies by name, in slot order, for a ``RigidObjectCollectionCfg``.
+
+    A body is named after its piece, and by its place in it where the piece has several.
+    """
+    cfgs = {}
+    for piece in PIECES:
+        bodies = BODIES[SLOTS[piece.name]]
+        for k, body in enumerate(bodies):
+            name = piece.name if len(bodies) == 1 else f"{piece.name}_{k}"
+            cfgs[name] = RigidObjectCfg(
+                prim_path=f"{{ENV_REGEX_NS}}/{name}",
+                # Said here for every body, however it is made: it collides, and only a reset moves it.
+                spawn=body.spawn.replace(
+                    rigid_props=sim_utils.RigidBodyPropertiesCfg(kinematic_enabled=True),
+                    collision_props=sim_utils.CollisionPropertiesCfg(),
+                ),
+                init_state=_PARK_INIT_STATE,
+            )
+    return cfgs
 
 
 # ===========================================================================
-# GPU BFS
+# The grid and its free space
 # ===========================================================================
 
 def _rounded(fn, *args: torch.Tensor) -> torch.Tensor:
@@ -198,6 +160,16 @@ def _rounded(fn, *args: torch.Tensor) -> torch.Tensor:
     on aarch64, MKL on x86_64); the float64 result rounded once agrees.
     """
     return fn(*(a.double() for a in args)).to(args[0].dtype)
+
+
+def outline_poses(body_poses: torch.Tensor) -> torch.Tensor:
+    """(B, M, 7) poses of the outlines of the bodies at ``body_poses``, (B, N, 7), which turn about z only."""
+    poses = body_poses[:, OUTLINE_SLOT.to(body_poses.device)]
+    u, v = OUTLINE_AT.to(poses).unbind(1)
+    z, w = poses[..., 5], poses[..., 6]  # XYZW: sine and cosine of half the yaw
+    c, s = w * w - z * z, 2.0 * w * z
+    moved = poses[..., :2] + torch.stack([c * u - s * v, s * u + c * v], dim=-1)
+    return torch.cat([moved, poses[..., 2:]], dim=-1)
 
 
 def _build_occupancy_grid(
@@ -214,7 +186,7 @@ def _build_occupancy_grid(
     Args:
         poses: (B, N, 7) object poses in env-local frame [x, y, z, qx, qy, qz, qw] (XYZW).
         active_mask: (B, N) bool — True if object is placed (not parked).
-        sizes: (N, 3) object dimensions (X, Y, Z) — same for all envs.
+        sizes: (N, 2) footprint dimensions (X, Y) — same for all envs.
         is_round: (N,) bool — True where the footprint is a disc of radius x / 2, False where it is the
             rectangle at its yaw.
         room_w: (B,) room width.
@@ -246,7 +218,7 @@ def _build_occupancy_grid(
     wx = (sizes[:, 0] / 2.0).double()  # (N,)
     wy = (sizes[:, 1] / 2.0).double()  # (N,)
 
-    # Rasterize each object (loop over objects — 44 is small)
+    # Rasterize each object
     for j in range(N):
         envs = torch.where(active_mask[:, j])[0]
         if len(envs) == 0:
@@ -268,8 +240,8 @@ def _build_occupancy_grid(
         occupancy[envs] = occupancy[envs].masked_fill(touch, 1.0)
 
     # Mark cells outside the room bounding box as occupied.
-    # Without this, BFS floods through doorway gaps into unbounded exterior,
-    # causing robot/goals to spawn outside the room.
+    # Without this the free space runs through doorway gaps into the unbounded
+    # exterior, and robot and goals spawn outside the room.
     from_centre = (torch.arange(G, device=device).float() * GRID_RES + grid_origin_x + GRID_RES / 2.0).abs()
     outside_x = from_centre > room_w.unsqueeze(1) / 2.0  # (B, G)
     outside_y = from_centre > room_h.unsqueeze(1) / 2.0  # (B, G)
@@ -296,7 +268,7 @@ def _erode_reachable(reachable: torch.Tensor) -> torch.Tensor:
     """Keep the cells whose neighbours within ``ROBOT_SPAWN_EROSION_CELLS`` (Chebyshev) are all reachable.
 
     Args:
-        reachable: (B, Gx, Gy) bool — BFS reachability mask.
+        reachable: (B, Gx, Gy) bool — the room's largest free part.
 
     Returns:
         eroded: (B, Gx, Gy) bool.
@@ -344,55 +316,19 @@ def _corner_rule_dilate(values: torch.Tensor, vias: list[tuple[int, int, torch.T
     return out
 
 
-def _gpu_bfs(free_space: torch.Tensor, start_cells: torch.Tensor, max_iterations: int = 200) -> torch.Tensor:
-    """Parallel BFS via iterative morphological dilation, stepping as A* does.
+def _largest_free_part(free_space: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """The largest connected part of each room's free space, within which A* plans between any two cells.
 
-    From a free seed it reaches exactly the seed's 4-connected component, within which A* plans between any two cells;
-    the diagonal steps add no cell, they save passes. A plain 3x3 dilation would also cross a diagonal gap between two
-    blocked cells, which A* refuses, and leave spawn points with no plan to the rest of the room.
-
-    Args:
-        free_space: (B, Gx, Gy) bool — True = passable.
-        start_cells: (B, 2) int — (row, col) of BFS seed.
-        max_iterations: Max wavefront expansion steps.
-
-    Returns:
-        reachable: (B, Gx, Gy) bool — True = reachable from start.
-    """
-    B, Gx, Gy = free_space.shape
-    device = free_space.device
-
-    reachable = torch.zeros(B, 1, Gx, Gy, device=device)
-    # Clamp start cells to valid range
-    r = start_cells[:, 0].clamp(0, Gx - 1)
-    c = start_cells[:, 1].clamp(0, Gy - 1)
-    reachable[torch.arange(B, device=device), 0, r, c] = 1.0
-    free = free_space.unsqueeze(1).float()
-    vias = _corner_rule_vias(free)
-
-    for _ in range(max_iterations):
-        new_cells = _corner_rule_dilate(reachable, vias) * free * (1.0 - reachable)
-        if new_cells.sum() == 0:
-            break
-        reachable = (reachable + new_cells).clamp_(max=1.0)
-
-    return reachable.squeeze(1) > 0.5
-
-
-def _free_space_components(free_space: torch.Tensor, max_iterations: int = 200) -> tuple[torch.Tensor, torch.Tensor]:
-    """Label free-space connected components by iterative max-propagation.
-
-    Each free cell starts as its own flat index and repeatedly takes the largest
-    label among the cells ``_gpu_bfs`` could step from, so surviving labels are
-    component maxima and a component is exactly a set the BFS could flood.
-    Consumes no randomness.
+    Each free cell starts as its own flat index and repeatedly takes the largest label among the cells A* could step
+    from, so surviving labels are component maxima. It ends, since labels only grow and none exceeds the number of
+    cells. A plain 3x3 dilation would also cross a diagonal gap between two blocked cells, which A* refuses, and leave
+    spawn points with no plan to the rest of the room.
 
     Args:
         free_space: (B, Gx, Gy) bool — True = passable after inflation.
-        max_iterations: Propagation steps; a component converges in its own
-            geodesic length.
 
     Returns:
+        largest: (B, Gx, Gy) bool — True in the largest component.
         count: (B,) long — components per env (0 where nothing is free).
         share: (B,) float — largest component's fraction of the free cells
             (0 where nothing is free).
@@ -404,10 +340,7 @@ def _free_space_components(free_space: torch.Tensor, max_iterations: int = 200) 
     ).view(1, 1, Gx, Gy)
     labels = seed * free
     vias = _corner_rule_vias(free)
-    for _ in range(max_iterations):
-        grown = _corner_rule_dilate(labels, vias) * free
-        if torch.equal(grown, labels):
-            break
+    while not torch.equal(grown := _corner_rule_dilate(labels, vias) * free, labels):
         labels = grown
 
     flat = labels.view(B, -1).long()
@@ -416,65 +349,9 @@ def _free_space_components(free_space: torch.Tensor, max_iterations: int = 200) 
         (flat + offsets).view(-1), minlength=B * (Gx * Gy + 1)
     ).view(B, -1)
     sizes[:, 0] = 0  # label 0 is "blocked", not a component
-    count = (sizes > 0).sum(dim=-1)
-    free_cells = sizes.sum(dim=-1)
-    share = sizes.max(dim=-1).values.float() / free_cells.clamp(min=1).float()
-    return count, share
-
-
-def _relocate_blocked_seeds(
-    free_space: torch.Tensor, start_cells: torch.Tensor
-) -> tuple[torch.Tensor, torch.Tensor]:
-    """Move each grid-blocked BFS seed to its nearest free cell.
-
-    ``_gpu_bfs`` marks its seed reachable whether the cell is free or not, so a
-    blocked seed floods reachability outward from inside an obstacle. Ties break
-    on flattened cell order, so the correction consumes no randomness.
-
-    Args:
-        free_space: (B, Gx, Gy) bool — True = passable after inflation.
-        start_cells: (B, 2) int — (row, col) of the requested seeds.
-
-    Returns:
-        cells: (B, 2) int — seeds, corrected where they were blocked.
-        moved: (B,) bool — True where the seed was relocated.
-    """
-    B, Gx, Gy = free_space.shape
-    device = free_space.device
-    rows = start_cells[:, 0]
-    cols = start_cells[:, 1]
-    blocked = ~free_space[torch.arange(B, device=device), rows, cols]
-    moved = blocked & free_space.view(B, -1).any(dim=1)
-    if not moved.any():
-        return start_cells, moved
-
-    idx = torch.where(moved)[0]
-    dr = torch.arange(Gx, device=device).view(1, Gx, 1) - rows[idx].view(-1, 1, 1)
-    dc = torch.arange(Gy, device=device).view(1, 1, Gy) - cols[idx].view(-1, 1, 1)
-    dist2 = dr * dr + dc * dc
-    unreachable = Gx * Gx + Gy * Gy + 1
-    dist2 = torch.where(free_space[idx], dist2, torch.full_like(dist2, unreachable))
-    flat = dist2.view(len(idx), -1).argmin(dim=1)
-
-    cells = start_cells.clone()
-    cells[idx, 0] = flat // Gy
-    cells[idx, 1] = flat % Gy
-    return cells, moved
-
-
-def _xy_to_grid(x: torch.Tensor, y: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-    """Convert env-local XY coordinates to grid cell indices.
-
-    Args:
-        x, y: (B,) or scalar coordinates in meters (env-local frame).
-
-    Returns:
-        row, col: Grid cell indices (long tensors).
-    """
-    origin = -GRID_SIZE * GRID_RES / 2.0
-    row = ((x - origin) / GRID_RES).long().clamp(0, GRID_SIZE - 1)
-    col = ((y - origin) / GRID_RES).long().clamp(0, GRID_SIZE - 1)
-    return row, col
+    cells, label = sizes.max(dim=-1)
+    largest = free_space & (flat == label.unsqueeze(1)).view(B, Gx, Gy)
+    return largest, (sizes > 0).sum(dim=-1), cells.float() / sizes.sum(dim=-1).clamp(min=1).float()
 
 
 def _grid_to_xy(row: torch.Tensor, col: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
@@ -496,7 +373,7 @@ def _extract_spawn_points(reachable: torch.Tensor) -> tuple[torch.Tensor, torch.
     """Sample random reachable cells as spawn/goal candidates.
 
     Args:
-        reachable: (B, Gx, Gy) bool — reachability mask from BFS.
+        reachable: (B, Gx, Gy) bool — the cells to sample.
 
     Returns:
         spawn_xy: (B, NUM_SPAWN_POINTS, 2) float — XY positions in env-local frame.
@@ -529,44 +406,50 @@ def _extract_spawn_points(reachable: torch.Tensor) -> tuple[torch.Tensor, torch.
 # Room Generation
 # ===========================================================================
 
-def _yaw_to_quat(yaw: torch.Tensor) -> torch.Tensor:
-    """Convert yaw angles to quaternions (x, y, z, w) — XYZW (Isaac Lab 3.0).
-
-    Args:
-        yaw: (...) tensor of yaw angles in radians.
-
-    Returns:
-        quat: (..., 4) tensor of quaternions in XYZW format.
-    """
-    half = yaw / 2.0
-    zeros = torch.zeros_like(yaw)
-    # XYZW: [x=0, y=0, z=sin(yaw/2), w=cos(yaw/2)]
-    quat = torch.stack([zeros, zeros, _rounded(torch.sin, half), _rounded(torch.cos, half)], dim=-1)
-    return quat
-
-
-def _pack_wall_segments(
-    total_length: float,
-    long_budget: list[int],
-    med_budget: list[int],
-    short_budget: list[int],
-) -> list[tuple[int, float]]:
-    """Greedy-pack wall segments for a given length.
-
-    Returns list of (slot_index, segment_length) pairs.
-    Consumes from budget lists in-place.
-    """
+def _pack_wall_segments(total_length: float, walls: list[Piece]) -> list[Piece]:
+    """Take the segments for one stretch out of ``walls``, which stands longest first: each one that still fits."""
     segments = []
-    remaining = total_length
-    seg_sizes = [(2.0, long_budget), (1.0, med_budget), (0.5, short_budget)]
-
-    for seg_len, budget in seg_sizes:
-        while remaining >= seg_len - 0.01 and budget:
-            slot = budget.pop(0)
-            segments.append((slot, seg_len))
-            remaining -= seg_len
-
+    for wall in list(walls):
+        length = wall.forms[0].parts[0].size[0]
+        if total_length >= length - 0.01:
+            walls.remove(wall)
+            segments.append(wall)
+            total_length -= length
     return segments
+
+
+def _shuffled(weights: dict, rng: random.Random) -> list:
+    """The keys of ``weights`` in a random order, where a heavier one tends to come earlier."""
+    return sorted(weights, key=lambda key: rng.random() ** (1.0 / weights[key]), reverse=True)
+
+
+def _moved(x: float, y: float, yaw: float, u: float, v: float) -> tuple[float, float]:
+    """The point ``u`` along and ``v`` across a frame that stands at (x, y) and ``yaw``."""
+    c, s = math.cos(yaw), math.sin(yaw)
+    return x + c * u - s * v, y + s * u + c * v
+
+
+def _overlap(a: tuple, b: tuple) -> bool:
+    """Whether two boxes on the floor meet, each (x, y, yaw, its two sides): no side of either one separates them."""
+    for (x, y, yaw, own), (px, py, pyaw, other) in ((a, b), (b, a)):
+        u, v = _moved(0.0, 0.0, -yaw, px - x, py - y)
+        hx, hy = _rotated_aabb_half_extents(*other, pyaw - yaw)
+        if abs(u) >= own[0] / 2.0 + hx - OVERLAP_EPS or abs(v) >= own[1] / 2.0 + hy - OVERLAP_EPS:
+            return False
+    return True
+
+
+def _part_poses(form: Form, box: XYZ, x: float, y: float, yaw: float, hand: int = 1) -> list[list[float]]:
+    """The poses of a form's parts, each at its seat in ``box``, which stands on the floor at (x, y) and ``yaw``.
+
+    ``hand`` -1 is the form mirrored: the parts change sides, none of them is mirrored itself.
+    """
+    turn = [0.0, 0.0, math.sin(yaw / 2.0), math.cos(yaw / 2.0)]
+    poses = []
+    for part in form.parts:
+        u, v, z = map(_seat, part.at, box, part.size)
+        poses.append([*_moved(x, y, yaw, hand * u, v), box[2] / 2.0 + z, *turn])
+    return poses
 
 
 def _pose_ceiling_surface(
@@ -579,7 +462,7 @@ def _pose_ceiling_surface(
     """Teleport the standalone ceiling surface per env (or park it).
 
     The surface is a scene entity *outside* the room-primitive collection, so it
-    never enters the occupancy grid, the BFS retry ladder, or the geometric
+    never enters the occupancy grid, the retry ladder, or the geometric
     ``obstacle_proximity`` active mask (which is keyed on the collection). With
     probability ``p_ceil`` the env gets a ceiling — the surface drops to a
     per-episode height in ``height_range``; otherwise it parks below the floor
@@ -592,7 +475,7 @@ def _pose_ceiling_surface(
 
     has_ceil = torch.rand(B, device=device) < p_ceil
     ceil_h = torch.rand(B, device=device) * (height_range[1] - height_range[0]) + height_range[0]
-    z_local = torch.where(has_ceil, ceil_h, torch.full_like(ceil_h, PARK_POS[2].item()))
+    z_local = torch.where(has_ceil, ceil_h, torch.full_like(ceil_h, PARK_POSE[2]))
 
     root_pose = torch.zeros(B, 7, device=device)
     root_pose[:, 0] = env_origins[:, 0]
@@ -608,9 +491,6 @@ def generate_proc_room(
     door_width_max: float,
     span_max: float,
     max_span_sum: float,
-    clutter_wall_bias_prob: float,
-    column_prob: float,
-    mid_room_furniture_prob: float,
     p_ceil: float,
     ceiling_height_range: tuple[float, float],
     health_sink: dict | None = None,
@@ -627,32 +507,17 @@ def generate_proc_room(
         span_max: Upper bound of the per-axis room span sampler ``U[4.0, x]``.
         max_span_sum: Cap on ``room_w + room_h``, above which both shrink equally,
             so that the wall segments can close the perimeter.
-        clutter_wall_bias_prob: Per-episode probability of the perimeter-biased
-            clutter placement law (large objects near walls, floor center open)
-            instead of the uniform interior scatter.
-        column_prob: Per-episode probability of mid-room columns, which come on
-            top of the level's clutter budget: one attempted in each of the two
-            tall-cylinder slots.
-        mid_room_furniture_prob: Probability per furniture piece that it is
-            attempted mid-room, at a uniform random yaw, instead of flush against
-            a wall.
         p_ceil: Per-episode probability the room has a ceiling.
         ceiling_height_range: Per-episode ceiling height sampler ``U[lo, hi]``.
         health_sink: When given, a dict the generator fills with this call's
-            placement, park, BFS and seed-relocation counters, for tests and
-            offline checks.
+            placement, park and free-space counters, for tests and offline
+            checks.
     """
     B = len(env_ids)
     if B == 0:
         return
 
     device = env.device
-    sizes = OBJECT_SIZES.to(device)
-
-    n_column_phases = 0
-
-    object_z = sizes[:, 2] / 2.0  # (N,): every object stands on the floor
-
     difficulty = env._proc_room_difficulty[env_ids]
 
     # --- Phase 1: Parameter sampling ---
@@ -666,29 +531,21 @@ def generate_proc_room(
     room_w = room_w - 0.5 * excess
     room_h = room_h - 0.5 * excess
 
-    # Initialize poses: all parked
-    poses = torch.zeros(B, NUM_OBJECTS, 7, device=device)
-    poses[:, :, 0] = PARK_POS[0]
-    poses[:, :, 1] = PARK_POS[1]
-    poses[:, :, 2] = PARK_POS[2]
-    poses[:, :, 6] = 1.0  # qw = 1 (identity) — XYZW: [x,y,z,qx,qy,qz,qw]
-    active_mask = torch.zeros(B, NUM_OBJECTS, dtype=torch.bool, device=device)
+    # --- Phase 2: Furnishing (per-env loop — small B) ---
+    # On the host, from one seed a room, so that the device is read before the tries and not at each one.
+    seeds = torch.randint(2**31, (B,), device=device)
+    rooms = []  # each room's body poses, in slot order
+    standing = []  # each room's pieces that stand, by name, in the order they were placed
+    for w, h, level, seed in zip(room_w.tolist(), room_h.tolist(), difficulty.tolist(), seeds.tolist()):
+        rng = random.Random(seed)
+        rows = [PARK_POSE] * NUM_OBJECTS
 
-    # --- Phase 2: Wall construction (per-env loop — small B) ---
-    for b_idx in range(B):
-        w = room_w[b_idx].item()
-        h = room_h[b_idx].item()
-        n_furniture, n_clutter = LEVEL_OBJECTS[difficulty[b_idx].item()]
-
-        # Budget tracking (available slot indices)
-        long_avail = list(WALL_LONG_SLOTS)
-        med_avail = list(WALL_MED_SLOTS)
-        short_avail = list(WALL_SHORT_SLOTS)
+        walls = list(WALLS)  # the segments no stretch has taken yet
 
         # Doorway: pick 1 random side
-        door_side = torch.randint(0, 4, (1,), device=device).item()
-        door_pos = torch.rand(1, device=device).item()  # 0-1 along wall
-        door_width = torch.rand(1, device=device).item() * (door_width_max - 0.8) + 0.8  # [0.8, door_width_max]
+        door_side = rng.randrange(4)
+        door_pos = rng.random()  # 0-1 along wall
+        door_width = rng.uniform(0.8, door_width_max)
 
         # Build 4 walls: N(top), S(bottom), E(right), W(left)
         # Convention: room spans [-w/2, w/2] x [-h/2, h/2]
@@ -709,212 +566,87 @@ def generate_proc_room(
                     (door_center + door_width / 2, wall_length - door_center - door_width / 2),
                 ]
             for cursor, length in stretches:
-                for slot, seg_len in _pack_wall_segments(length, long_avail, med_avail, short_avail):
+                for wall in _pack_wall_segments(length, walls):
+                    size = wall.forms[0].parts[0].size
+                    seg_len = size[0]
                     if is_horiz:
                         px, py, yaw = sx + cursor + seg_len / 2, sy, 0.0
                     else:
                         px, py, yaw = sx, sy + cursor + seg_len / 2, math.pi / 2
-                    poses[b_idx, slot, 0] = px
-                    poses[b_idx, slot, 1] = py
-                    poses[b_idx, slot, 2] = object_z[slot].item()
-                    poses[b_idx, slot, 3:7] = _yaw_to_quat(torch.tensor(yaw, device=device))
-                    active_mask[b_idx, slot] = True
+                    rows[SLOTS[wall.name]] = _part_poses(wall.forms[0], size, px, py, yaw)
                     cursor += seg_len
 
-        # --- Phase 3: Furniture placement ---
-        placed_furn = []  # (x, y, hx, hy): each placed piece's centre and its rotated AABB's half-extents
+        inner = (w - 2.0 * WALL_HALF_THICKNESS, h - 2.0 * WALL_HALF_THICKNESS)
+        # What a piece can stand by, each as (x, y, yaw, sides of its box): the room, seen from each of its four walls
+        # as the back, and by kind every piece that stands.
+        hosts = {"room": [(0.0, 0.0, q * math.pi / 2.0, inner if q % 2 == 0 else inner[::-1]) for q in range(4)]}
+        spots = {}  # the same of every piece that stands, by its name
 
-        for slot in FURNITURE_SLOTS[:n_furniture]:
-            furn_sx = OBJECT_SIZES[slot, 0].item()
-            furn_sy = OBJECT_SIZES[slot, 1].item()
-
-            # One coin per piece, before its attempts, chooses mid-room over wall-flush.
-            mid_room = torch.rand(1, device=device).item() < mid_room_furniture_prob
-
-            for _ in range(10):
-                if mid_room:
-                    # Mid-room: a uniform yaw, then a centre that keeps the rotated footprint the clearance off every
-                    # wall's inner face (0.075 m in from the wall line, as the wall-flush law seats it).
-                    fyaw = torch.rand(1, device=device).item() * 2.0 * math.pi - math.pi
-                    hx, hy = _rotated_aabb_half_extents(furn_sx, furn_sy, fyaw)
-                    x_lim = w / 2 - 0.075 - hx - MID_ROOM_FURNITURE_WALL_CLEARANCE
-                    y_lim = h / 2 - 0.075 - hy - MID_ROOM_FURNITURE_WALL_CLEARANCE
-                    if x_lim <= 0.0 or y_lim <= 0.0:
+        # Of each list a random part, so that every level meets every kind, in the list's order.
+        for pieces, tried in zip((FURNITURE, COLUMNS, CLUTTER), LEVEL_OBJECTS[level]):
+            for i in sorted(_shuffled({i: piece.often for i, piece in enumerate(pieces)}, rng)[:tried]):
+                piece = pieces[i]
+                # The form and the order of the places are drawn before the tries, so that a small form or an easy place
+                # is not favoured. Ten tries a place; a piece that finds no spot stays parked.
+                form, slots = rng.choice(list(zip(piece.forms, FORM_SLOTS[piece.name])))
+                places = _shuffled({place: weight for place, weight in piece.places.items() if place.by in hosts}, rng)
+                for place, _ in product(places, range(10)):
+                    host_x, host_y, host_yaw, host_sides = rng.choice(hosts[place.by])
+                    box = [rng.uniform(*span) for span in form.size]
+                    hand = rng.choice((-1, 1))
+                    turn, gap = hand * math.radians(rng.uniform(*place.turn)), rng.uniform(*place.gap)
+                    # By another piece the gap is to the side it stands outside of; along that side its seat alone
+                    # counts.
+                    u, v = (
+                        _seat(rng.uniform(*seat), whole, 2.0 * half,
+                              gap if place.by == "room" or abs(seat[0]) > 1 else 0.0)
+                        for seat, whole, half in zip(
+                            (place.x, place.y), host_sides, _rotated_aabb_half_extents(*box[:2], turn))
+                    )
+                    x, y = _moved(host_x, host_y, host_yaw, hand * u, v)
+                    yaw = host_yaw + turn
+                    hx, hy = _rotated_aabb_half_extents(*box[:2], yaw)
+                    spot = (x, y, yaw, box[:2])
+                    if max(abs(x) + hx - inner[0] / 2.0, abs(y) + hy - inner[1] / 2.0) > OVERLAP_EPS or any(
+                        _overlap(spot, other) for other in spots.values()
+                    ):
                         continue
-                    fx = (torch.rand(1, device=device).item() - 0.5) * 2.0 * x_lim
-                    fy = (torch.rand(1, device=device).item() - 0.5) * 2.0 * y_lim
-                    # Clear of the solvability seed, as the column law keeps a column: the flood starts at the room
-                    # centre, so a footprint over it or beside it walls the flood into a pocket. The disc bounds the
-                    # rotated footprint the occupancy grid rasterizes.
-                    if math.hypot(fx, fy) < BFS_SEED_CLEARANCE + math.hypot(hx, hy):
-                        continue
-                else:
-                    # Flush against a wall
-                    wall_side = torch.randint(0, 4, (1,), device=device).item()
-                    if wall_side == 0:  # N wall
-                        fx = (torch.rand(1, device=device).item() - 0.5) * (w - furn_sx - 0.5)
-                        fy = h / 2 - 0.075 - furn_sy / 2
-                        fyaw = 0.0
-                    elif wall_side == 1:  # S wall
-                        fx = (torch.rand(1, device=device).item() - 0.5) * (w - furn_sx - 0.5)
-                        fy = -h / 2 + 0.075 + furn_sy / 2
-                        fyaw = math.pi
-                    elif wall_side == 2:  # E wall
-                        fy = (torch.rand(1, device=device).item() - 0.5) * (h - furn_sx - 0.5)
-                        fx = w / 2 - 0.075 - furn_sy / 2
-                        fyaw = math.pi / 2
-                    else:  # W wall
-                        fy = (torch.rand(1, device=device).item() - 0.5) * (h - furn_sx - 0.5)
-                        fx = -w / 2 + 0.075 + furn_sy / 2
-                        fyaw = -math.pi / 2
-                    hx, hy = _rotated_aabb_half_extents(furn_sx, furn_sy, fyaw)
-
-                # Reject a candidate that overlaps a placed piece, by the boxes around their rotated footprints.
-                if any(
-                    abs(fx - pfx) < hx + hx_p - FURNITURE_OVERLAP_EPS
-                    and abs(fy - pfy) < hy + hy_p - FURNITURE_OVERLAP_EPS
-                    for pfx, pfy, hx_p, hy_p in placed_furn
-                ):
-                    continue
-
-                poses[b_idx, slot, 0] = fx
-                poses[b_idx, slot, 1] = fy
-                poses[b_idx, slot, 2] = object_z[slot].item()
-                q = _yaw_to_quat(torch.tensor(fyaw, device=device))
-                poses[b_idx, slot, 3:7] = q
-                active_mask[b_idx, slot] = True
-                placed_furn.append((fx, fy, hx, hy))
-                break
-            # If not placed after 10 attempts, slot stays parked
-
-        # --- Phase 4: Clutter scatter ---
-        placed_clutter_xy = []
-        inset = 0.5
-
-        # --- Phase 4a: Mid-room columns (additive) ---
-        # Runs before the scatter so the columns get the interior the perimeter
-        # bias vacates and the scatter then avoids them. The radial law is
-        # bounded below by the BFS seed clearance and above by the room inset,
-        # so no candidate can enclose the solvability seed or leave the room.
-        clutter_slots = CLUTTER_SLOTS
-        if torch.rand(1, device=device).item() < column_prob:
-            # The phase owns its slots on the episodes it runs, so the clutter budget still fills with ordinary
-            # items rather than losing two of them to the columns.
-            clutter_slots = CLUTTER_ORDINARY_SLOTS
-            n_column_phases += 1
-            r_hi = min(COLUMN_DISTANCE_MAX, min(w, h) / 2.0 - inset)
-            for slot in CLUTTER_TALL_CYL_SLOTS:
-                if r_hi <= COLUMN_DISTANCE_MIN:
+                    for slot, pose in zip(slots, _part_poses(form, box, x, y, yaw, hand)):
+                        rows[slot] = pose
+                    spots[piece.name] = spot
+                    hosts.setdefault(piece.name.rsplit("_", 1)[0], []).append(spot)
                     break
-                for _ in range(10):
-                    theta = torch.rand(1, device=device).item() * 2.0 * math.pi - math.pi
-                    radius = COLUMN_DISTANCE_MIN + torch.rand(1, device=device).item() * (r_hi - COLUMN_DISTANCE_MIN)
-                    cx_ = radius * math.cos(theta)
-                    cy_ = radius * math.sin(theta)
+        rooms.append(rows)
+        standing.append(list(spots))
+    poses = torch.tensor(rooms, device=device)
+    active_mask = poses[:, :, 2] > PARK_POSE[2]
 
-                    if (_too_close(cx_, cy_, placed_furn, CLUTTER_FURNITURE_MIN_SEPARATION)
-                            or _too_close(cx_, cy_, placed_clutter_xy, CLUTTER_MIN_SEPARATION)):
-                        continue
-
-                    cyaw = torch.rand(1, device=device).item() * 2.0 * math.pi - math.pi
-                    poses[b_idx, slot, 0] = cx_
-                    poses[b_idx, slot, 1] = cy_
-                    poses[b_idx, slot, 2] = object_z[slot].item()
-                    q = _yaw_to_quat(torch.tensor(cyaw, device=device))
-                    poses[b_idx, slot, 3:7] = q
-                    active_mask[b_idx, slot] = True
-                    placed_clutter_xy.append((cx_, cy_))
-                    break
-
-        # Per-episode placement law: a uniform interior scatter, or clutter along the walls and an open floor centre.
-        clutter_wall_bias = torch.rand(1, device=device).item() < clutter_wall_bias_prob
-
-        for slot in clutter_slots[:n_clutter]:
-            for _ in range(10):
-                if clutter_wall_bias:
-                    # Push the item toward a random wall, small inward margin.
-                    c_side = torch.randint(0, 4, (1,), device=device).item()
-                    c_margin = inset + torch.rand(1, device=device).item() * 0.6  # 0.5-1.1 m from wall
-                    if c_side == 0:      # N
-                        cx_ = (torch.rand(1, device=device).item() - 0.5) * (w - 2 * inset)
-                        cy_ = h / 2 - c_margin
-                    elif c_side == 1:    # S
-                        cx_ = (torch.rand(1, device=device).item() - 0.5) * (w - 2 * inset)
-                        cy_ = -h / 2 + c_margin
-                    elif c_side == 2:    # E
-                        cx_ = w / 2 - c_margin
-                        cy_ = (torch.rand(1, device=device).item() - 0.5) * (h - 2 * inset)
-                    else:                # W
-                        cx_ = -w / 2 + c_margin
-                        cy_ = (torch.rand(1, device=device).item() - 0.5) * (h - 2 * inset)
-                else:
-                    cx_ = (torch.rand(1, device=device).item() - 0.5) * (w - 2 * inset)
-                    cy_ = (torch.rand(1, device=device).item() - 0.5) * (h - 2 * inset)
-
-                if (_too_close(cx_, cy_, placed_furn, CLUTTER_FURNITURE_MIN_SEPARATION)
-                        or _too_close(cx_, cy_, placed_clutter_xy, CLUTTER_MIN_SEPARATION)):
-                    continue
-
-                cyaw = torch.rand(1, device=device).item() * 2.0 * math.pi - math.pi
-                poses[b_idx, slot, 0] = cx_
-                poses[b_idx, slot, 1] = cy_
-                poses[b_idx, slot, 2] = object_z[slot].item()
-                q = _yaw_to_quat(torch.tensor(cyaw, device=device))
-                poses[b_idx, slot, 3:7] = q
-                active_mask[b_idx, slot] = True
-                placed_clutter_xy.append((cx_, cy_))
-                break
-
-    # --- Phase 5: BFS solvability check ---
-    placed_mask = active_mask.clone() if health_sink is not None else None
-    occupancy = _build_occupancy_grid(
-        poses, active_mask, sizes, OBJECT_IS_ROUND, room_w, room_h, device
-    )
-    free_space = _inflate_obstacles(occupancy)
-
-    # BFS from room center (0, 0)
-    center_r, center_c = _xy_to_grid(
-        torch.zeros(B, device=device), torch.zeros(B, device=device)
-    )
-    center_cells = torch.stack([center_r, center_c], dim=-1)  # (B, 2)
-    start_cells, moved = _relocate_blocked_seeds(free_space, center_cells)
-    seed_relocations = moved.sum()
-    reachable = _gpu_bfs(free_space, start_cells)
-
-    # Check reachable count per env
-    reachable_count = reachable.view(B, -1).sum(dim=-1)  # (B,)
-    failed = reachable_count < MIN_REACHABLE_CELLS
-
-    # Retry: walk the park order for failed envs, parking the first slot that is
-    # still active. With dense level-7 rooms (16 clutter + 8 furniture) we may
-    # need many passes. Each pass removes one object and re-checks BFS, keeping
-    # rooms as full as possible. Nothing re-activates, so the ladder terminates
-    # in at most one pass per slot.
-    ladder_passes = 0
-    for _ in PARK_ORDER:
-        if not failed.any():
-            break
-        failed_ids = torch.where(failed)[0]
-        for fi in failed_ids:
-            for slot in PARK_ORDER:
-                if active_mask[fi, slot]:
-                    active_mask[fi, slot] = False
-                    poses[fi, slot, :3] = PARK_POS.to(device)
-                    break
-
-        # Rebuild and re-check
-        occupancy = _build_occupancy_grid(
-            poses, active_mask, sizes, OBJECT_IS_ROUND, room_w, room_h, device
+    # --- Phase 3: Solvability check ---
+    # A room with too few cells that hang together gives up the piece that was placed last, and is checked again, until
+    # it passes or has none left: so it stays as full as it can, and a piece never loses the one it stands by.
+    occupancy = torch.zeros(B, GRID_SIZE, GRID_SIZE, device=device)
+    free_space, reachable = (torch.zeros_like(occupancy, dtype=torch.bool) for _ in range(2))
+    n_components, largest_share = torch.zeros(B, dtype=torch.long, device=device), torch.zeros(B, device=device)
+    parked = []  # by name, over all rooms
+    check = torch.arange(B, device=device)
+    for ladder_passes in count():
+        occupancy[check] = _build_occupancy_grid(
+            outline_poses(poses[check]), active_mask[check][:, OUTLINE_SLOT.to(device)], OUTLINE_SIZES.to(device),
+            OUTLINE_IS_ROUND, room_w[check], room_h[check], device,
         )
-        free_space = _inflate_obstacles(occupancy)
-        start_cells, moved = _relocate_blocked_seeds(free_space, center_cells)
-        seed_relocations += moved.sum()
-        reachable = _gpu_bfs(free_space, start_cells)
-        reachable_count = reachable.view(B, -1).sum(dim=-1)
-        failed = reachable_count < MIN_REACHABLE_CELLS
-        ladder_passes += 1
+        free_space[check] = _inflate_obstacles(occupancy[check])
+        reachable[check], n_components[check], largest_share[check] = _largest_free_part(free_space[check])
+        failed = reachable.view(B, -1).sum(dim=-1) < MIN_REACHABLE_CELLS
+        thinned = [room for room in torch.where(failed)[0].tolist() if standing[room]]
+        if not thinned:
+            break
+        for room in thinned:
+            parked.append(standing[room].pop())
+            active_mask[room, SLOTS[parked[-1]]] = False
+            poses[room, SLOTS[parked[-1]]] = poses.new_tensor(PARK_POSE)
+        check = torch.tensor(thinned, device=device)
 
-    # --- Phase 6: Extract spawn points ---
+    # --- Phase 4: Extract spawn points ---
     # The shared pool feeds the goal command and the subgoal planner endpoints.
     spawn_xy, spawn_count = _extract_spawn_points(reachable)
 
@@ -955,41 +687,33 @@ def generate_proc_room(
     env._proc_room_robot_spawn_count[env_ids] = robot_spawn_count
 
     if health_sink is not None:
-        parked = placed_mask & ~active_mask
-        n_components, largest_share = _free_space_components(free_space)
+        # A piece is counted once, however many bodies its form shows.
+        for key, pieces in (("furniture", FURNITURE), ("clutter", CLUTTER), ("columns", COLUMNS)):
+            names = {piece.name for piece in pieces}
+            gone = sum(name in names for name in parked)
+            left = sum(name in names for room in standing for name in room)
+            health_sink.update({f"placed_{key}": gone + left, f"parked_{key}": gone})
         health_sink.update({
             "envs": B,
-            "column_phase_fired": n_column_phases,
-            "placed_furniture": int(placed_mask[:, FURNITURE_SLOTS].sum()),
-            "placed_clutter": int(placed_mask[:, CLUTTER_ORDINARY_SLOTS].sum()),
-            "placed_columns": int(placed_mask[:, CLUTTER_TALL_CYL_SLOTS].sum()),
-            "parked_furniture": int(parked[:, FURNITURE_SLOTS].sum()),
-            "parked_clutter": int(parked[:, CLUTTER_ORDINARY_SLOTS].sum()),
-            "parked_columns": int(parked[:, CLUTTER_TALL_CYL_SLOTS].sum()),
             "ladder_passes": ladder_passes,
             "bfs_failed": int(failed.sum()),
-            # Relocation *events* over this call — the initial BFS plus one per
-            # ladder pass — so it can exceed the env count on a room that stays
-            # blocked across passes; not a per-env incidence.
-            "bfs_seed_relocated": int(seed_relocations),
             "spawn_count_min": int(spawn_count.min()),
             # Free-space fragmentation. Spawn, goal and subgoal all draw from the
-            # flood's component, which the labeller counts the way the flood steps.
-            # These measure the split, they do not police it. Sums over the batch;
-            # divide by "envs" for the per-room mean.
+            # largest part. These measure the split, they do not police it. Sums
+            # over the batch; divide by "envs" for the per-room mean.
             "free_components": int(n_components.sum()),
             "free_multi_component_envs": int((n_components > 1).sum()),
             "free_largest_share_sum": float(largest_share.double().sum()),
             "free_largest_share_min": float(largest_share.min()),
         })
 
-    # --- Phase 7: Offset by env origins and write ---
+    # --- Phase 5: Offset by env origins and write ---
     env_origins = env.scene.env_origins[env_ids]  # (B, 3)
     poses[:, :, 0] += env_origins[:, 0:1]
     poses[:, :, 1] += env_origins[:, 1:2]
     poses[:, :, 2] += env_origins[:, 2:3]
 
-    # Write all 44 objects in one batched call
+    # Write every slot in one batched call
     collection = env.scene["room_primitives"]
     all_object_ids = torch.arange(NUM_OBJECTS, device=device)
     collection.write_body_link_pose_to_sim_index(body_poses=poses, env_ids=env_ids, body_ids=all_object_ids)

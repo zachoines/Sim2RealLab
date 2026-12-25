@@ -19,7 +19,7 @@ import torch
 
 from strafer_lab.tasks.navigation import strafer_env_cfg as _env_cfg
 from strafer_lab.tasks.navigation.mdp import proc_room as _proc_room
-from strafer_lab.tasks.navigation.mdp.proc_room import GRID_RES, GRID_SIZE, NUM_OBJECTS
+from strafer_lab.tasks.navigation.mdp.proc_room import GRID_RES, GRID_SIZE
 from strafer_shared.constants import TRACK_WIDTH, WHEEL_WIDTH
 
 _ORIGIN = -GRID_SIZE * GRID_RES / 2.0
@@ -123,15 +123,15 @@ def _raster(poses, active, sizes, is_round):
     return _proc_room._build_occupancy_grid(poses, active, sizes, is_round, span, span, torch.device("cpu"))
 
 
-def test_the_raster_marks_the_true_footprint_of_every_palette_slot():
-    """Every slot, at random positions and yaws, against the independent raster."""
+def test_the_raster_marks_the_true_footprint_of_every_outline():
+    """Every outline, at random positions and yaws, against the independent raster."""
     rng = np.random.default_rng(20261223)
-    sizes = _proc_room.OBJECT_SIZES
-    for slot in range(NUM_OBJECTS):
+    sizes = _proc_room.OUTLINE_SIZES
+    for slot in range(len(sizes)):
         for _ in range(4):
             x, y = rng.uniform(-2.5, 2.5, 2)
             poses = _poses([(x, y, rng.uniform(-math.pi, math.pi))])
-            size, is_round = sizes[slot:slot + 1], _proc_room.OBJECT_IS_ROUND[slot:slot + 1]
+            size, is_round = sizes[slot:slot + 1], _proc_room.OUTLINE_IS_ROUND[slot:slot + 1]
             active = torch.ones(1, 1, dtype=torch.bool)
             got = _raster(poses, active, size, is_round)[0].numpy() > 0.5
             yaw = 2.0 * math.atan2(float(poses[0, 0, 5]), float(poses[0, 0, 6]))
@@ -140,17 +140,23 @@ def test_the_raster_marks_the_true_footprint_of_every_palette_slot():
             np.testing.assert_array_equal(got, want, err_msg=f"slot {slot} at yaw {yaw}")
 
 
+def test_an_outline_off_its_bodys_centre_turns_with_the_body(monkeypatch):
+    monkeypatch.setattr(_proc_room, "OUTLINE_SLOT", torch.tensor([1, 1]))
+    monkeypatch.setattr(_proc_room, "OUTLINE_AT", torch.tensor([[0.3, 0.1], [0.0, 0.0]]))
+    at = _proc_room.outline_poses(_poses([(5.0, 5.0, 0.0), (1.0, 2.0, math.pi / 2.0)]))[0, :, :2]
+    torch.testing.assert_close(at, torch.tensor([[0.9, 2.3], [1.0, 2.0]]))
+
+
 def test_a_disc_that_only_touches_a_cell_marks_it():
     """A cell's square is closed: a disc of no radius on the corner four cells share touches all four."""
-    got = _raster(_poses([(0.0, 0.0, 0.0)]), torch.ones(1, 1, dtype=torch.bool), torch.zeros(1, 3),
+    got = _raster(_poses([(0.0, 0.0, 0.0)]), torch.ones(1, 1, dtype=torch.bool), torch.zeros(1, 2),
                   torch.tensor([True]))
     assert {(int(r), int(c)) for r, c in np.argwhere(got[0].numpy() > 0.5)} == {(39, 39), (39, 40), (40, 39), (40, 40)}
 
 
 def test_the_raster_unions_active_objects_and_skips_parked_ones():
     rows = [(0.03, 0.02, 0.4), (0.33, 0.12, 1.1), (-1.5, 1.2, 0.0)]
-    slots = [_proc_room.FURNITURE_SLOTS[6], _proc_room.CLUTTER_SLOTS[4], _proc_room.FURNITURE_SLOTS[0]]
-    sizes, is_round = _proc_room.OBJECT_SIZES[slots], _proc_room.OBJECT_IS_ROUND[slots]
+    sizes, is_round = torch.tensor([[1.2, 0.3], [0.3, 0.3], [1.5, 0.8]]), torch.tensor([False, True, False])
     poses = _poses(rows)
     alone = [_raster(poses, torch.tensor([[i == j for i in range(3)]]), sizes, is_round) for j in range(3)]
     both = _raster(poses, torch.tensor([[True, True, False]]), sizes, is_round)

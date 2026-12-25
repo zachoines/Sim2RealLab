@@ -23,7 +23,7 @@ Run with a python that carries numpy + torch + the package::
 
     <python> source/strafer_lab/scripts/measure_path_statistics.py \
         --scene <scene>.usdc --arm training \
-        --arm 'lowbias:clutter_wall_bias_prob=0.1'
+        --arm 'small:span_max=5.0'
 """
 from __future__ import annotations
 

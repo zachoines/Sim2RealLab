@@ -99,18 +99,21 @@ def _distance_to_footprint(px, py, cx, cy, yaw, size_x, size_y, is_round):
     return _distance_to_box(px, py, cx, cy, yaw, size_x, size_y)
 
 
-def spawn_clearances(poses, active_mask, spawn_pts, spawn_count, slots):
-    """Distance from every pool candidate to the nearest active object in ``slots``."""
-    sizes = _proc_room.OBJECT_SIZES.numpy()
+def spawn_clearances(poses, active_mask, spawn_pts, spawn_count, pieces):
+    """Distance from every pool candidate to the nearest outline of the active ``pieces``."""
+    sizes = _proc_room.OUTLINE_SIZES.numpy()
+    poses, active_mask = _proc_room.outline_poses(poses), active_mask[:, _proc_room.OUTLINE_SLOT]
+    places = [_proc_room.PIECES.index(piece) for piece in pieces]
+    outlines = [j for j, i in enumerate(_proc_room.OUTLINE_PIECE.tolist()) if i in places]
     out = []
     for b in range(poses.shape[0]):
         footprints = [
             (
                 float(poses[b, j, 0]), float(poses[b, j, 1]),
                 2.0 * math.atan2(float(poses[b, j, 5]), float(poses[b, j, 6])),
-                float(sizes[j, 0]), float(sizes[j, 1]), bool(_proc_room.OBJECT_IS_ROUND[j]),
+                float(sizes[j, 0]), float(sizes[j, 1]), bool(_proc_room.OUTLINE_IS_ROUND[j]),
             )
-            for j in slots
+            for j in outlines
             if bool(active_mask[b, j])
         ]
         if not footprints:
@@ -134,12 +137,12 @@ def _pool_clearances(params, difficulty_range, slots, pool="_proc_room_robot_spa
 @pytest.fixture(scope="module")
 def pools():
     params, difficulty_range = _room_params()
-    obstacles = _proc_room.FURNITURE_SLOTS + _proc_room.CLUTTER_SLOTS
+    obstacles = _proc_room.FURNITURE + _proc_room.CLUTTER + _proc_room.COLUMNS
     return {
         "params": params,
         "difficulty_range": difficulty_range,
         "object": _pool_clearances(params, difficulty_range, obstacles),
-        "wall": _pool_clearances(params, difficulty_range, _proc_room.WALL_SLOTS),
+        "wall": _pool_clearances(params, difficulty_range, _proc_room.WALLS),
     }
 
 
@@ -166,7 +169,7 @@ def test_the_shared_pool_alone_does_not_deliver_the_floor(pools):
     Reading the shared pool instead of the eroded one puts candidates inside
     the wheels' reach: its cells keep the planner's clearance, which is less.
     """
-    obstacles = _proc_room.FURNITURE_SLOTS + _proc_room.CLUTTER_SLOTS
+    obstacles = _proc_room.FURNITURE + _proc_room.CLUTTER + _proc_room.COLUMNS
     clearances = _pool_clearances(
         pools["params"], pools["difficulty_range"], obstacles, pool="_proc_room_spawn"
     )
@@ -283,7 +286,7 @@ def test_the_reset_event_reads_the_eroded_pool(pools, monkeypatch):
         )
 
     poses = entities["room_primitives"].body_poses
-    obstacles = _proc_room.FURNITURE_SLOTS + _proc_room.CLUTTER_SLOTS
+    obstacles = _proc_room.FURNITURE + _proc_room.CLUTTER + _proc_room.COLUMNS
     clearances = spawn_clearances(
         poses, env._proc_room_active_mask, placed.unsqueeze(1),
         torch.ones(NUM_ENVS, dtype=torch.long), obstacles,

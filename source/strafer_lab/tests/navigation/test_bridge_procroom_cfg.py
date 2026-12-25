@@ -96,7 +96,7 @@ def test_procroom_geometry_present(cfg):
 
 
 def test_procroom_reset_spawns_by_yaw_range(cfg):
-    # ProcRoom spawns the robot from its own BFS free-space with a randomized
+    # ProcRoom spawns the robot from its own free-space with a randomized
     # yaw — the reset event exposes yaw_range (which the bridge pins).
     assert "yaw_range" in cfg.events.reset_robot.params
 

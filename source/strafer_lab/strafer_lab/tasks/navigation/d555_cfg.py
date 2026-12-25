@@ -37,8 +37,8 @@ frustum clip (``D555_RENDER_FAR_CLIP_M``) is sim-only and intentionally
 decoupled from the depth-sensor limit so RGB and other render-product
 channels extend through the full scene.
 What stays local to this module is sim-only: Isaac Sim USD prim-path
-strings, the Isaac Sim → ROS camera-frame quaternion, and the Isaac Sim
-``data_types`` channel names.
+strings, the Isaac Sim → ROS camera-frame quaternion, the cameras' update
+period, and the Isaac Sim ``data_types`` channel names.
 
 Both factories build the same physical parameters at the same resolution;
 they differ only in prim path and channel set.
@@ -61,6 +61,7 @@ from strafer_shared.constants import (
     IMU_UPDATE_PERIOD_S,
     PERCEPTION_HEIGHT,
     PERCEPTION_WIDTH,
+    POLICY_SIM_DT,
 )
 
 # ---------------------------------------------------------------------------
@@ -90,6 +91,11 @@ D555_CAMERA_OFFSET = (CAMERA_OFFSET_X, CAMERA_OFFSET_Y, CAMERA_OFFSET_Z)
 # Values use the XYZW convention required by Isaac Lab 3.0.
 D555_CAMERA_ROT_ROS = (-0.5, 0.5, -0.5, 0.5)
 D555_IMU_ROT = (0.0, 0.0, 0.0, 1.0)  # identity, XYZW
+
+# The cameras' update period: half a physics step short of the frame period, at which they are read. A read gives a new
+# picture only once the update period has passed on the sensor's float32 clock, which runs from the last reset. Were
+# the two equal, the clock's rounding would decide: past 64 s, up to every second read would get the last picture again.
+D555_CAMERA_UPDATE_PERIOD_S = CAMERA_UPDATE_PERIOD_S - 0.5 * POLICY_SIM_DT
 
 # The D555 IMU's sensor class, by import string so the cfg builds without Kit: the step-mean IMU reads the sensor
 # point's mean acceleration since its previous fill (one control step under the scene's lazy sensor update), as the
@@ -142,7 +148,7 @@ def make_d555_camera_cfg(*, data_types: tuple[str, ...]) -> TiledCameraCfg:
 
     return TiledCameraCfg(
         prim_path=D555_CAMERA_PRIM_PATH,
-        update_period=CAMERA_UPDATE_PERIOD_S,
+        update_period=D555_CAMERA_UPDATE_PERIOD_S,
         height=PERCEPTION_HEIGHT,
         width=PERCEPTION_WIDTH,
         data_types=list(data_types),
@@ -167,13 +173,13 @@ def make_d555_perception_camera_cfg() -> TiledCameraCfg:
     and channel set — both render at this resolution.
 
     All physical parameters (focal length, aperture, clipping range, mount
-    offset, update rate) are imported from :mod:`strafer_shared.constants`
-    and therefore identical to the policy camera factory's spec.
+    offset) are imported from :mod:`strafer_shared.constants` and therefore
+    identical to the policy camera factory's spec, as is the update period.
     """
 
     return TiledCameraCfg(
         prim_path=D555_PERCEPTION_CAMERA_PRIM_PATH,
-        update_period=CAMERA_UPDATE_PERIOD_S,
+        update_period=D555_CAMERA_UPDATE_PERIOD_S,
         height=PERCEPTION_HEIGHT,
         width=PERCEPTION_WIDTH,
         data_types=list(D555_PERCEPTION_DATA_TYPES),

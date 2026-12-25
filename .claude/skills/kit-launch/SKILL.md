@@ -58,7 +58,7 @@ $ISAACLAB -p source/strafer_lab/run_tests.py noise_models        # one suite; se
 
 - The suites are the keys of `SUITES` in `source/strafer_lab/run_tests.py`: terminations, events, commands,
   observations, curriculums, rewards, sensors, actions, env, noise_models, depth_noise, imu, obs_dump,
-  camera_jitter, command_markers.
+  camera_jitter, camera_clock, command_markers.
 - `run_tests.py` puts each suite under `tools/kit_boot_watchdog.sh`, which relaunches a boot that stalls, and
   passes `--junit-xml`.
 - **The result is the JUnit XML, not the exit code.** A session that never finishes still exits 0. The XML is

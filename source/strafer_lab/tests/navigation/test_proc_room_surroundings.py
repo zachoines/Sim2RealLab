@@ -20,6 +20,7 @@ import pytest
 import torch
 import warp as wp
 
+from isaaclab.managers import ObservationGroupCfg, ObservationManager, ObservationTermCfg
 from isaaclab.utils.math import quat_apply, quat_from_euler_xyz, quat_mul
 from strafer_lab.tasks.navigation import strafer_env_cfg as _env_cfg
 from strafer_lab.tasks.navigation.d555_cfg import D555_CAMERA_ROT_ROS
@@ -27,6 +28,7 @@ from strafer_lab.tasks.navigation.mdp import surroundings
 from strafer_lab.tasks.navigation.mdp.proc_room import (
     FORM_SLOTS, GRID_RES, GRID_SIZE, NUM_OBJECTS, PIECES, WALLS, _part_poses, generate_proc_room,
 )
+from strafer_lab.tasks.navigation.sim_real_cfg import ROBUST_TRAINING_CONTRACT, get_depth_noise
 from strafer_shared.constants import (
     CAMERA_OFFSET_X, CAMERA_OFFSET_Z, CHASSIS_COLLIDER_TOP, CHASSIS_GROUND_CLEARANCE, D555_BASELINE_M,
     D555_MEASURED_FX_PX, D555_MIN_DEPTH_M, DEPTH_MAX, PERCEPTION_HEIGHT, PERCEPTION_WIDTH, WHEEL_RADIUS,
@@ -396,3 +398,63 @@ def test_the_body_heights_are_the_colliders():
     # body_link rides one wheel radius above the floor
     assert WHEEL_RADIUS + centre - half == pytest.approx(CHASSIS_GROUND_CLEARANCE, abs=1e-6)
     assert WHEEL_RADIUS + centre + half == pytest.approx(CHASSIS_COLLIDER_TOP, abs=1e-6)
+
+
+# --- the term in the observation manager ------------------------------------------------------------------------------
+
+
+def _robot_at(env, env_ids, xy, yaw):
+    env.body[env_ids, :2] = xy
+    env.body[env_ids, 3:] = quat_from_euler_xyz(yaw * 0, yaw * 0, yaw)
+
+
+def test_the_term_judges_each_frame_from_where_it_was_rendered():
+    """Isaac Lab's own observation manager, with resets, holds and delays. The picture is the number of the step it was
+    rendered in, so the frame in the policy's hands names the pose a second history is kept with."""
+    torch.manual_seed(2)
+    noise = get_depth_noise(ROBUST_TRAINING_CONTRACT).replace(
+        height=1, width=9, disparity_noise_px=0.0, disparity_noise_px_range=None, hole_probability=0.0, max_range=1e3)
+    policy, truth = ObservationGroupCfg(enable_corruption=True), ObservationGroupCfg()
+    policy.depth_image = ObservationTermCfg(func=lambda env: env.picture, noise=noise)
+    truth.surroundings = ObservationTermCfg(func=surroundings.SurroundingsTruth)
+
+    env = SimpleNamespace(num_envs=4, device="cpu", scene=_Scene(room_primitives=_Collection(), ceiling=_Collection()))
+    env.sim = SimpleNamespace(is_playing=lambda: True)
+    env.picture, env.body = torch.ones(4, 9), torch.zeros(4, 7)
+    env.body[:, 2:] = torch.tensor([WHEEL_RADIUS, 0.0, 0.0, 0.0, 1.0])
+    env.scene["robot"] = SimpleNamespace(data=SimpleNamespace(root_link_pose_w=wp.from_torch(env.body)))
+    env._d555_mount_quat = quat_from_euler_xyz(*(0.03 * torch.randn(3, 4)))
+    env._proc_room_difficulty = torch.tensor([4, 5, 6, 7])
+    # As in the environment: the managers are made before the first room is.
+    env.observation_manager = manager = ObservationManager(SimpleNamespace(policy=policy, surroundings=truth), env)
+    assert manager.group_obs_dim["surroundings"] == (48,)
+    with pytest.raises(AttributeError):  # a reset without a room is an error, not a room without walls
+        manager.reset(torch.arange(4))
+
+    poses, late, since = [], [], []
+    for step in range(200):
+        yaw = 2.0 * torch.atan2(env.body[:, 5], env.body[:, 6]) + 0.1 * torch.rand(4)
+        _robot_at(env, slice(None), env.body[:, :2] + 0.03 * torch.stack([yaw.cos(), yaw.sin()], -1), yaw)
+        new = torch.rand(4) < (0.1 if step else 1.0)
+        ids = new.nonzero()[:, 0]
+        if len(ids):
+            generate_proc_room(env, ids, **_env_cfg._GENERATE_PROC_ROOM.params)
+            spawn = env._proc_room_robot_spawn_pts[ids, 0] + env.scene.env_origins[ids, :2]
+            _robot_at(env, ids, spawn, 6.0 * torch.rand(len(ids)))
+            manager.reset(ids)
+        env.picture = torch.full((4, 9), 1.0 + step)
+        poses.append(surroundings.camera_pose(env))
+        out = manager.compute(update_history=True)
+
+        parts = surroundings.room_parts(env)
+        history = surroundings.Surroundings(parts) if step == 0 else history
+        history.reset(ids)
+        shown_in = out["policy"][:, 0].long() - 1
+        around = history.update(parts, env.body, torch.stack(poses)[shown_in, torch.arange(4)])
+        assert torch.equal(out["surroundings"][:, :24], around.range_m.clamp(max=DEPTH_MAX))
+        assert torch.equal(out["surroundings"][:, 24:], around.steps_since_shown.float())
+        late.append(step - shown_in)
+        since.append(around.steps_since_shown)
+    since = torch.stack(since)
+    assert torch.stack(late).max() >= 2, "the pictures come late"
+    assert (since == 0).any() and (since > 0).any() and (since == -1).any()

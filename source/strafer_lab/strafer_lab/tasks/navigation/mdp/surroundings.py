@@ -21,6 +21,7 @@ from typing import TYPE_CHECKING, NamedTuple
 import torch
 import warp as wp
 
+from isaaclab.managers import ManagerTermBase
 from isaaclab.utils.math import combine_frame_transforms, euler_xyz_from_quat, matrix_from_quat
 
 from strafer_shared.constants import (
@@ -235,3 +236,29 @@ class Surroundings:
         away = torch.where(at_body_height(parts)[:, self._part], rel.norm(dim=-1), torch.inf)
         distance, point = torch.where(inside, away[:, None], torch.inf).min(dim=-1)
         return Around(distance, torch.where(distance.isfinite(), self._since.gather(1, point), -1))
+
+
+class SurroundingsTruth(ManagerTermBase):
+    """(N, 48) for a training loss: per sector the distance in metres, at most the camera's range, then the steps since
+    that place was shown, -1 never. Its group has to come after the policy's, whose frame it judges, and to be computed
+    once a step, as that frame is: every call is a step of the history."""
+
+    def __init__(self, cfg, env):
+        super().__init__(cfg, env)
+        self._state = None
+
+    def reset(self, env_ids=None):
+        if env_ids is None and not hasattr(self._env, "_proc_room_active_mask"):  # the manager's, before any room
+            return
+        if self._state is None:
+            self._state = Surroundings(room_parts(self._env))
+            self._depth = self._env.observation_manager.cfg.policy.depth_image.noise.func  # the manager's own copy
+            self._depth.rendered_from = lambda: camera_pose(self._env)
+        self._state.reset(env_ids)
+
+    def __call__(self, env) -> torch.Tensor:
+        if self._state is None:
+            return torch.zeros(self.num_envs, 2 * N_SECTORS, device=self.device)
+        body = wp.to_torch(env.scene["robot"].data.root_link_pose_w)
+        around = self._state.update(room_parts(env), body, self._depth.delivered_from)
+        return torch.cat([around.range_m.clamp(max=DEPTH_MAX), around.steps_since_shown], dim=-1)

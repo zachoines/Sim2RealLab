@@ -6,17 +6,20 @@
 The mount offset is sampled once per episode and consumed twice: the IMU
 observation rotates its readings through it, and the depth variants also
 point the rendered camera prim through it. These pin the composition sense
-that makes those two the same misalignment, and pin which variants carry the
-term: the camera-free ones have no camera prim to point.
+that makes those two the same misalignment, pin which variants carry the
+term (the camera-free ones have no camera prim to point), and pin that each
+reset gives every camera a new value without moving it off its own angle.
 
 Config construction and pure quaternion math only — no Kit / GPU.
 """
 from __future__ import annotations
 
 import math
+from types import SimpleNamespace
 
 import pytest
 import torch
+import warp as wp
 
 from isaaclab.utils.math import quat_apply, quat_from_euler_xyz, quat_inv, quat_mul
 
@@ -24,7 +27,9 @@ import strafer_lab.tasks.navigation.composed_env_cfg as composed
 from strafer_lab.tasks.navigation.mdp.events import (
     d555_camera_mount_local_quat,
     jitter_d555_camera_prim_pose,
+    randomize_d555_mount_offset,
 )
+from strafer_shared.constants import D555_MEASURED_FX_PX, DEPTH_WIDTH, PERCEPTION_WIDTH
 
 _TERM = "jitter_d555_camera_prim"
 
@@ -170,3 +175,64 @@ def test_no_op_when_the_offset_was_never_sampled():
 def test_no_op_when_the_scene_has_no_such_camera():
     env = _Env({}, torch.zeros(2, 4))
     jitter_d555_camera_prim_pose(env, torch.arange(2))
+
+
+# ---------------------------------------------------------------------------
+# What a reset writes: a USD write to some of the cameras leaves the others
+# with an old picture, and USD drops a write of the value a prim holds
+# ---------------------------------------------------------------------------
+
+_NUM_ENVS = 8
+_NOMINAL = torch.tensor([[-0.5, 0.5, -0.5, 0.5]])
+
+
+class _HeldPoses:
+    """A camera view that keeps the orientation each prim holds."""
+
+    held = _NOMINAL.repeat(_NUM_ENVS, 1)
+
+    def set_local_poses(self, translations=None, orientations=None, indices=None):
+        self.held = self.held.clone()
+        self.held[slice(None) if indices is None else wp.to_torch(indices).long()] = wp.to_torch(orientations)
+
+
+def _reset(env, env_ids):
+    """What a reset does to the mount and the cameras; returns the cameras' orientations."""
+    randomize_d555_mount_offset(env, env_ids, max_angle_deg=3.0)
+    drawn = env._d555_mount_quat.clone()
+    jitter_d555_camera_prim_pose(env, env_ids)
+    assert torch.equal(env._d555_mount_quat, drawn)  # the IMU observation reads it too
+    return env.scene.sensors["d555_camera"]._view.held
+
+
+@pytest.fixture
+def running_env():
+    """Environments under way: every offset sampled, every camera pointed."""
+    offset = SimpleNamespace(rot=tuple(_NOMINAL[0].tolist()), convention="opengl")
+    env = _Env({"d555_camera": SimpleNamespace(cfg=SimpleNamespace(offset=offset), _view=_HeldPoses())})
+    env.num_envs, env.device = _NUM_ENVS, "cpu"
+    torch.manual_seed(0)
+    _reset(env, torch.arange(_NUM_ENVS))
+    return env
+
+
+def _unchanged(before, after):
+    return (before == after).all(dim=1).nonzero().flatten().tolist()
+
+
+def test_one_reset_writes_every_camera(running_env):
+    before = running_env.scene.sensors["d555_camera"]._view.held
+    assert _unchanged(before, _reset(running_env, torch.tensor([2]))) == []
+
+
+def test_resets_in_a_row_never_repeat_a_value_nor_turn_a_camera_away(running_env):
+    """What makes each value new must not add up over the resets."""
+    depth_cell_rad = PERCEPTION_WIDTH / DEPTH_WIDTH / D555_MEASURED_FX_PX
+    before = running_env.scene.sensors["d555_camera"]._view.held
+    for reset in range(200):
+        after = _reset(running_env, torch.tensor([0]))
+        assert _unchanged(before, after) == [], f"reset {reset} repeated a value"
+        before = after
+    sampled = d555_camera_mount_local_quat(running_env._d555_mount_quat, _NOMINAL)
+    off = 2.0 * quat_mul(quat_inv(sampled.double()), after.double())[:, :3].norm(dim=1)
+    assert off.max().item() < 0.01 * depth_cell_rad

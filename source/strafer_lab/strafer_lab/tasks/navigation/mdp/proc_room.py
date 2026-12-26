@@ -86,9 +86,9 @@ ROBOT_FRAME_RADIUS = 0.28
 MIN_REACHABLE_CELLS = 100  # 1 m2; asking for more takes more pieces back
 NUM_SPAWN_POINTS = 200   # per env
 
-# Park position for inactive objects
-PARK_POSE = [100.0, 100.0, -10.0, 0.0, 0.0, 0.0, 1.0]  # x, y, z and the quaternion, XYZW
-_PARK_INIT_STATE = RigidObjectCfg.InitialStateCfg(pos=tuple(PARK_POSE[:3]))
+# Where a body waits outside the room: x, y, z and the quaternion, XYZW. Each 3 m under the last, so that no two meet:
+# the physics engine keeps every pair that meets, and in one place these would grow with the square of the catalogue.
+PARK_POSES = [[100.0, 100.0, -10.0 - 3.0 * slot, 0.0, 0.0, 0.0, 1.0] for slot in range(NUM_OBJECTS)]
 
 
 # ===========================================================================
@@ -144,7 +144,7 @@ def build_proc_room_collection_cfg() -> dict[str, RigidObjectCfg]:
                     rigid_props=sim_utils.RigidBodyPropertiesCfg(kinematic_enabled=True),
                     collision_props=sim_utils.CollisionPropertiesCfg(),
                 ),
-                init_state=_PARK_INIT_STATE,
+                init_state=RigidObjectCfg.InitialStateCfg(pos=tuple(PARK_POSES[len(cfgs)][:3])),
             )
     return cfgs
 
@@ -475,7 +475,7 @@ def _pose_ceiling_surface(
 
     has_ceil = torch.rand(B, device=device) < p_ceil
     ceil_h = torch.rand(B, device=device) * (height_range[1] - height_range[0]) + height_range[0]
-    z_local = torch.where(has_ceil, ceil_h, torch.full_like(ceil_h, PARK_POSE[2]))
+    z_local = torch.where(has_ceil, ceil_h, torch.full_like(ceil_h, PARK_POSES[0][2]))
 
     root_pose = torch.zeros(B, 7, device=device)
     root_pose[:, 0] = env_origins[:, 0]
@@ -538,7 +538,7 @@ def generate_proc_room(
     standing = []  # each room's pieces that stand, by name, in the order they were placed
     for w, h, level, seed in zip(room_w.tolist(), room_h.tolist(), difficulty.tolist(), seeds.tolist()):
         rng = random.Random(seed)
-        rows = [PARK_POSE] * NUM_OBJECTS
+        rows = list(PARK_POSES)
 
         walls = list(WALLS)  # the segments no stretch has taken yet
 
@@ -620,7 +620,7 @@ def generate_proc_room(
         rooms.append(rows)
         standing.append(list(spots))
     poses = torch.tensor(rooms, device=device)
-    active_mask = poses[:, :, 2] > PARK_POSE[2]
+    active_mask = poses[:, :, 2] > PARK_POSES[0][2]
 
     # --- Phase 3: Solvability check ---
     # A room with too few cells that hang together gives up the piece that was placed last, and is checked again, until
@@ -644,7 +644,7 @@ def generate_proc_room(
         for room in thinned:
             parked.append(standing[room].pop())
             active_mask[room, SLOTS[parked[-1]]] = False
-            poses[room, SLOTS[parked[-1]]] = poses.new_tensor(PARK_POSE)
+            poses[room, SLOTS[parked[-1]]] = poses.new_tensor(PARK_POSES[SLOTS[parked[-1]]])
         check = torch.tensor(thinned, device=device)
 
     # --- Phase 4: Extract spawn points ---

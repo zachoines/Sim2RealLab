@@ -722,12 +722,19 @@ def d555_camera_mount_local_quat(
     return quat_mul(quat_inv(mount_quat), nominal_quat.expand_as(mount_quat))
 
 
+# Only there to make each camera write a new value. A reset has to write every camera, or the pictures of the robots
+# that drive on go stale, and USD ignores a write of the value it already holds. So each camera stands this many radians
+# to one side of its sampled angle, and changes sides at every write; nothing adds up. It models nothing of the real
+# camera: it is far under the mount band and one depth cell, and far over what float32 resolves in a quaternion.
+_D555_CAMERA_SWAY_RAD = 5.0e-5
+
+
 def jitter_d555_camera_prim_pose(
     env: ManagerBasedEnv,
     env_ids: torch.Tensor,
     sensor_name: str = "d555_camera",
 ) -> None:
-    """Point the rendered camera through the sampled D555 mount offset.
+    """Point each environment's camera through its sampled D555 mount offset, at each reset.
 
     Consumes the realization ``randomize_d555_mount_offset`` left on
     ``env._d555_mount_quat`` instead of drawing its own, so the IMU observation
@@ -736,14 +743,15 @@ def jitter_d555_camera_prim_pose(
     (``env._d555_mount_translation``), the prim's local position moves by it
     from the camera's nominal offset; otherwise only the orientation is written.
 
-    The prim's local transform is relative to the chassis body, so one write
-    per reset holds for the episode as the robot moves. No-op where the mount
-    offset was never sampled or the scene carries no such camera, so the term
-    is safe on any variant that shares these event classes.
+    The prim's local transform is relative to the chassis body, so it holds
+    as the robot moves. No-op where the mount offset was never sampled or the
+    scene carries no such camera, so the term is safe on any variant that
+    shares these event classes.
 
     Args:
         env: The environment instance.
-        env_ids: Indices of environments to update.
+        env_ids: Indices of the environments being reset. The cameras of all
+            environments are written, unless this is empty.
         sensor_name: Scene sensor name of the camera to point.
     """
     if len(env_ids) == 0:
@@ -762,21 +770,26 @@ def jitter_d555_camera_prim_pose(
     nominal = convert_camera_frame_orientation_convention(
         nominal, origin=offset.convention, target="opengl"
     )
-    local_quat = d555_camera_mount_local_quat(mount_quat[env_ids], nominal)
+    # A USD write to some of the cameras leaves the others, in that step's
+    # picture, where they were in the last step without one: the robots that
+    # drive on would see an old view. So the cameras of all environments are
+    # written, and the change of side makes each value new to USD.
+    camera._mount_sway_rad = -getattr(camera, "_mount_sway_rad", _D555_CAMERA_SWAY_RAD)
+    sway = quat_from_euler_xyz(*mount_quat.new_tensor([[0.0], [0.0], [camera._mount_sway_rad]]))
+    local_quat = d555_camera_mount_local_quat(mount_quat, quat_mul(sway, nominal))
 
     # The sensor exposes only world-pose setters, and a world write would need
     # the parent body's pose and be recomposed from the local transform on the
     # next hierarchy update anyway. The view's local-pose write is the mount
-    # offset itself, and its index order is environment order.
+    # offset itself, and its order is environment order.
     translation = getattr(env, "_d555_mount_translation", None)
     translations = None
     if translation is not None:
         nominal_pos = torch.tensor(offset.pos, dtype=translation.dtype, device=translation.device).unsqueeze(0)
-        translations = wp.from_torch((nominal_pos + translation[env_ids]).contiguous())
+        translations = wp.from_torch((nominal_pos + translation).contiguous())
     camera._view.set_local_poses(
         translations=translations,
         orientations=wp.from_torch(local_quat.contiguous()),
-        indices=wp.from_torch(env_ids.to(dtype=torch.int32).contiguous()),
     )
 
 

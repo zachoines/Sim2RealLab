@@ -8,7 +8,11 @@ What they cannot see is whether writing the camera prim's local transform
 actually reaches RTX: the render consumes the scene graph, and a write that
 only lands in USD could leave the image untouched. These drive the term
 against a live depth render and assert the image moved, moved only on the
-environments asked for, and stayed moved while the robot drove.
+environments asked for, stayed moved while the robot drove, and that a reset
+of one robot leaves the others with a picture of the step they are in.
+
+Every write turns every camera by a hair (see the term), so a camera that was
+not asked to move is held to a share of its pixels, not to the last bit.
 
 Isaac Sim is launched by the root ``test_sim/conftest.py``.
 """
@@ -34,6 +38,12 @@ SUBSET = (1, 3, 7)
 JITTER_DEG = 15.0  # far above the shipped band, so a null result is unambiguous
 SETTLE_STEPS = 8
 DRIVE_STEPS = 20
+# Shares of pixels that change by over a centimetre: the jitter above moves
+# most of them, the hair of a write next to none.
+MOVED_SHARE = 0.1
+STILL_SHARE = 0.01
+TURN = 0.6  # of the full yaw rate, on the spot: a new view in every step
+RESETS = 4
 
 
 @pytest.fixture(scope="module")
@@ -57,17 +67,27 @@ def _camera_local_quats(env):
     return wp.to_torch(view.get_local_poses(indices)[1]).clone().float()
 
 
+def _picture(env):
+    """The raw depth planes (N, H, W) the camera holds."""
+    plane = env.scene.sensors["d555_camera"].data.output["distance_to_image_plane"]
+    return torch.nan_to_num(plane.detach().clone().float(), nan=-1.0, posinf=-2.0)
+
+
 def _depth(env):
-    """Force a fresh render and return the raw depth planes (N, H, W)."""
+    """Force a fresh render and return its raw depth planes."""
     camera = env.scene.sensors["d555_camera"]
     env.sim.render()
     camera.update(dt=camera.cfg.update_period, force_recompute=True)
-    plane = camera.data.output["distance_to_image_plane"]
-    return torch.nan_to_num(plane.detach().clone().float(), nan=-1.0, posinf=-2.0)
+    return _picture(env)
 
 
 def _per_env_max_delta(a, b):
     return (a - b).abs().flatten(1).max(dim=1).values
+
+
+def _changed_share(a, b):
+    """Share of each environment's pixels that differ by over a centimetre."""
+    return ((a - b).abs() > 0.01).float().flatten(1).mean(dim=1)
 
 
 def _point(env, env_ids, angle_deg):
@@ -106,17 +126,19 @@ def test_pointing_the_prim_moves_the_render_only_where_asked(env):
 
     subset = torch.tensor(SUBSET, device=env.device)
     _point(env, subset, JITTER_DEG)
-    delta = _per_env_max_delta(baseline, _depth(env))
+    changed = _changed_share(baseline, _depth(env))
 
     for i in SUBSET:
-        assert delta[i].item() > 0.1, (
-            f"env {i}: the render did not follow the camera prim ({delta[i].item()} m)"
+        assert changed[i].item() > MOVED_SHARE, (
+            f"env {i}: the render did not follow the camera prim ({changed[i].item():.1%} of its pixels)"
         )
     others = [i for i in range(NUM_ENVS) if i not in SUBSET]
-    assert delta[others].max().item() == 0.0, (
-        "a per-env write reached environments it was not given"
+    assert changed[others].max().item() < STILL_SHARE, (
+        "a per-env offset reached environments it was not given"
     )
 
+    # The second write from the baseline: every camera is back on the
+    # baseline's side of its angle, so the image is the same to the last bit.
     _point(env, subset, 0.0)
     assert _per_env_max_delta(baseline, _depth(env)).max().item() == 0.0, (
         "restoring the nominal mount did not restore the image"
@@ -137,18 +159,49 @@ def test_the_offset_holds_while_the_robot_drives(env):
     pointed = _camera_local_quats(env)[list(SUBSET)]
     for _ in range(DRIVE_STEPS):
         env.step(action)
+    # Another environment's reset turns these cameras by a hair, their own by degrees
     assert torch.allclose(
-        _camera_local_quats(env)[list(SUBSET)].abs(), pointed.abs(), atol=1e-5
+        _camera_local_quats(env)[list(SUBSET)].abs(), pointed.abs(), atol=1e-4
     ), "an episode ended mid-drive and resampled the offset — rerun"
 
     jittered = _depth(env)
     _point(env, subset, 0.0)
     restored = _depth(env)
 
-    delta = _per_env_max_delta(jittered, restored)
+    changed = _changed_share(jittered, restored)
     for i in SUBSET:
-        assert delta[i].item() > 0.1, (
+        assert changed[i].item() > MOVED_SHARE, (
             f"env {i}: the offset was gone after {DRIVE_STEPS} steps of driving"
         )
     others = [i for i in range(NUM_ENVS) if i not in SUBSET]
-    assert delta[others].max().item() == 0.0
+    assert changed[others].max().item() < STILL_SHARE
+
+
+def test_a_reset_leaves_the_other_robots_a_new_picture(env):
+    """A camera pose left behind at another robot's reset repeats the last
+    picture. The robots turn, so a current one differs from it about as much as
+    in the quiet step before. Several resets, since each needs a new value: USD
+    drops a write of the one it holds."""
+    env.reset()
+    action = torch.zeros(NUM_ENVS, env.action_space.shape[-1], device=env.device)
+    action[:, 2] = TURN
+    for _ in range(DRIVE_STEPS):
+        env.step(action)
+
+    last = _picture(env)
+    for _ in range(RESETS):
+        shares = []
+        for due in ([], [0]):  # a quiet step, then one in which env 0 times out
+            env.episode_length_buf[due] = env.max_episode_length
+            _, _, terminated, truncated, _ = env.step(action)
+            ended = (terminated | truncated).nonzero().flatten().tolist()
+            assert ended == due, f"the episodes of envs {ended} ended, not of {due} — rerun"
+            picture = _picture(env)
+            shares.append(_changed_share(last, picture)[1:])
+            last = picture
+        quiet, at_reset = shares
+        turning = quiet > 0.1  # close to a wall a turn changes little
+        assert turning.sum().item() >= NUM_ENVS // 2, f"the robots do not turn: {quiet.tolist()}"
+        assert (at_reset > 0.25 * quiet)[turning].all(), (
+            f"a repeated picture: pixels changed at the reset {at_reset.tolist()}, in the quiet step before {quiet.tolist()}"
+        )

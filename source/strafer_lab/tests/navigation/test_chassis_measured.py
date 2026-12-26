@@ -118,7 +118,7 @@ class _CamView:
         import warp as wp
 
         self.calls.append((None if translations is None else wp.to_torch(translations).clone(),
-                           wp.to_torch(orientations).clone(), wp.to_torch(indices).clone()))
+                           wp.to_torch(orientations).clone(), indices))
 
 
 def _cam_env(n, translation=None):
@@ -132,7 +132,7 @@ def _cam_env(n, translation=None):
     return env, view
 
 
-def test_the_camera_prim_moves_by_the_same_draw_and_keeps_its_orientation():
+def test_the_camera_prims_move_by_the_same_draw_and_keep_their_orientation():
     from strafer_lab.tasks.navigation.mdp import events
 
     n, ids = 4, torch.tensor([0, 2])
@@ -143,8 +143,9 @@ def test_the_camera_prim_moves_by_the_same_draw_and_keeps_its_orientation():
     env2, view2 = _cam_env(n, dr)
     events.jitter_d555_camera_prim_pose(env2, ids)
     translations, orientations, indices = view2.calls[0]
-    assert torch.allclose(translations, torch.tensor([[0.20, 0.0, 0.25]]) + dr[ids])
-    assert torch.equal(orientations, view.calls[0][1]) and indices.tolist() == ids.tolist()
+    assert indices is None  # every camera, also of the envs that drive on
+    assert torch.allclose(translations, torch.tensor([[0.20, 0.0, 0.25]]) + dr)
+    assert torch.equal(orientations, view.calls[0][1])
 
 
 def test_no_payload_installs_no_term_and_a_payload_installs_isaac_labs_two():

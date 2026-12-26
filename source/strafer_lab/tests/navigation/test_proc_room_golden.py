@@ -64,8 +64,9 @@ SEEDS = (20260101, 20268020, 20275939, 20283858, 20291777, 20299696,
 # The room's events draw the difficulty from this range at each reset.
 DIFFICULTIES = (4, 5, 6, 7)
 
-# Every scalar draw is issued inside the per-env loop, so the stream is positionally coupled across envs and the
-# batch size is swept; batch 64 spot-checks the range's ends.
+# The envs of a call share the stream: the spans and a seed for each room's pieces are drawn for all of them at once,
+# the spawn points env by env. So a room depends on its batch, whose size is swept; batch 64 spot-checks the range's
+# ends.
 CASES = tuple(
     (seed, difficulty, num_envs)
     for num_envs in (1, 8)

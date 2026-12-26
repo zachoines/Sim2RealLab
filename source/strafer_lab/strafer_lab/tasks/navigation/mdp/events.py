@@ -785,7 +785,7 @@ def reset_robot_proc_room(
     env_ids: torch.Tensor,
     yaw_range: tuple[float, float] = (-3.14159, 3.14159),
 ) -> None:
-    """Reset robot to a random BFS-reachable position in a procedural room.
+    """Reset robot to a random reachable position in a procedural room.
 
     Args:
         env: The environment instance.

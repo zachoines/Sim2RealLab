@@ -10,7 +10,15 @@ import torch
 from strafer_shared.constants import PERCEPTION_HEIGHT, PERCEPTION_WIDTH
 
 from .observations import reduce_depth_to_policy_grid
-from .proc_room import OBJECT_SIZES, ROBOT_FRAME_RADIUS
+from .proc_room import (
+    OUTLINE_IS_ROUND,
+    OUTLINE_PIECE,
+    OUTLINE_SIZES,
+    OUTLINE_SLOT,
+    PIECES,
+    ROBOT_FRAME_RADIUS,
+    outline_poses,
+)
 
 if TYPE_CHECKING:
     from isaaclab.envs import ManagerBasedEnv
@@ -595,12 +603,11 @@ def _point_to_oriented_box_distance_xy(
 
 def _sum_exponential_clearance_penalty(
     surface_clearance: torch.Tensor,
-    active_mask: torch.Tensor,
     sigma: float,
     distance_threshold: float,
 ) -> torch.Tensor:
-    """Aggregate local obstacle penalties from all active objects in personal space."""
-    within_threshold = active_mask & (surface_clearance < distance_threshold)
+    """Aggregate local obstacle penalties from all objects in personal space."""
+    within_threshold = surface_clearance < distance_threshold
     object_penalty = torch.exp(-surface_clearance / sigma)
     object_penalty = torch.where(within_threshold, object_penalty, torch.zeros_like(object_penalty))
     return object_penalty.sum(dim=1)
@@ -611,15 +618,15 @@ def procroom_obstacle_proximity_penalty(
     sigma: float = 0.12,
     distance_threshold: float = 0.35,
 ) -> torch.Tensor:
-    """Dense ProcRoom penalty for getting too close to scene primitives.
+    """Dense ProcRoom penalty for getting too close to the room's pieces.
 
-    Uses the distance between the robot's footprint disc and the oriented
-    bounding boxes of the active ProcRoom primitives. This avoids the
-    inconsistent center-to-center signal caused by objects with different
-    sizes/shapes.
+    Uses the distance between the robot's footprint disc and the outlines
+    that the occupancy grid marks. A piece counts once, at its nearest
+    outline: summed over its parts, a table on four legs would cost more than
+    a solid box of the same size.
 
-    Every active object inside the robot's personal-space threshold contributes
-    ``exp(-d / sigma)`` to the penalty. Objects beyond
+    Every piece inside the robot's personal-space threshold contributes
+    ``exp(-d / sigma)`` to the penalty. Pieces beyond
     ``distance_threshold`` contribute zero, so only local clutter is penalized.
 
     Args:
@@ -628,16 +635,16 @@ def procroom_obstacle_proximity_penalty(
         distance_threshold: Clearance threshold where the penalty becomes zero.
 
     Returns:
-        Aggregated proximity penalty from nearby objects. Shape: (num_envs,)
+        Aggregated proximity penalty from nearby pieces. Shape: (num_envs,)
     """
     robot = env.scene["robot"]
     robot_xy = wp.to_torch(robot.data.root_pos_w)[:, :2]
 
     collection = env.scene["room_primitives"]
-    object_xy = wp.to_torch(collection.data.body_link_pos_w)[:, :, :2]
-    object_quat = wp.to_torch(collection.data.body_link_quat_w)
+    poses = outline_poses(wp.to_torch(collection.data.body_link_pose_w))
+    object_xy, object_quat = poses[..., :2], poses[..., 3:]
 
-    sizes_xy = OBJECT_SIZES.to(env.device)[:, :2]
+    sizes_xy = OUTLINE_SIZES.to(env.device)
     half_extents_xy = 0.5 * sizes_xy.unsqueeze(0).expand(env.num_envs, -1, -1)
 
     # ProcRoom objects are yaw-only; extract yaw from (x, y, z, w) — XYZW.
@@ -654,11 +661,16 @@ def procroom_obstacle_proximity_penalty(
         object_yaw,
         half_extents_xy,
     )
-    surface_clearance = torch.clamp(point_to_box - ROBOT_FRAME_RADIUS, min=0.0)
+    point_to_disc = torch.linalg.norm(robot_xy_expanded - object_xy, dim=-1) - half_extents_xy[..., 0]
+    distance = torch.where(OUTLINE_IS_ROUND.to(env.device), point_to_disc, point_to_box)
+    distance[~env._proc_room_active_mask[:, OUTLINE_SLOT.to(env.device)]] = torch.inf
+    # Each piece's nearest outline; a piece that does not stand stays infinitely far.
+    nearest = distance.new_full((env.num_envs, len(PIECES)), torch.inf)
+    nearest.scatter_reduce_(1, OUTLINE_PIECE.to(env.device).expand_as(distance), distance, "amin")
+    surface_clearance = torch.clamp(nearest - ROBOT_FRAME_RADIUS, min=0.0)
 
     return _sum_exponential_clearance_penalty(
         surface_clearance,
-        env._proc_room_active_mask,
         sigma=sigma,
         distance_threshold=distance_threshold,
     )

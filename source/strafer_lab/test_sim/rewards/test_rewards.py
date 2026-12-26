@@ -232,13 +232,11 @@ def test_point_to_oriented_box_distance_inside_zero():
 
 
 def test_clearance_penalty_accumulates_local_clutter():
-    """All active objects inside personal space should contribute to the penalty."""
-    surface_clearance = torch.tensor([[0.05, 0.10, 0.50]], dtype=torch.float32)
-    active_mask = torch.tensor([[True, True, True]])
+    """All objects inside personal space should contribute to the penalty; one that does not stand is infinitely far."""
+    surface_clearance = torch.tensor([[0.05, 0.10, 0.50, torch.inf]], dtype=torch.float32)
 
     penalty = _sum_exponential_clearance_penalty(
         surface_clearance,
-        active_mask,
         sigma=0.10,
         distance_threshold=0.35,
     )

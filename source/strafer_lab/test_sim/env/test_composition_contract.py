@@ -106,25 +106,25 @@ def _hash(obj):
 # training distribution did change — and it is why the layout golden below
 # exists: it is the half a deployed checkpoint depends on, and it must not move.
 _CONTRACT_GOLDENS = {
-    "RLDepth_Real": "3643062df2415a760991ee0b0d37a56cdf897c3c2f1af9d75cfff5b56cfa149d",
-    "RLDepth_Robust": "c8a8c19d6121832b9107230c9c526bbd897b2996f82f2ee5babc76f35e929cae",
-    "RLNoCam": "632ce3f1e35fda9d5ce9070137e9abab8e34b8cdd6a0f8e2b8d492a0cb21ee75",
-    "RLDepth_Real_PLAY": "11654718f7f52dd6a339e5cd31bdf8df731f7dfa4dacd586839658d981e2404d",
-    "RLDepth_Robust_PLAY": "a22681825f3b3c0b0cc57b038e74d59bff269fa981d2624738853bbc4f12a19c",
-    "RLNoCam_PLAY": "67d09b8b64f044ba4e28896cc361e0f9168ba986ebcbbed7da2851c3b56fccfa",
-    "RLNoCamSubgoal_Real": "02dc4163d299e4825bd4b58941f941a6b88e8b07ce48bf45d210c2bc6e6121be",
-    "RLNoCamSubgoal_Robust": "cafba40a393e839b1160f4a5c71ced14bfc91a48ea09580beb064ed977c77cb3",
-    "RLNoCamSubgoal_Real_PLAY": "28bfac4bae9c65654d77a87906a55eed97218b86daa200349b78acaf2312ae0f",
-    "RLNoCamSubgoal_Robust_PLAY": "9ca4acb61b0431eef1fd17a0d86bf70bac5d6dee673272a4b61252074b69b9a5",
-    "RLDepthSubgoal_Real": "7803e78cd1163d1290e0f6324af1d93356d1c91a99e04e7b4f02ddbc70af67bc",
-    "RLDepthSubgoal_Robust": "571052790c8254d91c144bf80ff938b6727ada0427ccfc661a060083f63351a5",
-    "RLDepthSubgoal_Real_PLAY": "9a4029b4b5a6c98152382adba680bbdeee611649558b263742c5f1c93f5616ba",
-    "RLDepthSubgoal_Robust_PLAY": "f76e68d6a79f7b19c093dfc6460ed77843eab740ae0a994e09180d5a6195183c",
+    "RLDepth_Real": "391229be86e5e5bd06dde0ce72dfe02be08554b5e2f2ecf896f3cd303164c83e",
+    "RLDepth_Robust": "7e5625b757556bd831f6a0ffc2816ea1f773606cade7bb8148118c8cea9df00e",
+    "RLNoCam": "147056adc4ff5a4c6737a74a705d1e98ee97d5ddc5ef16148ee3d6059bd93496",
+    "RLDepth_Real_PLAY": "1d614b5ca6195f9d886a5edac8c58e5721fe7e71c5cdeeed8d44ae19f635db39",
+    "RLDepth_Robust_PLAY": "01fcd8c699faa226655e787a98fb5af33cd094de405b7507acbaf66d379209bb",
+    "RLNoCam_PLAY": "6e5226cde59544197fd40a58470ff3db957c4d1d4fc40ad9556cc922975a682c",
+    "RLNoCamSubgoal_Real": "ed2c7503bce5b395de1dfc70bd7b21d89b9ac714039fc7205b61c674155ad6f1",
+    "RLNoCamSubgoal_Robust": "ed5c1ab8598ac904e91595148fd7458bb8fdc06bc8b065f6688696848436abe0",
+    "RLNoCamSubgoal_Real_PLAY": "4baa5bfe3eaad3edd8321b7491f290fe957ad2ee6e099bbb0fde73238edaa72d",
+    "RLNoCamSubgoal_Robust_PLAY": "5795077a6c3e7c1c47e6ed1ac10afae70d619a23faf95e937e6f8e3c22d472cf",
+    "RLDepthSubgoal_Real": "50a30fc58eb55aa54bbca025932f709fc52e4ce2d402470b548a61895a79c825",
+    "RLDepthSubgoal_Robust": "c05cc68f14656779528fc88512eeebc3cab2cdd6ae0fffd00f3d867e2366b162",
+    "RLDepthSubgoal_Real_PLAY": "921bb1b1358e79e5fae9d919e8adfdc69288e78efbb8c785ad24441c0db18f2e",
+    "RLDepthSubgoal_Robust_PLAY": "c509e01eb843a2800f4d91a428d03c9efcc883e198b63cd5c1ce829b55163fb6",
 }
 
-# Frozen signature (slot name set + spawn sizes) of the room's 44-object palette.
+# Frozen signature (slot name set + spawn sizes) of the room's palette.
 # The composition hash cannot see it: it is on the scene, not a hashed manager.
-_PALETTE_GOLDEN = "159a3f5aadcba728ba68813ba56baea3ee1f80accf7d30a710cb8500fd1e9260"
+_PALETTE_GOLDEN = "5bf1d09ab70e7ce63caa2b4fafcd122ad9231eb97bb87b7717330289b25bf51b"
 
 # The realistic tier's depth observation, as a checkpoint consumes it, hashed
 # on RLDepth_Real. This walks both observation groups, so a privileged-group

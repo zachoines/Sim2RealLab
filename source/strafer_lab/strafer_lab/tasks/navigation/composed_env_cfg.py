@@ -738,7 +738,7 @@ class StraferNavCfg_BridgeAutonomy_ProcRoom(_ComposedStraferNavEnvCfg):
 
     The expanded capture stack (full RGB + full depth + policy depth) on the
     ``procroom`` scene source: the world is a procedural primitive room
-    generated in-env, and the robot spawns from the room's own BFS free-space
+    generated in-env, and the robot spawns from the room's own free-space
     events, as the RL variants do. Runs the deploy pipeline against
     a training-distribution scene — the scene axis of the drive-fault matrix.
     ``--mode bridge`` only: the procedural

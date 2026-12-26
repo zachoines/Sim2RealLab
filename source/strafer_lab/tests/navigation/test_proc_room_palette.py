@@ -1,8 +1,8 @@
 # Copyright (c) 2025, Strafer Lab Project
 # SPDX-License-Identifier: BSD-3-Clause
 
-"""Pins on the generator's palette: its order, slot ranges and sizes; and one raster per call on rooms that need no
-repair.
+"""The generator's palette: the order, the shape and the size of its bodies; and one raster per call on rooms that need
+no repair.
 
 No Kit, no GPU. Run with the pure-Python lab tests.
 """
@@ -14,6 +14,8 @@ from types import SimpleNamespace
 import isaaclab.sim as sim_utils
 import pytest
 import torch
+from isaaclab.sim.utils import create_prim
+from pxr import Usd, UsdGeom, UsdPhysics
 
 from strafer_lab.tasks.navigation import strafer_env_cfg as _env_cfg
 from strafer_lab.tasks.navigation.mdp import proc_room as _proc_room
@@ -40,57 +42,49 @@ class _Scene(dict):
 # The palette
 # ---------------------------------------------------------------------------
 
-_PALETTE_ORDER_GOLDEN = "ee2da00d4215a20f65179a78473eda7a7b3a74b38cc1d9dd357f58b153d2e5fd"
-
-
-def test_palette_insertion_order_pinned():
-    """Insertion order is the collection body index that every slot range and
-    ``OBJECT_SIZES`` row is written against; the contract's palette signature
-    sorts by name and cannot see a reordering."""
-    names = list(_proc_room.build_proc_room_collection_cfg().keys())
-    digest = hashlib.sha256("\n".join(names).encode()).hexdigest()
-    assert digest == _PALETTE_ORDER_GOLDEN, (
-        "palette insertion order changed — slot ranges and OBJECT_SIZES rows "
-        "are indexed by it"
-    )
-
-
-def test_slot_ranges_match_palette_prefixes():
-    """The slot-range constants track the palette's rows by hand."""
+def test_the_scenes_bodies_come_in_the_order_the_slots_say():
+    """Insertion order is the collection's body index, which every slot range is written against."""
     names = list(_proc_room.build_proc_room_collection_cfg())
-    for slots, prefix in (
-        (_proc_room.WALL_LONG_SLOTS, "wall_long_"),
-        (_proc_room.WALL_MED_SLOTS, "wall_med_"),
-        (_proc_room.WALL_SHORT_SLOTS, "wall_short_"),
-        (_proc_room.WALL_SLOTS, "wall_"),
-        (_proc_room.FURNITURE_SLOTS, "furn_"),
-        (_proc_room.CLUTTER_SLOTS, "clutter_"),
-        (_proc_room.CLUTTER_TALL_CYL_SLOTS, "clutter_tall_cyl_"),
-    ):
-        assert [i for i, name in enumerate(names) if name.startswith(prefix)] == list(slots), prefix
+    assert len(names) == _proc_room.NUM_OBJECTS
+    for piece in _proc_room.PIECES:
+        mine = names[_proc_room.SLOTS[piece.name]]
+        assert mine == [piece.name] or mine == [f"{piece.name}_{k}" for k in range(len(mine))]
 
 
-def test_every_spawner_fills_the_size_its_slot_declares():
-    """The occupancy raster and the pose heights read the declared sizes, the simulator the spawners."""
+def test_every_body_is_one_kinematic_collider_of_the_size_its_slot_declares():
+    """The grid, the poses and the reward read the declared sizes, the simulator the shape that the spawner makes."""
+    stage = sim_utils.create_new_stage()
+    create_prim("/World", "Xform", stage=stage)
     for slot, (name, cfg) in enumerate(_proc_room.build_proc_room_collection_cfg().items()):
-        spawn = cfg.spawn
-        box = getattr(spawn, "size", None)
-        assert bool(_proc_room.OBJECT_IS_ROUND[slot]) is (box is None), name
-        if box is None:
-            diameter = 2.0 * spawn.radius
-            half_spheres = diameter if isinstance(spawn, (sim_utils.SphereCfg, sim_utils.CapsuleCfg)) else 0.0
-            box = (diameter, diameter, getattr(spawn, "height", 0.0) + half_spheres)
-        assert _proc_room.OBJECT_SIZES[slot].tolist() == pytest.approx(box, abs=1e-6), name
+        prim = cfg.spawn.func(f"/World/{name}", cfg.spawn, translation=(0, 0, 0), orientation=(0, 0, 0, 1))
+        prims = list(Usd.PrimRange(prim, Usd.TraverseInstanceProxies()))
+        assert [p for p in prims if p.HasAPI(UsdPhysics.RigidBodyAPI)] == [prim], name
+        assert UsdPhysics.RigidBodyAPI(prim).GetKinematicEnabledAttr().Get(), name
+        assert any(p.HasAPI(UsdPhysics.CollisionAPI) for p in prims), name
+        body = _proc_room.BODIES[slot]
+        rounds = [outline.is_round for outline in body.footprint]
+        assert rounds == [hasattr(cfg.spawn, "radius")] or not isinstance(cfg.spawn, sim_utils.ShapeCfg), name
+        assert all(outline.size[0] == outline.size[1] for outline in body.footprint if outline.is_round), name
+        drawn = UsdGeom.BBoxCache(Usd.TimeCode.Default(), ["default"]).ComputeWorldBound(prim).ComputeAlignedRange()
+        half = [side / 2.0 for side in body.size]
+        assert list(drawn.GetMax()) == pytest.approx(half, abs=1e-3), name
+        assert list(drawn.GetMin()) == pytest.approx([-side for side in half], abs=1e-3), name
+        # Its outlines reach each side of that box, and stay in it.
+        spans = [[(seat * (whole - own) - own) / 2.0, (seat * (whole - own) + own) / 2.0]
+                 for outline in body.footprint for seat, whole, own in zip(outline.at, body.size, outline.size)]
+        for axis in (0, 1):
+            assert min(low for low, _ in spans[axis::2]) == pytest.approx(-half[axis], abs=1e-3), name
+            assert max(high for _, high in spans[axis::2]) == pytest.approx(half[axis], abs=1e-3), name
 
 
 @pytest.fixture(autouse=True)
-def _object_sizes_immutable():
-    """``OBJECT_SIZES.to(device)`` returns the module tensor itself on CPU, and
+def _outline_sizes_immutable():
+    """``OUTLINE_SIZES.to(device)`` returns the module tensor itself on CPU, and
     the proximity reward imports it, so an in-place write would reach training."""
-    before = hashlib.sha256(_proc_room.OBJECT_SIZES.numpy().tobytes()).hexdigest()
+    before = hashlib.sha256(_proc_room.OUTLINE_SIZES.numpy().tobytes()).hexdigest()
     yield
-    after = hashlib.sha256(_proc_room.OBJECT_SIZES.numpy().tobytes()).hexdigest()
-    assert after == before, "OBJECT_SIZES was mutated during the test"
+    after = hashlib.sha256(_proc_room.OUTLINE_SIZES.numpy().tobytes()).hexdigest()
+    assert after == before, "OUTLINE_SIZES was mutated during the test"
 
 
 # ---------------------------------------------------------------------------
@@ -112,6 +106,6 @@ def test_solvable_rooms_rasterize_occupancy_once(monkeypatch):
 
     torch.manual_seed(20260101)
     env = SimpleNamespace(num_envs=8, device="cpu", scene=_Scene(room_primitives=_Entity(), ceiling=_Entity()))
-    env._proc_room_difficulty = torch.full((8,), 4, dtype=torch.long)  # sparse rooms: BFS succeeds first try
+    env._proc_room_difficulty = torch.full((8,), 4, dtype=torch.long)  # sparse rooms: the first check succeeds
     _proc_room.generate_proc_room(env, torch.arange(8), **_env_cfg._GENERATE_PROC_ROOM.params)
     assert len(calls) == 1, f"ladder ran on solvable rooms ({len(calls)} rasters)"

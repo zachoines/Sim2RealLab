@@ -4,7 +4,7 @@
 """CPU tests of the generated room's heights: walls and objects on the floor, a ceiling per episode, a capped span.
 
 ``generate_proc_room`` normally runs inside a live Kit env, but its geometry is
-pure torch (occupancy raster, inflation, GPU-BFS via conv/max-pool), so it
+Python and torch (placement, occupancy raster, inflation, free parts), so it
 runs on CPU against a stub scene that captures the batched pose writes.
 
 No Kit / GPU. Run with the pure-Python lab tests.
@@ -17,9 +17,9 @@ import torch
 
 from strafer_lab.tasks.navigation import strafer_env_cfg as _env_cfg
 from strafer_lab.tasks.navigation.mdp.proc_room import (
-    OBJECT_SIZES,
-    PARK_POS,
-    WALL_SLOTS,
+    BODIES,
+    PARK_POSES,
+    WALLS,
     _erode_reachable,
     generate_proc_room,
 )
@@ -68,13 +68,16 @@ def _generate(num_envs=8, difficulty=7, seed=1234, **overrides):
 
 
 def test_every_placed_object_stands_on_the_floor():
-    """At half its own height, so that its geometry and its pose agree; the env origins are zero here."""
-    env, poses, _ = _generate(num_envs=16)
+    """A wall at half its own height, so that its geometry and its pose agree; the env origins are zero here."""
+    env, poses, _ = _generate(num_envs=256)
     active = env._proc_room_active_mask
     assert active.any(dim=0).all(), "a slot was placed in no room: the test does not cover it"
-    standing = (OBJECT_SIZES[:, 2] / 2.0).expand(active.shape)
-    assert torch.equal(poses[..., 2][active], standing[active])
-    assert (poses[..., 2][~active] == PARK_POS[2]).all()
+    walls = slice(0, len(WALLS))
+    assert torch.allclose(poses[:, walls, 2][active[:, walls]], torch.tensor(WALLS[0].forms[0].parts[0].size[2] / 2.0))
+    parked = torch.tensor(PARK_POSES)
+    assert torch.equal(poses[~active], parked.expand_as(poses)[~active])
+    tallest = max(body.size[2] for body in BODIES)
+    assert (parked[:-1, 2] - parked[1:, 2]).min() > tallest, "two parked bodies would meet"
 
 
 def test_the_ceiling_is_drawn_per_episode_in_its_height_range():
@@ -94,9 +97,10 @@ def _room_dims_from_walls(env, body_poses):
     out. Walls are never parked by the retry ladder, so walled envs keep all
     their perimeter segments.
     """
-    am = env._proc_room_active_mask[:, WALL_SLOTS]  # (B, 20)
-    wx = torch.where(am, body_poses[:, WALL_SLOTS, 0].abs(), torch.zeros_like(am, dtype=body_poses.dtype))
-    wy = torch.where(am, body_poses[:, WALL_SLOTS, 1].abs(), torch.zeros_like(am, dtype=body_poses.dtype))
+    walls = slice(0, len(WALLS))
+    am = env._proc_room_active_mask[:, walls]  # (B, 20)
+    wx = torch.where(am, body_poses[:, walls, 0].abs(), torch.zeros_like(am, dtype=body_poses.dtype))
+    wy = torch.where(am, body_poses[:, walls, 1].abs(), torch.zeros_like(am, dtype=body_poses.dtype))
     return 2.0 * wx.max(dim=1).values, 2.0 * wy.max(dim=1).values
 
 

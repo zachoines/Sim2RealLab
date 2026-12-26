@@ -359,7 +359,7 @@ class GoalCommandCfg(CommandTermCfg):
 
 
 class GoalCommandProcRoom(GoalCommand):
-    """Goal command that samples from dynamic per-env BFS reachable points.
+    """Goal command that samples from dynamic per-env reachable points.
 
     Reads spawn points from ``env._proc_room_spawn_pts`` populated by
     ``generate_proc_room``. Falls back to min-distance placement when
@@ -624,10 +624,10 @@ class SubgoalCommand(CommandTerm):
         Reads the per-env free-space grids and reachable spawn points
         populated by ``generate_proc_room`` (which runs as a reset event
         before command resampling). Goal candidates are drawn from the
-        BFS-reachable spawn set at least ``min_goal_distance`` from the
+        reachable spawn set at least ``min_goal_distance`` from the
         robot; if every candidate fails to plan, falls back to a straight
         segment to the last candidate (flagged in the ``path_fallback``
-        metric — the BFS solvability guarantee makes this rare).
+        metric — the generator's solvability check makes this rare).
         """
         if len(env_ids) == 0:
             return

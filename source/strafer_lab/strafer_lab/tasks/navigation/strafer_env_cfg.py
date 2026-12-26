@@ -1487,11 +1487,10 @@ _INFINIGEN_PERCEPTION_TRAIN_NUM_ENVS = 1
 
 
 # =============================================================================
-# PROCROOM: Procedural primitive rooms with GPU BFS solvability
+# PROCROOM: Procedural primitive rooms, checked for solvability on the GPU
 #
 # Lightweight primitive shapes (walls, furniture, clutter, a ceiling) generated at each
-# episode reset. Supports 256+ envs with replicated physics. GPU BFS
-# guarantees solvable layouts.
+# episode reset. Supports 256+ envs with replicated physics.
 # =============================================================================
 
 from .mdp.proc_room import (
@@ -1526,13 +1525,13 @@ class StraferSceneCfg_ProcRoom_NoCam(InteractiveSceneCfg):
     # Intel RealSense D555 IMU (same as StraferSceneCfg)
     d555_imu: ImuCfg = make_d555_imu_cfg()
 
-    # 44-object primitive palette (walls, furniture, clutter)
+    # The room's palette (walls, furniture, clutter, columns)
     room_primitives: RigidObjectCollectionCfg = RigidObjectCollectionCfg(
         rigid_objects=build_proc_room_collection_cfg(),
     )
 
     # The ceiling, which the generator poses per env. It is outside the collection so that it never enters the
-    # occupancy grid, the flood fill or the geometric proximity mask (an active mask slot would be a constant penalty).
+    # occupancy grid, the free floor or the geometric proximity mask (an active mask slot would be a constant penalty).
     # No collider: a surface with no thickness has no collision approximation to offer, and nothing reaches it. Mass is
     # stated outright because the density path derives it from a collider's volume, which this prim does not have.
     ceiling: RigidObjectCfg = RigidObjectCfg(
@@ -1599,7 +1598,7 @@ class StraferSceneCfg_ProcRoomPerception(StraferSceneCfg_ProcRoom):
 
 @configclass
 class CommandsCfg_ProcRoom:
-    """Commands for ProcRoom — one goal per episode from BFS reachable points."""
+    """Commands for ProcRoom — one goal per episode from the room's reachable points."""
     goal_command = mdp.GoalCommandProcRoomCfg(
         asset_name="robot",
         # Keep a single goal active for the whole episode to narrow return variance.
@@ -1617,12 +1616,6 @@ _GENERATE_PROC_ROOM = EventTerm(
         "door_width_max": 2.0,
         "span_max": 7.5,
         "max_span_sum": 13.4,  # what the 26 m of wall segments can close
-        "clutter_wall_bias_prob": 0.3,
-        # The two tall cylinders are the last clutter slots, so the ordinary scatter alone would place them only at
-        # level 7.
-        "column_prob": 0.5,
-        # Part of the furniture stands mid-room, at any yaw, instead of against a wall, so paths have to go around it.
-        "mid_room_furniture_prob": 0.35,
         "p_ceil": 0.7,
         "ceiling_height_range": (2.2, 2.9),
     },
@@ -1942,15 +1935,12 @@ class TerminationsCfg_ProcRoom_Subgoal(TerminationsCfg):
 
 # --- ProcRoom PhysX buffer sizing ---
 #
-# ProcRoom envs have high rigid body counts (44 room primitives + robot with
+# ProcRoom envs have high rigid body counts (the room's palette + robot with
 # 40 roller joints per env).  The mecanum rollers continuously make/break
 # ground contact as they spin, creating heavy churn in PhysX's broadphase
 # found/lost pair tracking.  At high env counts (>24), the default GPU
 # buffers overflow silently, causing dropped contacts → asymmetric wheel
 # support → robot flipping.
-#
-# These overrides increase the relevant buffers by 4× to handle up to 256
-# parallel ProcRoom environments without contact loss.
 
 
 def _apply_procroom_physx_buffers(cfg) -> None:

@@ -1941,9 +1941,6 @@ class TerminationsCfg_ProcRoom_Subgoal(TerminationsCfg):
 # found/lost pair tracking.  At high env counts (>24), the default GPU
 # buffers overflow silently, causing dropped contacts → asymmetric wheel
 # support → robot flipping.
-#
-# All bodies of a room start in one place, so every pair of them counts at the start: 113 bodies in 256 rooms need
-# 1.65 million of the 8.4 million found/lost pairs.
 
 
 def _apply_procroom_physx_buffers(cfg) -> None:

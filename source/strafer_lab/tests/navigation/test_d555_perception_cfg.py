@@ -25,6 +25,7 @@ from strafer_shared.constants import (
     D555_MEASURED_FOCAL_LENGTH_MM,
     PERCEPTION_HEIGHT,
     PERCEPTION_WIDTH,
+    POLICY_SIM_DT,
 )
 
 from strafer_lab.tasks.navigation.d555_cfg import (
@@ -149,8 +150,9 @@ class TestPerceptionCameraPhysicalParams:
 
     def test_update_period_matches_policy(self, perception_cfg, policy_cfg):
         assert perception_cfg.update_period == policy_cfg.update_period
-        assert perception_cfg.update_period == CAMERA_UPDATE_PERIOD_S
-        assert perception_cfg.update_period == pytest.approx(1.0 / 30.0)
+        # Halfway between two physics steps, where the clock's rounding reaches neither
+        steps_short = (CAMERA_UPDATE_PERIOD_S - perception_cfg.update_period) / POLICY_SIM_DT
+        assert steps_short == pytest.approx(0.5)
 
 
 # =============================================================================

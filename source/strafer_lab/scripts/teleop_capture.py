@@ -874,23 +874,6 @@ def main() -> int:
             resolution=(1280, 720),
         )
 
-    # Match camera update_period to the writer cadence. Gates Isaac
-    # Lab's lazy buffer-render trigger; does NOT gate Kit's viewport
-    # pump (which fires every env.step regardless). Small but real
-    # savings on the warp kernel + CUDA sync at lazy buffer access.
-    _render_rate_hz = float(args.capture_rate_hz or args.fps)
-    _render_period_s = 1.0 / max(_render_rate_hz, 1e-3)
-    for _cam_attr in ("d555_camera_perception", "d555_camera"):
-        _cam_cfg = getattr(env_cfg.scene, _cam_attr, None)
-        if _cam_cfg is not None and hasattr(_cam_cfg, "update_period"):
-            _cam_cfg.update_period = _render_period_s
-    print(
-        f"[teleop_capture] cameras lowered to update_period={_render_period_s:.4f}s "
-        f"(={_render_rate_hz:.1f} Hz, matches writer cadence) — saves buffer "
-        f"trigger only; Kit viewport pump still fires every env.step.",
-        flush=True,
-    )
-
     env = gym.make(args.task, cfg=env_cfg)
     unwrapped = env.unwrapped
     device = unwrapped.device

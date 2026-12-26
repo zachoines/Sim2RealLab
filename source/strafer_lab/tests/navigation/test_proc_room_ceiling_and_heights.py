@@ -17,7 +17,8 @@ import torch
 
 from strafer_lab.tasks.navigation import strafer_env_cfg as _env_cfg
 from strafer_lab.tasks.navigation.mdp.proc_room import (
-    PARK_POSE,
+    BODIES,
+    PARK_POSES,
     WALLS,
     _erode_reachable,
     generate_proc_room,
@@ -73,7 +74,10 @@ def test_every_placed_object_stands_on_the_floor():
     assert active.any(dim=0).all(), "a slot was placed in no room: the test does not cover it"
     walls = slice(0, len(WALLS))
     assert torch.allclose(poses[:, walls, 2][active[:, walls]], torch.tensor(WALLS[0].forms[0].parts[0].size[2] / 2.0))
-    assert (poses[..., 2][~active] == PARK_POSE[2]).all()
+    parked = torch.tensor(PARK_POSES)
+    assert torch.equal(poses[~active], parked.expand_as(poses)[~active])
+    tallest = max(body.size[2] for body in BODIES)
+    assert (parked[:-1, 2] - parked[1:, 2]).min() > tallest, "two parked bodies would meet"
 
 
 def test_the_ceiling_is_drawn_per_episode_in_its_height_range():

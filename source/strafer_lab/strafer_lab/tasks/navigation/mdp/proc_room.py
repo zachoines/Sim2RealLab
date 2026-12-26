@@ -53,8 +53,8 @@ for _piece in PIECES:
     for _form in _piece.forms:
         _slots = []
         for _part in _form.parts:
-            # The forms of a piece share the bodies that are alike, since only one form stands at a time.
-            _alike = (s for s in range(_first, len(BODIES)) if s not in _slots and BODIES[s].spawn == _part.spawn)
+            # Forms share the bodies that are alike in all but their seat, since only one form stands at a time.
+            _alike = (s for s in range(_first, len(BODIES)) if s not in _slots and BODIES[s][:3] == _part[:3])
             _slots.append(next(_alike, len(BODIES)))
             if _slots[-1] == len(BODIES):
                 BODIES.append(_part)
@@ -83,19 +83,19 @@ PLANNER_CLEARANCE_M = 0.25
 # The disc the proximity reward measures from: about half the diagonal of the bare 0.432 m x 0.360 m frame, so it covers
 # the frame at any yaw. The wheels reach farther, 0.312 m.
 ROBOT_FRAME_RADIUS = 0.28
-MIN_REACHABLE_CELLS = 100
+MIN_REACHABLE_CELLS = 100  # 1 m2; asking for more takes more pieces back
 NUM_SPAWN_POINTS = 200   # per env
 
-# Park position for inactive objects
-PARK_POSE = [100.0, 100.0, -10.0, 0.0, 0.0, 0.0, 1.0]  # x, y, z and the quaternion, XYZW
-_PARK_INIT_STATE = RigidObjectCfg.InitialStateCfg(pos=tuple(PARK_POSE[:3]))
+# Where a body waits outside the room: x, y, z and the quaternion, XYZW. Each 3 m under the last, so that no two meet:
+# the physics engine keeps every pair that meets, and in one place these would grow with the square of the catalogue.
+PARK_POSES = [[100.0, 100.0, -10.0 - 3.0 * slot, 0.0, 0.0, 0.0, 1.0] for slot in range(NUM_OBJECTS)]
 
 
 # ===========================================================================
 # Placement
 # ===========================================================================
 
-# Furniture, columns and clutter pieces attempted per difficulty level. A dict, so that a level outside it raises.
+# Furniture, columns and clutter tried per level, chosen with the pieces' weights. A dict: a level outside it raises.
 LEVEL_OBJECTS = {4: (4, 1, 4), 5: (4, 1, 8), 6: (6, 1, 12), 7: (8, 1, 14)}
 
 # A wall's inner face lies this far in from its centre line, to which the room's sides are measured.
@@ -139,12 +139,12 @@ def build_proc_room_collection_cfg() -> dict[str, RigidObjectCfg]:
             name = piece.name if len(bodies) == 1 else f"{piece.name}_{k}"
             cfgs[name] = RigidObjectCfg(
                 prim_path=f"{{ENV_REGEX_NS}}/{name}",
-                # Said here for every body, however it is made: it collides, and only a reset moves it.
+                # Said here for every body: it collides, and only a reset moves it.
                 spawn=body.spawn.replace(
                     rigid_props=sim_utils.RigidBodyPropertiesCfg(kinematic_enabled=True),
                     collision_props=sim_utils.CollisionPropertiesCfg(),
                 ),
-                init_state=_PARK_INIT_STATE,
+                init_state=RigidObjectCfg.InitialStateCfg(pos=tuple(PARK_POSES[len(cfgs)][:3])),
             )
     return cfgs
 
@@ -475,7 +475,7 @@ def _pose_ceiling_surface(
 
     has_ceil = torch.rand(B, device=device) < p_ceil
     ceil_h = torch.rand(B, device=device) * (height_range[1] - height_range[0]) + height_range[0]
-    z_local = torch.where(has_ceil, ceil_h, torch.full_like(ceil_h, PARK_POSE[2]))
+    z_local = torch.where(has_ceil, ceil_h, torch.full_like(ceil_h, PARK_POSES[0][2]))
 
     root_pose = torch.zeros(B, 7, device=device)
     root_pose[:, 0] = env_origins[:, 0]
@@ -538,7 +538,7 @@ def generate_proc_room(
     standing = []  # each room's pieces that stand, by name, in the order they were placed
     for w, h, level, seed in zip(room_w.tolist(), room_h.tolist(), difficulty.tolist(), seeds.tolist()):
         rng = random.Random(seed)
-        rows = [PARK_POSE] * NUM_OBJECTS
+        rows = list(PARK_POSES)
 
         walls = list(WALLS)  # the segments no stretch has taken yet
 
@@ -587,7 +587,8 @@ def generate_proc_room(
             for i in sorted(_shuffled({i: piece.often for i, piece in enumerate(pieces)}, rng)[:tried]):
                 piece = pieces[i]
                 # The form and the order of the places are drawn before the tries, so that a small form or an easy place
-                # is not favoured. Ten tries a place; a piece that finds no spot stays parked.
+                # is not favoured. The sides are drawn at each try, which favours small ones by millimetres. Ten tries a
+                # place are enough: about one piece of furniture in a thousand finds no spot. It stays parked.
                 form, slots = rng.choice(list(zip(piece.forms, FORM_SLOTS[piece.name])))
                 places = _shuffled({place: weight for place, weight in piece.places.items() if place.by in hosts}, rng)
                 for place, _ in product(places, range(10)):
@@ -619,7 +620,7 @@ def generate_proc_room(
         rooms.append(rows)
         standing.append(list(spots))
     poses = torch.tensor(rooms, device=device)
-    active_mask = poses[:, :, 2] > PARK_POSE[2]
+    active_mask = poses[:, :, 2] > PARK_POSES[0][2]
 
     # --- Phase 3: Solvability check ---
     # A room with too few cells that hang together gives up the piece that was placed last, and is checked again, until
@@ -643,7 +644,7 @@ def generate_proc_room(
         for room in thinned:
             parked.append(standing[room].pop())
             active_mask[room, SLOTS[parked[-1]]] = False
-            poses[room, SLOTS[parked[-1]]] = poses.new_tensor(PARK_POSE)
+            poses[room, SLOTS[parked[-1]]] = poses.new_tensor(PARK_POSES[SLOTS[parked[-1]]])
         check = torch.tensor(thinned, device=device)
 
     # --- Phase 4: Extract spawn points ---

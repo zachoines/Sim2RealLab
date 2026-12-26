@@ -71,6 +71,18 @@ so the camera publishes once per policy period (30 Hz) from the settled
 bolted to a fixed value or to `render_interval`; an explicit flag wins
 verbatim (with an off-policy warning at startup).
 
+**At one frame per policy period every published frame is a new picture,
+however long the session.** A camera makes a picture when it is read and
+its `update_period` has passed on the sensor's float32 clock. That clock
+starts again only at a reset, and the bridge resets once. Both cameras
+therefore take a period half a physics step short of the frame period
+([`d555_cfg.py`](../../source/strafer_lab/strafer_lab/tasks/navigation/d555_cfg.py),
+`D555_CAMERA_UPDATE_PERIOD_S`), and no script sets another. Were the two
+equal, the clock's rounding would decide: past 64 s of simulation up to
+every second frame would be the picture before it under a new stamp. The
+inference node counts such frames as `repeat_content=`; a count that
+grows while the robot moves means frames came twice.
+
 ## Camera resolutions (sim mirrors real)
 
 | Camera | Resolution | Bridged? | Consumer |

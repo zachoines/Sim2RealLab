@@ -462,7 +462,9 @@ class TemporalProfile:
 # ``degraded`` holds the worst measured pairing: ~11.7 Hz arrival with a 38%
 # duplicate share. The two fractions are independent -- roughly three ticks in
 # five carry no new frame, and of the inferences that do run, roughly two in
-# five see pixels identical to the previous inference.
+# five see pixels identical to the previous inference. The duplicates were the
+# simulated camera's own, not the robot camera's, so ``degraded`` is a stress
+# case and no forecast for the robot.
 #
 # The hold fraction is arrival translated through the *gated* semantics, where
 # an arrival rate is an inference rate. Under timer-driven ticks the same

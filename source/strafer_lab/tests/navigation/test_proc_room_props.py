@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import itertools
 import math
+import random
 from types import SimpleNamespace
 
 import pytest
@@ -40,10 +41,11 @@ from strafer_lab.tasks.navigation.mdp.proc_room import (
     _part_poses,
     _rotated_aabb_half_extents,
     _seat,
+    _shuffled,
     generate_proc_room,
     outline_poses,
 )
-from strafer_lab.tasks.navigation.mdp.proc_room_pieces import WALL, Place
+from strafer_lab.tasks.navigation.mdp.proc_room_pieces import FREE, WALL, Place
 from strafer_lab.tasks.navigation.mdp.rewards import procroom_obstacle_proximity_penalty
 from strafer_shared.constants import D555_BASELINE_M
 
@@ -229,13 +231,14 @@ def test_forms_sides_places_and_sizes_come_as_often_as_they_say(standing):
         for place, chance in piece.places.items():
             one_handed = [hands[0] for *_, hands, fits, _ in rows if place in fits and len(hands) == 1]
             assert near(one_handed.count(1), 0.5, len(one_handed)), (piece.name, place)
-            there = [(yaw, place in fits) for _, _, yaw, _, fits, hosts in rows if place.by in hosts]
+            there = [place in fits for *_, fits, hosts in rows if place.by in hosts]
             asked = 0.65 * chance / sum(piece.places.values()) * len(there)
-            assert sum(fit for _, fit in there) >= asked - 5.0 * math.sqrt(asked), (piece.name, place)
+            assert sum(there) >= asked - 5.0 * math.sqrt(asked), (piece.name, place)
             assert all(any(end in fits for *_, fits, _ in rows) for end in _ends(place)), (piece.name, place)
-            if place.turn[0] != place.turn[1]:  # and it stands at an angle there, not only square to the walls
-                angles = [abs(math.remainder(yaw, math.pi / 2.0)) for yaw, fit in there if fit]
-                assert max(angles) > 0.05, (piece.name, place)
+            if place.turn[0] != place.turn[1]:  # most of those that stand nowhere else are at an angle to the walls
+                angles = [abs(math.remainder(yaw, math.pi / 2.0)) for _, _, yaw, _, fits, _ in rows
+                          if set(piece.places).intersection(fits) == {place}]
+                assert sorted(angles)[len(angles) // 2] > 0.05, (piece.name, place)
 
 
 def test_a_piece_comes_as_often_as_it_says(standing):
@@ -247,13 +250,24 @@ def test_a_piece_comes_as_often_as_it_says(standing):
         assert max(rate) < 1.7 * min(rate)
 
 
+def test_a_key_comes_first_as_often_as_its_weight_says():
+    """Over 10,000 orders its share lies within an alpha = 1e-6 band of its weight's (half-width 0.015). A true share
+    0.03 away falls inside it with probability below 1e-5."""
+    rng, n, share = random.Random(20261225), 10_000, 0.9
+    first = sum(_shuffled({"beside": 9, "elsewhere": 1}, rng)[0] == "beside" for _ in range(n))
+    assert abs(first / n - share) <= 4.891638 * math.sqrt(share * (1.0 - share) / n), first
+
+
 def test_a_piece_goes_to_its_next_place_where_the_first_is_full(monkeypatch):
+    """The heaviest place has no room for it. The lightest, where it would stand at an angle, is always drawn last."""
     nowhere = Place(x=(0, 0), y=(1, 1), gap=(9, 9))
     shelf = next(piece for piece in FURNITURE if piece.name == "furn_shelf_0")
-    shelf = shelf._replace(places={nowhere: 1e9, WALL: 1e-9})
+    shelf = shelf._replace(places={FREE: 1e-9, WALL: 1, nowhere: 1e9})
     monkeypatch.setattr(proc_room, "FURNITURE", [shelf])
-    _, active, _ = _run()
+    poses, active, _ = _run()
     assert active[:, SLOTS[shelf.name]].all()
+    yaw = 2.0 * torch.atan2(*poses[:, SLOTS[shelf.name], 5:].unbind(-1))
+    assert (2.0 * yaw).sin().abs().max() < 1e-3
 
 
 def test_a_box_beside_a_turned_one_does_not_meet_it():

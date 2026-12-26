@@ -194,7 +194,8 @@ $ISAACLAB -p source/strafer_lab/scripts/eval_cadence_emulation.py \
     --num_envs 16 --episodes 100 --headless
 ```
 `clean` is every tick fresh, `band` is ~23 Hz effective, `degraded` is ~11.7 Hz
-with 38% duplicate depth content. Run `clean` first: a baseline far from the
+with 38% duplicate depth content, a stress case: the duplicates were the
+simulated camera's, not the robot's. Run `clean` first: a baseline far from the
 checkpoint's training completion rate means harness or env drift, not a cadence
 result.
 

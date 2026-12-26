@@ -196,8 +196,8 @@ D555_BASELINE_M = 0.095
 D555_MIN_DEPTH_M = 0.244
 
 # D555 native frame rate. Both the color and the aligned depth streams
-# run at this rate on real hardware; the sim TiledCameraCfg uses the
-# derived period.
+# run at this rate on real hardware; the sim cameras are read at the derived
+# period, and their own update period sits just under it (d555_cfg).
 CAMERA_HZ = 30
 CAMERA_UPDATE_PERIOD_S = 1.0 / CAMERA_HZ
 

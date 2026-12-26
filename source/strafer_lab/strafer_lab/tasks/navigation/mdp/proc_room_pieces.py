@@ -1,8 +1,8 @@
 """What can stand in the procedural room. The generator places what the lists at the end hold, and knows no kind of it.
 
-A kind is a function that returns a ``Piece``, and a ``Piece`` is all that the generator reads: how the thing can look,
-its ``forms``; where it may stand, its ``places``; and how ``often`` a room draws it. A function's arguments are what
-may differ between two pieces of the kind; the rest is written inside it.
+A kind is a ``Piece``, written out in its list or returned by a function, and that is all the generator reads: how the
+thing can look, its ``forms``; where it may stand, its ``places``; and how ``often`` a room draws it. A function's
+arguments are what may differ between two pieces of the kind; the rest is written inside it.
 
 A seat says where one thing is in another, per axis, wherever a field is called ``at``, ``x`` or ``y``: any number from
 -1, flush with the low side, over 0, the middle, to 1, flush with the high side. A place also knows 2 and -2, outside
@@ -35,6 +35,10 @@ class Part(NamedTuple):
     The grid marks its ``footprint`` and the reward measures to it, so together the outlines must cover all that the
     camera sees of the part from above. ``at`` is its seat in the piece's box; between floor and top it moves with the
     height.
+
+    A model file must hold a rigid body and a collider, since its spawner sets their values and adds neither. The tests
+    see no more of a model than its box: that nothing in it is narrower than ``THIN``, or hangs where the lists allow no
+    underside, is its author's to check.
     """
 
     spawn: sim_utils.RigidObjectSpawnerCfg
@@ -60,9 +64,9 @@ class Place(NamedTuple):
     """Where a piece may stand: its seat in the room, seen from any of the four walls as the back, or by another piece.
 
     ``x`` and ``y`` are the seat of the box around it, and ``turn`` is its angle to the host in degrees. ``by`` is the
-    host: the room, or a kind that stands earlier in the list; the place then counts only in a room where one stands,
-    and its seat lies outside the host on one axis or both. ``gap`` is the metres it keeps from the walls, or from that
-    side of the host.
+    host: the room, or the name, without its number, of a kind earlier in the list; the place then counts only in a room
+    where one stands, and its seat lies outside the host on one axis or both. ``gap`` is the metres it keeps from the
+    walls, or from that side of the host.
     """
 
     x: Range
@@ -76,7 +80,8 @@ class Piece(NamedTuple):
     """One thing in the room: placed, parked, counted and charged as one.
 
     Each placement draws one of ``forms``, all equally likely, and left or right: a mirrored piece has its parts and its
-    seat along x on the other side. Forms share the bodies that are alike, so a form that leaves parts out adds none.
+    seat along x on the other side. No part is mirrored itself, so its left and right have to look the same. Forms share
+    the bodies that are alike, so a form that leaves parts out adds none.
 
     ``places`` gives each place its weight, against the others that the room offers. The first drawn is tried first, the
     others where it finds no room. ``often`` is the weight in the draw of a room's pieces. All weights are above 0.
@@ -280,8 +285,12 @@ def conifer(name: str, crowns: tuple[float, ...], height: Range) -> Piece:
 # The room's pieces
 # ===========================================================================
 
-# No underside hangs between 0.20 and 0.35 m: it would meet the real robot's camera, and nothing in simulation.
+# No underside hangs between 0.20 and 0.35 m: it would meet the real robot's camera, and nothing in simulation. Both
+# ends leave a margin: the simulated body touches up to 0.24 m, and the real camera ends at about 0.30 m.
 # Everything but the walls stays under the lowest ceiling surface, 2.15 m.
+# The weights are chosen, not measured, together with the numbers a room tries: most paths have to turn, some furniture
+# has to stand mid-room, and plain boxes have to stay the minority. The largest kinds come less often, so that the floor
+# stays open.
 
 # The longest first: a stretch of wall is packed in this order. A wall stands around the room, not at a place in it.
 WALLS = [
@@ -326,7 +335,7 @@ FURNITURE = [
 # The last ones are the first the retry ladder takes, so the plain boxes stand there.
 LOOSE = {
     Place(x=(-1, 1), y=(-1, 1), gap=(0.2, 0.2), turn=(-180, 180)): 0.6,  # anywhere
-    Place(x=(-1, 1), y=(1, 1), gap=(0.0, 0.1), turn=(-180, 180)): 0.4,  # along the walls, which leaves the middle open
+    Place(x=(-1, 1), y=(1, 1), gap=(0.0, 0.1), turn=(-180, 180)): 0.4,  # along the walls
 }
 CLUTTER = [
     *(Piece(f"clutter_cyl_{i}", (solid(cylinder(0.3, 0.4, (0.2, 0.5, 0.2))),), LOOSE) for i in range(2)),

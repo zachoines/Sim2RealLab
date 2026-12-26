@@ -124,7 +124,7 @@ _CONTRACT_GOLDENS = {
 
 # Frozen signature (slot name set + spawn sizes) of the room's palette.
 # The composition hash cannot see it: it is on the scene, not a hashed manager.
-_PALETTE_GOLDEN = "5bf1d09ab70e7ce63caa2b4fafcd122ad9231eb97bb87b7717330289b25bf51b"
+_PALETTE_GOLDEN = "6300214f85c14f8663242c646df521df6e466bc2c010ecd4ac6d3c335e3a21ea"
 
 # The realistic tier's depth observation, as a checkpoint consumes it, hashed
 # on RLDepth_Real. This walks both observation groups, so a privileged-group

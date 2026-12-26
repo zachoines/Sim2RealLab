@@ -1615,7 +1615,7 @@ _GENERATE_PROC_ROOM = EventTerm(
     params={
         "door_width_max": 2.0,
         "span_max": 7.5,
-        "max_span_sum": 13.4,  # what the 26 m of wall segments can close
+        "max_span_sum": 13.4,
         "p_ceil": 0.7,
         "ceiling_height_range": (2.2, 2.9),
     },

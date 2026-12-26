@@ -16,7 +16,7 @@ import numpy as np
 import pytest
 
 from strafer_lab.tasks.navigation.ceiling_surface import CeilingSurfaceCfg, quad_points
-from strafer_lab.tasks.navigation.mdp.proc_room import CLUTTER, COLUMNS, FURNITURE
+from strafer_lab.tasks.navigation.mdp.proc_room import CLUTTER, COLUMNS, FURNITURE, WALLS
 from strafer_lab.tasks.navigation.strafer_env_cfg import (
     _GENERATE_PROC_ROOM,
     StraferSceneCfg_ProcRoom,
@@ -73,6 +73,12 @@ def test_lowest_surface_clears_the_tallest_object():
 def test_the_ceiling_covers_the_largest_room():
     scene = StraferSceneCfg_ProcRoom(num_envs=1, env_spacing=10.0)
     assert min(scene.ceiling.spawn.size) >= _GENERATE_PROC_ROOM.params["span_max"]
+
+
+def test_the_walls_reach_the_highest_ceiling():
+    scene = StraferSceneCfg_ProcRoom(num_envs=1, env_spacing=10.0)
+    highest = _GENERATE_PROC_ROOM.params["ceiling_height_range"][1] + scene.ceiling.spawn.surface_offset
+    assert min(wall.forms[0].size[2][0] for wall in WALLS) >= highest
 
 
 def test_spawn_cfg_has_no_collider():

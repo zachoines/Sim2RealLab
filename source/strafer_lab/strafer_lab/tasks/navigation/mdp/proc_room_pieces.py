@@ -248,10 +248,12 @@ def daybed(name: str, width: Range, depth: float, height: Range) -> Piece:
     )),), {FREE: 0.5, WALL: 0.5}, often=0.5)
 
 
-def chest(name: str, width: Range, depth: float, height: Range, places: dict[Place, float]) -> Piece:
-    """A closed block of two halves that slide apart: a dresser, a wardrobe, a television bench."""
-    halves = tuple(box((width[1] / 2.0 + 0.05, depth, height[1]), DARK_WOOD, (x, 0, 1)) for x in (-1, 1))
-    return Piece(name, (Form((width, (depth, depth), height), halves),), places, often=0.4)
+def block(name: str, color: RGB, width: Range, depth: float, height: Range, places: dict[Place, float],
+          often: float = 1.0) -> Piece:
+    """Two halves that slide apart, each as long as the least width: a wardrobe, a shelf, a carton, a wall. The greatest
+    width is at most twice the least."""
+    halves = tuple(box((width[0], depth, height[1]), color, (x, 0, 1)) for x in (-1, 1))
+    return Piece(name, (Form((width, (depth, depth), height), halves),), places, often)
 
 
 def kitchen(name: str, height: Range) -> Piece:
@@ -292,11 +294,12 @@ def conifer(name: str, crowns: tuple[float, ...], height: Range) -> Piece:
 # has to stand mid-room, and plain boxes have to stay the minority. The largest kinds come less often, so that the floor
 # stays open.
 
-# The longest first: a stretch of wall is packed in this order. A wall stands around the room, not at a place in it.
+# Each stretch of wall takes the first one left that can be so long. There are as many of a length as the three whole
+# sides, of 4 to 7.5 m, and the two stretches beside the door, of at least 0.25 m each and 2 m together, can need at
+# once. A wall stands around the room, not at a place in it, and reaches the highest ceiling, so that no slit shows.
 WALLS = [
-    *(Piece(f"wall_long_{i}", (solid(box((2.0, 0.15, 2.7), (0.75, 0.75, 0.75))),), {}) for i in range(8)),
-    *(Piece(f"wall_med_{i}", (solid(box((1.0, 0.15, 2.7), (0.70, 0.70, 0.72))),), {}) for i in range(8)),
-    *(Piece(f"wall_short_{i}", (solid(box((0.5, 0.15, 2.7), (0.65, 0.65, 0.68))),), {}) for i in range(4)),
+    block(f"wall_panel_{i}", (0.75, 0.75, 0.75), width=(half, 2.0 * half), depth=0.15, height=(2.9, 2.9), places={})
+    for i, half in enumerate((0.2375, 0.475, 0.95, 0.95, 1.9, 1.9, 3.8, 3.8, 3.8, 3.8))
 ]
 # The large ones first: a room's pieces are tried in this order, and a large one finds its place in a still empty room.
 # A piece that stands by another comes after it.
@@ -311,26 +314,29 @@ FURNITURE = [
     corner_sofa("furn_corner_sofa_0", width=1.8, depth=(1.2, 1.5), height=(0.75, 0.95)),
     table("furn_low_table_0", width=(0.9, 1.1), depth=0.55, height=(0.45, 0.50), places={
         Place(x=(-0.5, 0.5), y=(-2, -2), gap=(0.35, 0.8), by="furn_corner_sofa"): 4, FREE: 1}),
-    chest("furn_tv_bench_0", width=(1.2, 1.7), depth=0.4, height=(0.45, 0.6), places={
+    block("furn_tv_bench_0", DARK_WOOD, width=(1.2, 1.7), depth=0.4, height=(0.45, 0.6), often=0.4, places={
         Place(x=(-0.5, 0.5), y=(-2, -2), gap=(1.2, 2.0), turn=(180, 180), by="furn_corner_sofa"): 2, WALL: 1}),
     sofa("furn_sofa_0", width=1.6, depth=(0.8, 0.95), height=(0.75, 0.95)),
     daybed("furn_daybed_0", width=(1.55, 1.8), depth=0.7, height=(0.65, 0.8)),
-    chest("furn_wardrobe_0", width=(1.0, 1.6), depth=0.6, height=(1.9, 2.1), places={WALL: 0.7, CORNER: 0.3}),
+    block("furn_wardrobe_0", DARK_WOOD, width=(1.0, 1.6), depth=0.6, height=(1.9, 2.1), often=0.4,
+          places={WALL: 0.7, CORNER: 0.3}),
     table("furn_table_0", width=(1.0, 1.5), depth=0.8, height=(0.71, 0.78), places={FREE: 0.9, WALL: 0.1}),
     desk("furn_desk_0", width=(1.0, 1.5), depth=0.65, height=(0.70, 0.78)),
     round_table("furn_round_table_0", width=(0.9, 1.2), height=(0.70, 0.78)),
-    *(Piece(f"furn_shelf_{i}", (solid(box((1.2, 0.3, 2.0), DARK_WOOD)),), {WALL: 1}) for i in range(2)),
+    *(block(f"furn_shelf_{i}", DARK_WOOD, width=(0.8, 1.6), depth=0.3, height=(1.5, 2.1), places={WALL: 1})
+      for i in range(2)),
     armchair("furn_armchair_0", width=0.8, depth=(0.75, 0.9), height=(0.70, 0.95)),
     Piece("furn_pouf_0", (solid(cylinder(0.5, 0.42, FABRIC)), solid(cylinder(0.7, 0.38, FABRIC))), {
         Place(x=(-0.5, 0.5), y=(-2, -2), gap=(0.2, 0.7), by="furn_armchair"): 1, FREE: 1}),
     conifer("furn_conifer_0", crowns=(0.5, 0.65), height=(1.2, 1.4)),
     Piece("furn_beanbag_0", (solid(sphere(0.7, FABRIC)), solid(sphere(0.9, FABRIC))), {FREE: 0.5, CORNER: 0.5}),
     toilet("furn_toilet_0", depth=(0.55, 0.6), height=(0.75, 0.85)),
-    chest("furn_dresser_0", width=(0.8, 1.4), depth=0.45, height=(0.75, 1.0), places={WALL: 0.8, CORNER: 0.2}),
+    block("furn_dresser_0", DARK_WOOD, width=(0.8, 1.4), depth=0.45, height=(0.75, 1.0), often=0.4,
+          places={WALL: 0.8, CORNER: 0.2}),
     plant("furn_plant_0", crown=0.7, height=(1.1, 1.4)),
     plant("furn_plant_1", crown=0.5, height=(0.95, 1.4)),
-    *(Piece(f"furn_cabinet_{i}", (solid(box((0.5, 0.5, 2.1), (0.45, 0.28, 0.10))),), {WALL: 0.6, CORNER: 0.4}, 0.8)
-      for i in range(2)),
+    *(block(f"furn_cabinet_{i}", (0.45, 0.28, 0.10), width=(0.4, 0.7), depth=depth, height=(1.6, 2.1), often=0.8,
+            places={WALL: 0.6, CORNER: 0.4}) for i, depth in enumerate((0.35, 0.55))),
 ]
 # The last ones are the first the retry ladder takes, so the plain boxes stand there.
 LOOSE = {
@@ -338,7 +344,8 @@ LOOSE = {
     Place(x=(-1, 1), y=(1, 1), gap=(0.0, 0.1), turn=(-180, 180)): 0.4,  # along the walls
 }
 CLUTTER = [
-    *(Piece(f"clutter_cyl_{i}", (solid(cylinder(0.3, 0.4, (0.2, 0.5, 0.2))),), LOOSE) for i in range(2)),
+    Piece("clutter_cyl_0", (solid(cylinder(0.25, 0.3, (0.2, 0.5, 0.2))),), LOOSE),
+    Piece("clutter_cyl_1", (solid(cylinder(0.35, 0.45, (0.2, 0.5, 0.2))),), LOOSE),
     Piece("clutter_sphere_0", (solid(sphere(0.3, (0.7, 0.4, 0.1))),), LOOSE),
     Piece("clutter_sphere_1", (solid(sphere(0.22, (0.7, 0.4, 0.1))),), LOOSE),
     Piece("clutter_cone_0", (solid(cone(0.24, 0.35, (0.8, 0.5, 0.1))),), LOOSE),
@@ -349,7 +356,12 @@ CLUTTER = [
     Piece("clutter_bag_0", (solid(sphere(0.4, DARK_WOOD)), solid(sphere(0.5, DARK_WOOD))), LOOSE),
     Piece("clutter_planter_0", (solid(cylinder(0.3, 0.3, WOOD)), solid(cone(0.4, 0.8, LEAF))), LOOSE),
     Piece("clutter_drum_0", (solid(cylinder(0.33, 0.45, WOOD)), solid(cylinder(0.4, 0.5, WOOD))), LOOSE),
-    *(Piece(f"clutter_flat_{i}", (solid(box((0.4, 0.4, 0.15), (0.5, 0.5, 0.2))),), LOOSE) for i in range(2)),
-    *(Piece(f"clutter_box_{i}", (solid(box((0.3, 0.3, 0.3), (0.6, 0.2, 0.2))),), LOOSE) for i in range(4)),
+    *(block(f"clutter_flat_{i}", (0.5, 0.5, 0.2), width=(0.35, 0.6), depth=depth, height=(0.1, 0.2), places=LOOSE)
+      for i, depth in enumerate((0.25, 0.45))),
+    *(block(f"clutter_box_{i}", (0.6, 0.2, 0.2), width=(0.2, 0.4), depth=depth, height=(0.2, 0.4), places=LOOSE)
+      for i, depth in enumerate((0.2, 0.25, 0.35, 0.4))),
 ]
-COLUMNS = [Piece(f"clutter_tall_cyl_{i}", (solid(cylinder(0.2, 1.8, (0.4, 0.6, 0.3))),), {FREE: 1}) for i in range(2)]
+COLUMNS = [
+    Piece("clutter_tall_cyl_0", (solid(cylinder(0.15, 1.8, (0.4, 0.6, 0.3))),), {FREE: 1}),
+    Piece("clutter_tall_cyl_1", (solid(cylinder(0.25, 2.1, (0.4, 0.6, 0.3))),), {FREE: 1}),
+]

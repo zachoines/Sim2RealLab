@@ -406,18 +406,6 @@ def _extract_spawn_points(reachable: torch.Tensor) -> tuple[torch.Tensor, torch.
 # Room Generation
 # ===========================================================================
 
-def _pack_wall_segments(total_length: float, walls: list[Piece]) -> list[Piece]:
-    """Take the segments for one stretch out of ``walls``, which stands longest first: each one that still fits."""
-    segments = []
-    for wall in list(walls):
-        length = wall.forms[0].parts[0].size[0]
-        if total_length >= length - 0.01:
-            walls.remove(wall)
-            segments.append(wall)
-            total_length -= length
-    return segments
-
-
 def _shuffled(weights: dict, rng: random.Random) -> list:
     """The keys of ``weights`` in a random order, where a heavier one tends to come earlier."""
     return sorted(weights, key=lambda key: rng.random() ** (1.0 / weights[key]), reverse=True)
@@ -505,8 +493,7 @@ def generate_proc_room(
         env_ids: Indices of environments to regenerate rooms for.
         door_width_max: Upper bound of the doorway width sampler ``U[0.8, x]``.
         span_max: Upper bound of the per-axis room span sampler ``U[4.0, x]``.
-        max_span_sum: Cap on ``room_w + room_h``, above which both shrink equally,
-            so that the wall segments can close the perimeter.
+        max_span_sum: Cap on ``room_w + room_h``, above which both shrink equally.
         p_ceil: Per-episode probability the room has a ceiling.
         ceiling_height_range: Per-episode ceiling height sampler ``U[lo, hi]``.
         health_sink: When given, a dict the generator fills with this call's
@@ -524,9 +511,6 @@ def generate_proc_room(
     span_range = span_max - 4.0
     room_w = torch.rand(B, device=device) * span_range + 4.0  # [4, span_max]
     room_h = torch.rand(B, device=device) * span_range + 4.0  # [4, span_max]
-    # Keep the perimeter within the wall-segment budget: shrink both axes
-    # equally when their sum exceeds what the walls can seal (any pack-gap is a
-    # floor-to-ceiling far-clamp slit).
     excess = (room_w + room_h - max_span_sum).clamp(min=0.0)
     room_w = room_w - 0.5 * excess
     room_h = room_h - 0.5 * excess
@@ -540,7 +524,7 @@ def generate_proc_room(
         rng = random.Random(seed)
         rows = list(PARK_POSES)
 
-        walls = list(WALLS)  # the segments no stretch has taken yet
+        walls = list(WALLS)  # the ones that no stretch has taken yet
 
         # Doorway: pick 1 random side
         door_side = rng.randrange(4)
@@ -565,16 +549,16 @@ def generate_proc_room(
                     (0.0, door_center - door_width / 2),
                     (door_center + door_width / 2, wall_length - door_center - door_width / 2),
                 ]
-            for cursor, length in stretches:
-                for wall in _pack_wall_segments(length, walls):
-                    size = wall.forms[0].parts[0].size
-                    seg_len = size[0]
-                    if is_horiz:
-                        px, py, yaw = sx + cursor + seg_len / 2, sy, 0.0
-                    else:
-                        px, py, yaw = sx, sy + cursor + seg_len / 2, math.pi / 2
-                    rows[SLOTS[wall.name]] = _part_poses(wall.forms[0], size, px, py, yaw)
-                    cursor += seg_len
+            for start, length in stretches:
+                # Raises where none left can be so long: any other would leave a gap or reach past the stretch's ends.
+                wall = next(wall for wall in walls if wall.forms[0].size[0][0] <= length <= wall.forms[0].size[0][1])
+                walls.remove(wall)
+                size = (length, *wall.forms[0].parts[0].size[1:])
+                if is_horiz:
+                    px, py, yaw = sx + start + length / 2, sy, 0.0
+                else:
+                    px, py, yaw = sx, sy + start + length / 2, math.pi / 2
+                rows[SLOTS[wall.name]] = _part_poses(wall.forms[0], size, px, py, yaw)
 
         inner = (w - 2.0 * WALL_HALF_THICKNESS, h - 2.0 * WALL_HALF_THICKNESS)
         # What a piece can stand by, each as (x, y, yaw, sides of its box): the room, seen from each of its four walls

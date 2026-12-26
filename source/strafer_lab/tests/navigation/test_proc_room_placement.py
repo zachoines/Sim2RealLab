@@ -91,15 +91,22 @@ def test_a_level_brings_its_pieces_and_one_column(level, furniture, clutter):
     assert _standing(env, CLUTTER).max() == clutter
 
 
+def test_a_side_that_no_wall_can_close_builds_no_room():
+    """Of the walls that can be 2.5 m long there are two, for the two stretches beside a door."""
+    with pytest.raises(StopIteration):
+        _run(num_envs=1, span_max=4.0, max_span_sum=5.0)
+
+
 # ---------------------------------------------------------------------------
 # The retry ladder
 # ---------------------------------------------------------------------------
 
 
-def test_the_ladder_parks_past_the_clutter_and_leaves_the_walls():
-    """Rooms of 2.5 m a side drive the ladder through the clutter to the columns and the furniture."""
+def test_the_ladder_parks_past_the_clutter_and_leaves_the_walls(monkeypatch):
+    """Rooms of 4 m a side that have to keep 4 m2 drive it through the clutter to the columns and the furniture."""
+    monkeypatch.setattr(_proc_room, "MIN_REACHABLE_CELLS", 400)
     sink = {}
-    env = _run(num_envs=16, span_max=4.0, max_span_sum=5.0, health_sink=sink)
+    env = _run(num_envs=16, span_max=4.0, health_sink=sink)
     assert sink["parked_clutter"] > 0 and sink["parked_columns"] > 0 and sink["parked_furniture"] > 0
     assert sink["bfs_failed"] == 0
     assert (_standing(env, WALLS) > 0).all()
@@ -144,11 +151,12 @@ def test_health_sink_does_not_perturb_generation():
 
 def test_health_sink_counts_each_piece_once(monkeypatch):
     """What was placed is what stands without the ladder, and what was parked is what the ladder took of it. In tight
-    rooms, so that it takes some."""
+    rooms that have to keep 4 m2, so that it takes some."""
     sink = {}
-    env = _run(num_envs=32, span_max=4.0, max_span_sum=5.0, health_sink=sink)
+    monkeypatch.setattr(_proc_room, "MIN_REACHABLE_CELLS", 400)
+    env = _run(num_envs=32, span_max=4.0, health_sink=sink)
     monkeypatch.setattr(_proc_room, "MIN_REACHABLE_CELLS", 0)
-    before = _run(num_envs=32, span_max=4.0, max_span_sum=5.0)
+    before = _run(num_envs=32, span_max=4.0)
     assert sink["envs"] == 32 and sink["ladder_passes"] > 0 and sink["spawn_count_min"] > 0
     for name, pieces in (("furniture", FURNITURE), ("clutter", CLUTTER), ("columns", COLUMNS)):
         placed, left = int(_standing(before, pieces).sum()), int(_standing(env, pieces).sum())

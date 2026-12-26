@@ -722,8 +722,10 @@ def d555_camera_mount_local_quat(
     return quat_mul(quat_inv(mount_quat), nominal_quat.expand_as(mount_quat))
 
 
-# How far a rendered camera stands to one side of its sampled angle, about the housing's vertical, in radians: far under
-# the mount band and one depth cell, far over what float32 resolves in a quaternion.
+# Only there to make each camera write a new value. A reset has to write every camera, or the pictures of the robots
+# that drive on go stale, and USD ignores a write of the value it already holds. So each camera stands this many radians
+# to one side of its sampled angle, and changes sides at every write; nothing adds up. It models nothing of the real
+# camera: it is far under the mount band and one depth cell, and far over what float32 resolves in a quaternion.
 _D555_CAMERA_SWAY_RAD = 5.0e-5
 
 
@@ -771,9 +773,7 @@ def jitter_d555_camera_prim_pose(
     # A USD write to some of the cameras leaves the others, in that step's
     # picture, where they were in the last step without one: the robots that
     # drive on would see an old view. So the cameras of all environments are
-    # written. USD drops a write of the value it holds, so they stand a hair to
-    # one side of their sampled angles and change sides at every write: each
-    # value is new, and nothing adds up over the resets.
+    # written, and the change of side makes each value new to USD.
     camera._mount_sway_rad = -getattr(camera, "_mount_sway_rad", _D555_CAMERA_SWAY_RAD)
     sway = quat_from_euler_xyz(*mount_quat.new_tensor([[0.0], [0.0], [camera._mount_sway_rad]]))
     local_quat = d555_camera_mount_local_quat(mount_quat, quat_mul(sway, nominal))

@@ -27,7 +27,7 @@ in this repository.
    **Do not add `--decimation 4 --render-interval 4`:** depth starves to ~0.3 Hz sim.
 
    **Match the task to the policy's training scene.** `ProcRoom-v0` builds the room
-   (2.7 m walls, a ceiling on most episodes, household furniture at the walls, in the corners and
+   (2.9 m walls, a ceiling on most episodes, household furniture at the walls, in the corners and
    mid-room, one tall column, clutter) the depth-subgoal policies train in. A map made in another
    scene is not interchangeable.
 

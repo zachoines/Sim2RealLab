@@ -83,6 +83,7 @@ from .strafer_env_cfg import (
     StraferSceneCfg_ProcRoom,
     StraferSceneCfg_ProcRoom_NoCam,
     StraferSceneCfg_ProcRoomPerception,
+    SurroundingsCfg,
     TerminationsCfg,
     TerminationsCfg_ProcRoom,
     TerminationsCfg_ProcRoom_Subgoal,
@@ -489,6 +490,8 @@ class _ComposedStraferNavEnvCfg(base._BaseStraferNavEnvCfg):
 
         # --- Managers (select shared building blocks) ---
         self.observations = _OBS_BY_REALISM_PROFILE[(level, profile)]()
+        if kind == "procroom" and sensors.normalized() == ("depth_policy",):  # the stack that trains, not a bridge's
+            self.observations.surroundings = SurroundingsCfg()
         self.actions = _ACTIONS_BY_REALISM[level]()
         try:
             self.events = _EVENTS_BY_SOURCE_REALISM[(kind, level)]()

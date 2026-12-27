@@ -12,6 +12,9 @@ No Kit, no GPU needed. Run with the pure-Python lab tests.
 """
 from __future__ import annotations
 
+import ast
+import dataclasses
+import inspect
 import math
 from types import SimpleNamespace
 
@@ -20,9 +23,10 @@ import pytest
 import torch
 import warp as wp
 
+import eval_cadence_emulation
 from isaaclab.managers import ObservationGroupCfg, ObservationManager, ObservationTermCfg
 from isaaclab.utils.math import quat_apply, quat_from_euler_xyz, quat_mul
-from strafer_lab.tasks.navigation import strafer_env_cfg as _env_cfg
+from strafer_lab.tasks.navigation import composed_env_cfg, strafer_env_cfg as _env_cfg
 from strafer_lab.tasks.navigation.d555_cfg import D555_CAMERA_ROT_ROS
 from strafer_lab.tasks.navigation.mdp import surroundings
 from strafer_lab.tasks.navigation.mdp.proc_room import (
@@ -414,9 +418,8 @@ def test_the_term_judges_each_frame_from_where_it_was_rendered():
     torch.manual_seed(2)
     noise = get_depth_noise(ROBUST_TRAINING_CONTRACT).replace(
         height=1, width=9, disparity_noise_px=0.0, disparity_noise_px_range=None, hole_probability=0.0, max_range=1e3)
-    policy, truth = ObservationGroupCfg(enable_corruption=True), ObservationGroupCfg()
+    policy, truth = ObservationGroupCfg(enable_corruption=True), _env_cfg.SurroundingsCfg()
     policy.depth_image = ObservationTermCfg(func=lambda env: env.picture, noise=noise)
-    truth.surroundings = ObservationTermCfg(func=surroundings.SurroundingsTruth)
 
     env = SimpleNamespace(num_envs=4, device="cpu", scene=_Scene(room_primitives=_Collection(), ceiling=_Collection()))
     env.sim = SimpleNamespace(is_playing=lambda: True)
@@ -458,3 +461,31 @@ def test_the_term_judges_each_frame_from_where_it_was_rendered():
     since = torch.stack(since)
     assert torch.stack(late).max() >= 2, "the pictures come late"
     assert (since == 0).any() and (since > 0).any() and (since == -1).any()
+
+
+def test_the_truth_rides_every_composition_that_trains_on_depth():
+    """After the policy's group, whose frame it judges, on the configuration as it is built. No other composition
+    carries it: the others have no such room, no picture to judge, or, on the bridge, no training."""
+    carry, others = [], []
+    for name in sorted(n for n in dir(composed_env_cfg) if n.startswith("StraferNavCfg_")):
+        cls = getattr(composed_env_cfg, name)
+        kind = next(f.default_factory().kind for f in dataclasses.fields(cls) if f.name == "scene_source")
+        if kind == "infinigen":
+            continue  # reads the scene corpus at construction; composed by the same root
+        cfg = cls()
+        groups = list(cfg.observations.__dict__)
+        wanted = name.startswith("StraferNavCfg_RLDepth")
+        assert groups == ["policy", "critic"] + ["surroundings"] * wanted, name
+        (carry if wanted else others).append(name)
+    assert len(carry) == 8 and {"StraferNavCfg_BridgeAutonomy_ProcRoom", "StraferNavCfg_RLNoCam"} <= set(others)
+
+
+def test_an_evaluation_without_corruption_leaves_the_truth_out():
+    """The manager then drops the depth term's noise model, and the truth's first reset would ask it for its frame."""
+    main = ast.parse(inspect.getsource(eval_cadence_emulation.main))
+    block, = (node for node in ast.walk(main)
+              if isinstance(node, ast.If) and ast.unparse(node.test) == "args.disable_obs_corruption")
+    for name in sorted(n for n in dir(composed_env_cfg) if n.startswith("StraferNavCfg_RL")):
+        cfg = getattr(composed_env_cfg, name)()
+        exec(compile(ast.Module(block.body, []), "<main>", "exec"), {"env_cfg": cfg})
+        assert not cfg.observations.policy.enable_corruption and cfg.observations.surroundings is None, name

@@ -148,18 +148,23 @@ class TestWithinBudgetPassthrough:
     deliver the command.
     """
 
-    def test_scalar_below_cap_unchanged(self):
-        vx, vy, omega = l1_clamp_twist(
-            0.3, 0.4, 1.0,
+    BELOW = [
+        (0.3, 0.4, 1.0),
+        (-0.2, 0.1, -0.5),
+        (0.57 * _SIM_LIN_CAP, -0.4 * _SIM_LIN_CAP, -0.97 * _SIM_ANG_CAP),  # 0.97 of either cap
+    ]
+
+    @pytest.mark.parametrize("twist", BELOW)
+    def test_scalar_below_cap_unchanged(self, twist):
+        out = l1_clamp_twist(
+            *twist,
             vel_cap_linear_m_s=_SIM_LIN_CAP,
             vel_cap_angular_rad_s=_SIM_ANG_CAP,
         )
-        assert (vx, vy, omega) == (0.3, 0.4, 1.0)
+        assert out == twist
 
     def test_batched_below_cap_unchanged(self):
-        body = torch.tensor(
-            [[0.3, 0.4, 1.0], [-0.2, 0.1, -0.5]], dtype=torch.float32
-        )
+        body = torch.tensor(self.BELOW, dtype=torch.float32)
         out = l1_clamp_twist_batched(
             body,
             vel_cap_linear_m_s=_SIM_LIN_CAP,
@@ -303,7 +308,6 @@ class TestPostClampWheelCap:
     ``MecanumWheelAction.process_actions`` remains a necessary safety
     net for the omega contribution: with both subsystems at cap,
     ``|(vx + vy + K*omega) / r|`` can reach ``2 * MAX_WHEEL_ANGULAR_VEL``.
-    The clamp doesn't replace that downstream clip.
     """
 
     @pytest.mark.parametrize(
@@ -356,37 +360,15 @@ class TestPostClampWheelCap:
         )
         assert np.all(np.abs(wheel_vels) <= MAX_WHEEL_ANGULAR_VEL + 1e-9)
 
-    @pytest.mark.parametrize(
-        "vx_in,vy_in,omega_in",
-        [
-            (_SIM_LIN_CAP, _SIM_LIN_CAP, _SIM_ANG_CAP),
-            (2.0 * _SIM_LIN_CAP, 2.0 * _SIM_LIN_CAP, 2.0 * _SIM_ANG_CAP),
-        ],
-    )
-    def test_full_pipeline_wheel_cap_under_combined_overdrive(
-        self, vx_in, vy_in, omega_in
-    ):
-        """Combined (vx, vy, omega) over-budget commands need both the
-        L1 stage AND the downstream per-wheel clip to stay within the
-        motor cap. This mirrors the sequence in
-        ``MecanumWheelAction.process_actions``: L1 first (heading- and
-        curve-preserving), per-wheel clip second (safety net).
-        """
-        vx, vy, omega = l1_clamp_twist(
-            vx_in, vy_in, omega_in,
+    def test_a_twist_at_both_full_caps_still_exceeds_the_wheels(self):
+        """Why the per-wheel ``torch.clamp`` stays after the clamp."""
+        twist = l1_clamp_twist(
+            _SIM_LIN_CAP, 0.0, _SIM_ANG_CAP,
             vel_cap_linear_m_s=_SIM_LIN_CAP,
             vel_cap_angular_rad_s=_SIM_ANG_CAP,
         )
-        wheel_vels = KINEMATIC_MATRIX @ np.array(
-            [vx, vy, omega], dtype=np.float64
-        )
-        # Per-wheel clip — the safety net the L1 stage doesn't replace.
-        wheel_vels_clamped = np.clip(
-            wheel_vels, -MAX_WHEEL_ANGULAR_VEL, MAX_WHEEL_ANGULAR_VEL
-        )
-        assert np.all(
-            np.abs(wheel_vels_clamped) <= MAX_WHEEL_ANGULAR_VEL + 1e-9
-        )
+        wheel_vels = KINEMATIC_MATRIX @ np.array(twist, dtype=np.float64)
+        assert np.abs(wheel_vels).max() == pytest.approx(2.0 * MAX_WHEEL_ANGULAR_VEL)
 
 
 # -----------------------------------------------------------------------------
@@ -442,13 +424,19 @@ class TestBatchedShapeAndDtype:
         torch.testing.assert_close(out, body)
         assert not torch.isnan(out).any()
 
-    @pytest.mark.parametrize("twist", [(0.0, 0.0, 0.0), (0.5, -0.2, 1.0)])
-    @pytest.mark.parametrize("lin_cap,ang_cap", [(0.0, 1.0), (1.0, 0.0), (0.0, 0.0)])
-    def test_a_zero_cap_stops_the_robot(self, twist, lin_cap, ang_cap):
+    @pytest.mark.parametrize("twist,lin_cap,ang_cap,moves", [
+        ((0.0, 0.0, 0.0), 0.0, 0.0, False),
+        ((0.5, -0.2, 1.0), 0.0, 1.0, False),
+        ((0.5, -0.2, 1.0), 1.0, 0.0, False),
+        ((0.5, -0.2, 0.0), 1.0, 0.0, True),
+        ((0.0, 0.0, 1.0), 0.0, 1.0, True),
+    ])
+    def test_a_zero_cap_stops_what_uses_its_axis(self, twist, lin_cap, ang_cap, moves):
         """The deployment node's caps are parameters, so one may be zero:
-        a whole twist slowed to it is a stop, not a division by zero.
+        a stop for every twist that uses its axis, no division by zero, and
+        no effect on the others.
         """
         caps = dict(vel_cap_linear_m_s=lin_cap, vel_cap_angular_rad_s=ang_cap)
-        assert l1_clamp_twist(*twist, **caps) == (0.0, 0.0, 0.0)
-        out = l1_clamp_twist_batched(torch.tensor([twist]), **caps)
-        assert torch.equal(out, torch.zeros(1, 3))
+        want = twist if moves else (0.0, 0.0, 0.0)
+        assert l1_clamp_twist(*twist, **caps) == want
+        assert torch.equal(l1_clamp_twist_batched(torch.tensor([twist]), **caps), torch.tensor([want]))

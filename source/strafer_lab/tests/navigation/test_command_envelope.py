@@ -16,7 +16,9 @@ import numpy as np
 import pytest
 import torch
 
+from strafer_shared.constants import NAV_ANGULAR_VEL, NAV_LINEAR_VEL
 from strafer_shared.mecanum_kinematics import l1_clamp_twist, l1_clamp_twist_batched
+from strafer_shared.policy_interface import interpret_action
 
 N = 64
 
@@ -117,6 +119,20 @@ def test_a_pinned_half_scale_is_the_deploy_cap():
     assert torch.allclose(_body(term)[:, :2].abs().sum(-1), torch.full((N,), 0.7841), atol=5e-4)
     term.process_actions(torch.tensor([[0.0, 0.0, 1.0]]).repeat(N, 1))
     assert torch.allclose(_body(term)[:, 2].abs(), torch.full((N,), 2.0933), atol=5e-4)
+
+
+def test_the_node_and_the_term_agree_on_actions_beyond_one():
+    """A Gaussian policy's mean is not bounded. Cut on one side only, it would enlarge the divisor of the one factor
+    there, and the robot would drive slower than in training."""
+    term = _term((0.5, 0.5))
+    actions = np.random.default_rng(0).uniform(-3, 3, (N, 3))
+    actions[0] = (0.5, 0.0, 3.0)
+    term.process_actions(torch.from_numpy(actions).float())
+    node = [
+        l1_clamp_twist(*interpret_action(a), vel_cap_linear_m_s=NAV_LINEAR_VEL, vel_cap_angular_rad_s=NAV_ANGULAR_VEL)
+        for a in actions
+    ]
+    assert np.allclose(_body(term).numpy(), node, atol=5e-4)
 
 
 def test_the_envelope_tightens_only_the_cap():

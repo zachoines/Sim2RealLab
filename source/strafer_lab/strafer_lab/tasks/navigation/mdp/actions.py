@@ -443,14 +443,14 @@ class MecanumWheelAction(ActionTerm):
         # [vx, vy, omega] in [m/s, m/s, rad/s]
         body_velocities = clamped_actions * self._velocity_scale
 
-        # The deployment node applies the same clamp before /cmd_vel. The
-        # chassis cannot deliver max-forward + max-strafe + max-turn
-        # together (per-wheel motor cap), so one factor slows the whole
-        # twist to within both caps. A limit on (vx, vy) alone would leave
-        # the robot turning tighter than the policy asked. The per-wheel
-        # torch.clamp below stays as the motor's own limit: a twist at both
-        # full caps still exceeds it, and there it saturates each wheel on
-        # its own and distorts the heading and the curve.
+        # One factor slows the whole twist to within both caps, as on the
+        # deployment node before /cmd_vel: a limit on (vx, vy) alone would
+        # leave the robot turning tighter than the policy asked. The
+        # per-wheel torch.clamp below stays as the motor's own limit. It
+        # cuts single wheels and so bends the curve, as soon as the clamped
+        # twist's shares of the two full caps add up to more than one, for
+        # example 60 % of each. With caps at half of the full ones or less
+        # that never happens.
         if self._speed_scale_range is None:
             cap_linear, cap_angular = self._max_linear_vel, self._max_angular_vel
         else:

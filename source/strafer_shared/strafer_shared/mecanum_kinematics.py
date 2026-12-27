@@ -155,10 +155,10 @@ def l1_clamp_twist_batched(
     """
     import torch  # local import keeps torch optional at module load
 
-    tiny = torch.finfo(body_velocities.dtype).tiny  # a zero twist under a zero cap must not give 0 / 0
-    l1 = body_velocities[..., :2].abs().sum(-1).clamp(min=tiny)
-    turn = body_velocities[..., 2].abs().clamp(min=tiny)
-    scale = torch.minimum(vel_cap_linear_m_s / l1, vel_cap_angular_rad_s / turn).clamp(max=1.0)
+    l1 = body_velocities[..., :2].abs().sum(-1)
+    turn = body_velocities[..., 2].abs()
+    scale = torch.where(l1 > vel_cap_linear_m_s, vel_cap_linear_m_s / l1, 1.0)
+    scale = torch.where(turn > vel_cap_angular_rad_s, torch.minimum(scale, vel_cap_angular_rad_s / turn), scale)
     return body_velocities * scale.unsqueeze(-1)
 
 

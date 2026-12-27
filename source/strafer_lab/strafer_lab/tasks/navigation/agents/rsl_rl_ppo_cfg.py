@@ -34,9 +34,11 @@ class SurroundingsPpoCfg(RslRlPpoAlgorithmCfg):
 
     distances_weight: float = 1.0
     """How much the loss that teaches the recurrent unit counts beside PPO's. With less the unit learns slower. More
-    takes from what the reward teaches, since the two share ``max_grad_norm``, and an untrained policy's gradient is
-    small: the log's ``distances_gradient`` should stay under about half of that limit, and under a third of its
-    ``distances_gradient_policy`` once the policy drives."""
+    takes from what the reward teaches, since the two share ``max_grad_norm``. Two bounds hold it, on the recurrent
+    unit, where the log measures both gradients. Once the policy drives, ``distances_gradient`` stays under a third of
+    ``distances_gradient_policy``. Untrained, the policy's is near zero and no measure, so ``distances_gradient`` stays
+    under 0.25: the loss also teaches the depth encoder's projection, its gradient on the whole actor is about 2.5
+    times that on the unit, and by 0.25 it fills ``max_grad_norm`` alone."""
 
 
 # =============================================================================

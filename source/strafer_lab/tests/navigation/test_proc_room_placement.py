@@ -11,6 +11,7 @@ No Kit / GPU. Run with the pure-Python lab tests.
 from __future__ import annotations
 
 import hashlib
+from itertools import chain, product, repeat
 from types import SimpleNamespace
 
 import pytest
@@ -93,8 +94,46 @@ def test_a_level_brings_its_pieces_and_one_column(level, furniture, clutter):
 
 def test_a_side_that_no_wall_can_close_builds_no_room():
     """Of the walls that can be 2.5 m long there are two, for the two stretches beside a door."""
-    with pytest.raises(StopIteration):
+    with pytest.raises(ValueError, match=r"no wall left .* 2\.500 m"):
         _run(num_envs=1, span_max=4.0, max_span_sum=5.0)
+
+
+class _Door:
+    """A room's random stream where no piece is drawn: the door's side, place and width, the last two as shares."""
+
+    def __init__(self, side, place, width):
+        self.side, self.place, self.width = side, place, width
+
+    def randrange(self, sides):
+        return self.side
+
+    def random(self):
+        return self.place
+
+    def uniform(self, low, high):
+        return low + self.width * (high - low)
+
+
+def test_a_wall_is_left_for_every_stretch(monkeypatch):
+    """Doors on every side, at every place and of every width, the ends included, in rooms of the least, the largest and
+    the capped spans. With one wall less of any length some stretch would have none."""
+    params = _env_cfg._GENERATE_PROC_ROOM.params
+    least, most, cap = 4.0, params["span_max"], params["max_span_sum"]
+    spans = [(least, least), (least, most), (most, least), (most, cap - most), (cap - most, most), (cap / 2, cap / 2)]
+    cases = list(product(spans, range(4), [k / 20 for k in range(21)], [k / 4 for k in range(5)]))
+    for pieces in ("FURNITURE", "COLUMNS", "CLUTTER"):
+        monkeypatch.setattr(_proc_room, pieces, [])
+    for start in range(0, len(cases), 96):
+        batch = cases[start:start + 96]
+        asked = torch.tensor([span for span, *_ in batch])
+        shares = chain(((asked - least) / (most - least)).unbind(1), repeat(torch.zeros(len(batch))))
+        doors = iter([_Door(*door) for _, *door in batch])
+        monkeypatch.setattr(torch, "rand", lambda *_, shares=shares, **__: next(shares))
+        monkeypatch.setattr(_proc_room, "random", SimpleNamespace(Random=lambda _, doors=doors: next(doors)))
+        env = _run(num_envs=len(batch))
+        assert (_standing(env, WALLS) == 5).all()
+        centers = env.scene["room_primitives"].body_poses[..., :2].abs() * env._proc_room_active_mask[..., None]
+        assert torch.allclose(2.0 * centers.amax(1), asked, atol=1e-5), "the rooms are not of the spans asked for"
 
 
 # ---------------------------------------------------------------------------

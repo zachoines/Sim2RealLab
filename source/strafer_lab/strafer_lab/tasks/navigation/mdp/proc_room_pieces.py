@@ -294,9 +294,10 @@ def conifer(name: str, crowns: tuple[float, ...], height: Range) -> Piece:
 # has to stand mid-room, and plain boxes have to stay the minority. The largest kinds come less often, so that the floor
 # stays open.
 
-# Each stretch of wall takes the first one left that can be so long. There are as many of a length as the three whole
-# sides, of 4 to 7.5 m, and the two stretches beside the door, of at least 0.25 m each and 2 m together, can need at
-# once. A wall stands around the room, not at a place in it, and reaches the highest ceiling, so that no slit shows.
+# Each stretch of wall takes the first one left that can be so long: 0.24 to 0.475 m, 0.475 to 0.95, 0.95 to 1.9 (two),
+# 1.9 to 3.8 (two) or 3.8 to 7.6 (four). The three whole sides, of 4 to 7.5 m, and the two stretches beside the door, of
+# at least 0.25 m each and 2 m together, never need more. A wall stands around the room, not at a place in it, and
+# reaches the highest ceiling, so that no slit shows.
 WALLS = [
     block(f"wall_panel_{i}", (0.75, 0.75, 0.75), width=(half, 2.0 * half), depth=0.15, height=(2.9, 2.9), places={})
     for i, half in enumerate((0.2375, 0.475, 0.95, 0.95, 1.9, 1.9, 3.8, 3.8, 3.8, 3.8))

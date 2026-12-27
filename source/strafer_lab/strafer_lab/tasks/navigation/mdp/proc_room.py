@@ -493,7 +493,8 @@ def generate_proc_room(
         env_ids: Indices of environments to regenerate rooms for.
         door_width_max: Upper bound of the doorway width sampler ``U[0.8, x]``.
         span_max: Upper bound of the per-axis room span sampler ``U[4.0, x]``.
-        max_span_sum: Cap on ``room_w + room_h``, above which both shrink equally.
+        max_span_sum: Cap on ``room_w + room_h``, above which both shrink equally. It keeps the rooms at their sizes;
+            the walls would close larger ones.
         p_ceil: Per-episode probability the room has a ceiling.
         ceiling_height_range: Per-episode ceiling height sampler ``U[lo, hi]``.
         health_sink: When given, a dict the generator fills with this call's
@@ -550,8 +551,11 @@ def generate_proc_room(
                     (door_center + door_width / 2, wall_length - door_center - door_width / 2),
                 ]
             for start, length in stretches:
-                # Raises where none left can be so long: any other would leave a gap or reach past the stretch's ends.
-                wall = next(wall for wall in walls if wall.forms[0].size[0][0] <= length <= wall.forms[0].size[0][1])
+                # A wall that cannot be so long would leave a gap, or reach past a corner or into the door.
+                fits = [wall for wall in walls if wall.forms[0].size[0][0] <= length <= wall.forms[0].size[0][1]]
+                if not fits:
+                    raise ValueError(f"no wall left in WALLS can close a stretch of {length:.3f} m")
+                wall = fits[0]
                 walls.remove(wall)
                 size = (length, *wall.forms[0].parts[0].size[1:])
                 if is_horiz:

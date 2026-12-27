@@ -146,6 +146,13 @@ def test_the_shipped_depth_config_builds_defm(requested_encoders):
     assert requested_encoders == ["defm", "defm"]
 
 
+def test_the_shipped_depth_config_teaches_the_distances_around_the_robot(requested_encoders):
+    """With a weight, and the head at the networks' learning rate."""
+    alg = OnPolicyRunner(_depth_env(), _runner_dict(_agent_cfg(DEPTH_ENV)), log_dir=None, device="cpu").alg
+    assert alg.symmetry["distances"].weight > 0
+    assert len(alg.optimizer.param_groups) == 2 and len({group["lr"] for group in alg.optimizer.param_groups}) == 1
+
+
 def test_depth_encoder_is_refused_by_a_config_without_a_depth_model():
     agent_dict = _runner_dict(_agent_cfg(NOCAM_ENV))
     before = copy.deepcopy(agent_dict)

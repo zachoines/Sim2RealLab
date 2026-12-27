@@ -171,10 +171,10 @@ class StraferDepthRNNModel(RNNModel):
         # Step 3: Normalize
         encoded = self.obs_normalizer(encoded)
 
-        # Step 4: RNN
-        encoded = self.rnn(encoded, masks, hidden_state).squeeze(0)
+        # Step 4: RNN. Its output is kept for a training loss that teaches it.
+        self.rnn_output = self.rnn(encoded, masks, hidden_state).squeeze(0)
 
-        return encoded
+        return self.rnn_output
 
     # -- Override normalization update ----------------------------------------
 

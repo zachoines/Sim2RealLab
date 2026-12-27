@@ -106,20 +106,20 @@ def _hash(obj):
 # training distribution did change — and it is why the layout golden below
 # exists: it is the half a deployed checkpoint depends on, and it must not move.
 _CONTRACT_GOLDENS = {
-    "RLDepth_Real": "391229be86e5e5bd06dde0ce72dfe02be08554b5e2f2ecf896f3cd303164c83e",
-    "RLDepth_Robust": "7e5625b757556bd831f6a0ffc2816ea1f773606cade7bb8148118c8cea9df00e",
+    "RLDepth_Real": "c999d38c9997b6a3de0e60b5961856f04c1597cdf023415d7a2220c49e7acee7",
+    "RLDepth_Robust": "8c3c95b9d5fa5f23f8e862573d78f46bcb31946d899f274b99ad553bf2b36845",
     "RLNoCam": "147056adc4ff5a4c6737a74a705d1e98ee97d5ddc5ef16148ee3d6059bd93496",
-    "RLDepth_Real_PLAY": "1d614b5ca6195f9d886a5edac8c58e5721fe7e71c5cdeeed8d44ae19f635db39",
-    "RLDepth_Robust_PLAY": "01fcd8c699faa226655e787a98fb5af33cd094de405b7507acbaf66d379209bb",
+    "RLDepth_Real_PLAY": "9991e02fb53dc002674a4b64aa26282d3f1874aab3e7d87b0cf4274a110af807",
+    "RLDepth_Robust_PLAY": "b5de1a80b7a1be61ed17d344ec3229316f53e55671b9089764cc7fa559da7f1c",
     "RLNoCam_PLAY": "6e5226cde59544197fd40a58470ff3db957c4d1d4fc40ad9556cc922975a682c",
     "RLNoCamSubgoal_Real": "ed2c7503bce5b395de1dfc70bd7b21d89b9ac714039fc7205b61c674155ad6f1",
     "RLNoCamSubgoal_Robust": "ff2b25b1cbc79de38d74933a6711f0a4b109e6d40430cc66815a75bcaad4fa25",
     "RLNoCamSubgoal_Real_PLAY": "4baa5bfe3eaad3edd8321b7491f290fe957ad2ee6e099bbb0fde73238edaa72d",
     "RLNoCamSubgoal_Robust_PLAY": "b7fe3c6c80e6c90d4d801fd43c9b48ba8aec6530f6b4e69f760ee9899a08adbc",
-    "RLDepthSubgoal_Real": "50a30fc58eb55aa54bbca025932f709fc52e4ce2d402470b548a61895a79c825",
-    "RLDepthSubgoal_Robust": "158ea3f0eaab923d27018ded64b2805c2db31a1de388848f8b2fc480c80c6dbb",
-    "RLDepthSubgoal_Real_PLAY": "921bb1b1358e79e5fae9d919e8adfdc69288e78efbb8c785ad24441c0db18f2e",
-    "RLDepthSubgoal_Robust_PLAY": "8cfbf4f70dfbce069b328b30f985c7755a9ce5f58b079468daa2bbda930ae415",
+    "RLDepthSubgoal_Real": "afbb17d4ef0650b682411b9ecb043e438ba59b8a981543dd9ccd6a426c3dfbc5",
+    "RLDepthSubgoal_Robust": "4a60efb257a558c9967bcc5c28024a2f46415cd181471d1fe8b5a6bcdc952a42",
+    "RLDepthSubgoal_Real_PLAY": "d37f03f15777f034b7552f4017718c106875e688646a1c812f708ae959e86fda",
+    "RLDepthSubgoal_Robust_PLAY": "570be4fdf7361921940e489bb3dd9abeb5408fb024b7b6fead1342edc2f263a2",
 }
 
 # Frozen signature (slot name set + spawn sizes) of the room's palette.
@@ -127,10 +127,10 @@ _CONTRACT_GOLDENS = {
 _PALETTE_GOLDEN = "6300214f85c14f8663242c646df521df6e466bc2c010ecd4ac6d3c335e3a21ea"
 
 # The realistic tier's depth observation, as a checkpoint consumes it, hashed
-# on RLDepth_Real. This walks both observation groups, so a privileged-group
+# on RLDepth_Real. This walks every observation group, so a privileged-group
 # change moves it; the policy half is pinned separately by the layout golden
 # below.
-_DEPTH_OBS_GOLDEN = "7099f1119f826a650cb9dd8db9dadbfa3fa59dd427c54526ccf740ecc19f97f5"
+_DEPTH_OBS_GOLDEN = "ca25b0f588a7c2327143f8c1aa77cc56abcf0ece18a17d4c7ae5e1660d01e64b"
 
 # The policy tensor's *layout* — terms, order, params and scales, with every
 # noise model dropped. This is the half of the observation contract a deployed
@@ -428,13 +428,15 @@ def test_every_procroom_task_builds_the_same_room():
 
 
 def test_the_room_never_reaches_the_observation():
-    """The room changes the world, not the observation: every RL
+    """The room changes the world, not what a network observes: every RL
     variant observes exactly its realism tier's building block for its sensor
-    profile (the realistic depth block is itself the frozen depth golden
-    above)."""
+    profile (the realistic depth block is itself part of the frozen depth
+    golden above). The one group beside it tells a loss in training what
+    stands around the robot, and no network reads it."""
     for name in sorted(_COMPOSED_RL):
         cfg = _COMPOSED_RL[name]()
         block = composed._OBS_BY_REALISM_PROFILE[(cfg.realism.level, cfg.sensors.obs_profile())]()
+        vars(cfg.observations).pop("surroundings", None)
         assert _hash(_canon(cfg.observations)) == _hash(_canon(block)), (
             f"{name}'s observations differ from its tier's building block"
         )

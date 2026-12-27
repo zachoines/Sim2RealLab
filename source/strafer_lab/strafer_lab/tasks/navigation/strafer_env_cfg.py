@@ -900,6 +900,18 @@ class ObsCfg_NoCam_Robust:
         mdp.pair_wheel_reading(self.policy)
 
 
+@configclass
+class SurroundingsCfg(ObsGroup):
+    """What stands around the robot, told by the simulator for a loss in training: no network takes it as an input. It
+    has to follow the policy's group, whose depth frame it judges."""
+
+    truth = ObsTerm(func=mdp.SurroundingsTruth)
+
+    def __post_init__(self):
+        self.enable_corruption = False
+        self.concatenate_terms = True
+
+
 # =============================================================================
 # Shared MDP Components
 # =============================================================================

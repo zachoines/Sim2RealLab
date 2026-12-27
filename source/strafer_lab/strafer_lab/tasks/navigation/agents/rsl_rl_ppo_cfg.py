@@ -4,7 +4,8 @@ Three config tiers:
   - STRAFER_PPO_RUNNER_CFG: Standard MLP for NoCam variants (fast iteration)
   - STRAFER_PPO_RECURRENT_RUNNER_CFG: GRU actor-critic for the NoCam
     rolling-subgoal task (corner anticipation)
-  - STRAFER_PPO_DEPTH_RUNNER_CFG: CNN-MLP hybrid for Depth variants
+  - STRAFER_PPO_DEPTH_RUNNER_CFG: CNN-MLP hybrid for Depth variants, with a loss
+    that teaches the GRU the distances around the robot
 
 All use asymmetric actor-critic: the actor sees noisy policy observations
 while the critic additionally receives privileged ground truth state.
@@ -15,6 +16,7 @@ controller. ``desired_kl`` is a required field on ``RslRlPpoAlgorithmCfg`` and
 is read only under ``schedule="adaptive"`` — its value is inert here.
 """
 
+from isaaclab.utils.configclass import configclass
 from isaaclab_rl.rsl_rl import (
     RslRlOnPolicyRunnerCfg,
     RslRlMLPModelCfg,
@@ -24,6 +26,19 @@ from isaaclab_rl.rsl_rl import (
 
 from .distributions import BetaDistributionCfg
 from .depth_rnn_model import StraferDepthRNNModelCfg
+
+
+@configclass
+class SurroundingsPpoCfg(RslRlPpoAlgorithmCfg):
+    class_name: str = "strafer_lab.tasks.navigation.agents.surroundings_ppo:SurroundingsPPO"
+
+    distances_weight: float = 1.0
+    """How much the loss that teaches the recurrent unit counts beside PPO's. With less the unit learns slower. More
+    takes from what the reward teaches, since the two share ``max_grad_norm``. Two bounds hold it, on the recurrent
+    unit, where the log measures both gradients. Once the policy drives, ``distances_gradient`` stays under a third of
+    ``distances_gradient_policy``. Untrained, the policy's is near zero and no measure, so ``distances_gradient`` stays
+    under 0.25: the loss also teaches the depth encoder's projection, its gradient on the whole actor is about 2.5
+    times that on the unit, and by 0.25 it fills ``max_grad_norm`` alone."""
 
 
 # =============================================================================
@@ -179,7 +194,7 @@ STRAFER_PPO_DEPTH_RUNNER_CFG = RslRlOnPolicyRunnerCfg(
         defm_model_name="efficientnet_b0",
         depth_embedding_dim=128,
     ),
-    algorithm=RslRlPpoAlgorithmCfg(
+    algorithm=SurroundingsPpoCfg(
         value_loss_coef=1.0,
         use_clipped_value_loss=True,
         clip_param=0.2,

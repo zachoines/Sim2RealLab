@@ -26,6 +26,7 @@ CHASSIS_LENGTH = 0.432  # meters (432mm frame length)
 CHASSIS_WIDTH = 0.360  # meters (360mm frame width)
 CHASSIS_HEIGHT = 0.040  # meters (~40mm tall aluminum channel)
 CHASSIS_GROUND_CLEARANCE = 0.024  # meters (24mm, bottom of frame to floor)
+CHASSIS_COLLIDER_TOP = 0.240  # meters (floor to the top of the support rails: the robot asset's collision_box)
 
 # Camera housing dimensions (Intel RealSense D555)
 CAMERA_LENGTH = 0.025  # meters (depth)

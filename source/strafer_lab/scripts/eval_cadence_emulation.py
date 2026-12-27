@@ -1510,6 +1510,8 @@ def main() -> None:
         env_cfg.episode_length_s = args.episode_length_s
     if args.disable_obs_corruption:
         env_cfg.observations.policy.enable_corruption = False
+        # The truth judges the frame that the depth term's noise model hands out, and there is none now
+        env_cfg.observations.surroundings = None
         # The depth term's sensor function runs inside the term, outside the corruption switch,
         # so its event is dropped too.
         if hasattr(env_cfg.events, "randomize_d555_sensor"):

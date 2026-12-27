@@ -618,6 +618,12 @@ class DepthNoiseModel(OutageAware, NoiseModel):
         self._latency_steps_range = self.cfg.latency_steps_range
         self._repeat = _DeliveredRepeat(num_envs, device)
 
+        # A training term may ask from where the policy's frame was rendered. ``rendered_from`` gives the camera's pose
+        # (N, 7) for the frame of this call and is set before the first one. The pose rides behind the frame's pixels,
+        # so whatever repeats or delays a frame does the same to its pose, which comes out in ``delivered_from``.
+        self.rendered_from = None
+        self.delivered_from = None
+
         # Drawn last, after every other per-env parameter above has taken its
         # own draw, so adding the band does not move theirs. A band pinned to
         # one value then reproduces the fixed path from the same seed.
@@ -780,6 +786,10 @@ class DepthNoiseModel(OutageAware, NoiseModel):
         near = self.cfg.min_range if self.cfg.too_close_fill == "near" else max_range
         noisy_data = torch.where(too_close, torch.full_like(noisy_data, near), noisy_data)
 
+        # After the last draw per pixel: those that follow are one per env, so the longer row moves none of them
+        if self.rendered_from is not None:
+            noisy_data = torch.cat([noisy_data, self.rendered_from()], dim=-1)
+
         # Frame drops (return previous frame)
         if self.cfg.frame_drop_prob > 0 and self._prev_frame is not None:
             drop = torch.rand(self._num_envs, device=self._device) < self.cfg.frame_drop_prob
@@ -820,6 +830,8 @@ class DepthNoiseModel(OutageAware, NoiseModel):
         if self._outage is not None:
             noisy_data = self._repeat(noisy_data, self._outage.stale("depth"))
 
+        if self.rendered_from is not None:
+            noisy_data, self.delivered_from = noisy_data[:, :-7], noisy_data[:, -7:]
         return noisy_data
 
 

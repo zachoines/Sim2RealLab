@@ -98,6 +98,18 @@ def test_the_clamp_applies_each_envs_scale():
     assert torch.allclose(_body(term)[:, 2].abs(), s * term._max_angular_vel, atol=1e-4)
 
 
+def test_a_command_over_its_envs_caps_keeps_its_curve():
+    """vx : vy : omega at the wheels is the ratio asked for. s stays at or under 0.5, where a twist at both caps leaves
+    the per-wheel limit slack."""
+    term = _term((0.255, 0.5))
+    for asked in ([0.9, -0.4, 0.5], [-0.3, 0.1, 0.9]):  # the linear cap binds, then the angular one
+        asked = torch.tensor([asked]).repeat(N, 1)
+        term.process_actions(asked)
+        factor = _body(term) / (asked * term._velocity_scale)
+        assert torch.allclose(factor, factor[:, :1].expand(-1, 3), atol=1e-4)
+        assert torch.all(factor < 1.0) and factor[:, 0].std() > 0.01
+
+
 def test_a_pinned_half_scale_is_the_deploy_cap():
     """s = 0.5 is the node's cap: 0.7841 m/s on |vx| + |vy| and 2.0933 rad/s on |omega|."""
     term = _term((0.5, 0.5))

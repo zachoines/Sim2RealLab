@@ -1,10 +1,11 @@
-"""Parity + correctness tests for the L1 body-frame velocity clamp.
+"""Parity + correctness tests for the body-frame twist clamp.
 
 The chassis cannot deliver max-forward + max-strafe simultaneously
 because each mecanum wheel has a single motor capped at
-``MAX_WHEEL_ANGULAR_VEL``. The Jetson inference node scales body-frame
-``(vx, vy)`` jointly under an L1 budget before publishing
-``/cmd_vel`` so the commanded heading is preserved. Sim's
+``MAX_WHEEL_ANGULAR_VEL``. The Jetson inference node slows the
+body-frame twist by one factor to within an L1 budget on ``(vx, vy)``
+and a cap on ``omega`` before publishing ``/cmd_vel``, so the
+commanded heading and curve are preserved. Sim's
 ``MecanumWheelAction.process_actions`` applies the same clamp at the
 same point in the action pipeline.
 
@@ -16,16 +17,16 @@ These tests pin three properties:
    (``l1_clamp_twist_batched`` — the sim call site) produce identical
    outputs to within float roundoff for the same ``(vx, vy, omega)``
    input. This anchors the one-source-of-truth claim.
-2. **Heading preservation.** Above-cap commands scale ``(vx, vy)``
-   jointly; ``atan2(vy, vx)`` is unchanged. Per-wheel clipping (which
+2. **Heading and curve preservation.** Above-cap commands scale
+   ``(vx, vy, omega)`` jointly; ``atan2(vy, vx)`` and the ratio of
+   turning to driving are unchanged. Per-wheel clipping (which
    sim's ``torch.clamp`` would do downstream without the L1 stage in
    front) would skew the heading; this test would catch a regression
    to that behavior.
-3. **Downstream wheel cap.** After the L1 clamp + inverse kinematics,
-   every wheel velocity is within ``MAX_WHEEL_ANGULAR_VEL`` (no
-   per-wheel saturation activates on the clamped output). This is
-   the contract the per-wheel ``torch.clamp`` below the L1 stage no
-   longer has to enforce by itself.
+3. **Downstream wheel cap.** After the clamp + inverse kinematics, a
+   command without turning keeps every wheel velocity within
+   ``MAX_WHEEL_ANGULAR_VEL``. One that also turns can still exceed it,
+   and the per-wheel ``torch.clamp`` after the kinematics stays for it.
 
 The tests do not launch Isaac Sim. The batched helper is exercised
 directly on CPU tensors; the action-term integration is verified at
@@ -153,9 +154,7 @@ class TestWithinBudgetPassthrough:
             vel_cap_linear_m_s=_SIM_LIN_CAP,
             vel_cap_angular_rad_s=_SIM_ANG_CAP,
         )
-        assert vx == pytest.approx(0.3)
-        assert vy == pytest.approx(0.4)
-        assert omega == pytest.approx(1.0)
+        assert (vx, vy, omega) == (0.3, 0.4, 1.0)
 
     def test_batched_below_cap_unchanged(self):
         body = torch.tensor(
@@ -166,7 +165,7 @@ class TestWithinBudgetPassthrough:
             vel_cap_linear_m_s=_SIM_LIN_CAP,
             vel_cap_angular_rad_s=_SIM_ANG_CAP,
         )
-        torch.testing.assert_close(out, body)
+        assert torch.equal(out, body)
 
     def test_at_cap_exactly_unchanged(self):
         """``|vx| + |vy| == cap`` is the boundary; the clamp must not
@@ -236,15 +235,54 @@ class TestHeadingPreservation:
             clamped_headings, original_headings, atol=1e-12, rtol=0
         )
 
-    def test_omega_clamps_independently_of_vx_vy(self):
-        vx, vy, omega = l1_clamp_twist(
-            0.3, 0.4, 10.0,
-            vel_cap_linear_m_s=_SIM_LIN_CAP,
-            vel_cap_angular_rad_s=_SIM_ANG_CAP,
+
+# -----------------------------------------------------------------------------
+# Above-cap curve preservation
+# -----------------------------------------------------------------------------
+
+
+def _assert_slowed_whole(out, twist, lin_cap, ang_cap):
+    """``out`` is ``twist`` times one positive factor, and the cap that binds is reached exactly."""
+    out, twist = np.asarray(out, dtype=np.float64), np.asarray(twist, dtype=np.float64)
+    factor = np.linalg.norm(out) / np.linalg.norm(twist)
+    np.testing.assert_allclose(out, factor * twist, rtol=1e-12)
+    assert max(np.abs(out[:2]).sum() / lin_cap, abs(out[2]) / ang_cap) == pytest.approx(1.0, abs=1e-12)
+
+
+class TestCurvePreservation:
+    """The ratio ``omega : vx : vy`` is the curve the policy asked for.
+    It survives whichever cap binds, for every combination of signs.
+    """
+
+    TWISTS = [
+        (1.2, 0.4, 1.5),  # only the linear cap is exceeded
+        (0.3, 0.2, 3.5),  # only the angular cap
+        (1.4, 1.0, 4.0),  # both, the linear one by more
+        (0.9, 0.1, 4.1),  # both, the angular one by more
+    ]
+    SIGNS = [(a, b, c) for a in (1, -1) for b in (1, -1) for c in (1, -1)]
+
+    @pytest.mark.parametrize("twist", TWISTS)
+    def test_scalar_keeps_the_curve(self, twist):
+        for signs in self.SIGNS:
+            asked = [v * s for v, s in zip(twist, signs)]
+            out = l1_clamp_twist(
+                *asked,
+                vel_cap_linear_m_s=_JETSON_LIN_CAP,
+                vel_cap_angular_rad_s=_JETSON_ANG_CAP,
+            )
+            _assert_slowed_whole(out, asked, _JETSON_LIN_CAP, _JETSON_ANG_CAP)
+
+    def test_batched_keeps_the_curve_under_one_cap_per_env(self):
+        asked = torch.tensor(self.TWISTS, dtype=torch.float64)[:, None] * torch.tensor(self.SIGNS)
+        asked = asked.flatten(0, 1)
+        scale = torch.linspace(0.255, 0.5, len(asked), dtype=torch.float64)
+        lin_caps, ang_caps = scale * _SIM_LIN_CAP, scale * _SIM_ANG_CAP
+        out = l1_clamp_twist_batched(
+            asked, vel_cap_linear_m_s=lin_caps, vel_cap_angular_rad_s=ang_caps
         )
-        assert vx == pytest.approx(0.3)
-        assert vy == pytest.approx(0.4)
-        assert omega == pytest.approx(_SIM_ANG_CAP)
+        for row in zip(out, asked, lin_caps, ang_caps):
+            _assert_slowed_whole(*row)
 
 
 # -----------------------------------------------------------------------------
@@ -265,8 +303,7 @@ class TestPostClampWheelCap:
     ``MecanumWheelAction.process_actions`` remains a necessary safety
     net for the omega contribution: with both subsystems at cap,
     ``|(vx + vy + K*omega) / r|`` can reach ``2 * MAX_WHEEL_ANGULAR_VEL``.
-    The L1 clamp doesn't replace that downstream clip; it ensures the
-    *heading* of the translation subspace survives.
+    The clamp doesn't replace that downstream clip.
     """
 
     @pytest.mark.parametrize(
@@ -332,8 +369,8 @@ class TestPostClampWheelCap:
         """Combined (vx, vy, omega) over-budget commands need both the
         L1 stage AND the downstream per-wheel clip to stay within the
         motor cap. This mirrors the sequence in
-        ``MecanumWheelAction.process_actions``: L1 first (heading-
-        preserving), per-wheel clip second (safety net).
+        ``MecanumWheelAction.process_actions``: L1 first (heading- and
+        curve-preserving), per-wheel clip second (safety net).
         """
         vx, vy, omega = l1_clamp_twist(
             vx_in, vy_in, omega_in,
@@ -404,3 +441,14 @@ class TestBatchedShapeAndDtype:
         )
         torch.testing.assert_close(out, body)
         assert not torch.isnan(out).any()
+
+    @pytest.mark.parametrize("twist", [(0.0, 0.0, 0.0), (0.5, -0.2, 1.0)])
+    @pytest.mark.parametrize("lin_cap,ang_cap", [(0.0, 1.0), (1.0, 0.0), (0.0, 0.0)])
+    def test_a_zero_cap_stops_the_robot(self, twist, lin_cap, ang_cap):
+        """The deployment node's caps are parameters, so one may be zero:
+        a whole twist slowed to it is a stop, not a division by zero.
+        """
+        caps = dict(vel_cap_linear_m_s=lin_cap, vel_cap_angular_rad_s=ang_cap)
+        assert l1_clamp_twist(*twist, **caps) == (0.0, 0.0, 0.0)
+        out = l1_clamp_twist_batched(torch.tensor([twist]), **caps)
+        assert torch.equal(out, torch.zeros(1, 3))

@@ -26,9 +26,9 @@ Everything else — MPPI sampling stds, critic weights, `gamma`,
 `prune_distance`, planner and costmap tuning — is a plain YAML default.
 The velocity caps come from **one number for both lanes**: the indoor
 cap (`NAV_VEL_SCALE = 0.5` of chassis max, ~0.78 m/s). The same number
-also caps the trained policy's L1 clamp in `strafer_inference`, so the
-`nav2` and trained-policy backends agree on the velocity envelope without
-any operator-set variable.
+also caps the trained policy's twist clamp in `strafer_inference`, which
+slows driving and turning by one factor, so the `nav2` and trained-policy
+backends agree on the velocity envelope without any operator-set variable.
 
 ## Introducing a lane divergence
 

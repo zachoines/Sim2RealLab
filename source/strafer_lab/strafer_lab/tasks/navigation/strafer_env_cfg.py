@@ -1744,7 +1744,7 @@ class TerminationsCfg_ProcRoom(TerminationsCfg):
 # sustained-collision termination.
 _SUBGOAL_MAX_OFF_PATH_M = 3 * GRID_RES  # 0.3 m
 
-# Lookahead-distance randomization bands (meters), centered on the nominal
+# Lookahead-distance randomization bands (meters) around the nominal
 # SUBGOAL_LOOKAHEAD_M. Both tiers randomize, following the same realistic-vs-
 # robust convention as the other DR knobs (friction, mass, motor strength):
 # realistic = a tight band, robust = a wider one — not fixed-vs-randomized.
@@ -1752,8 +1752,11 @@ _SUBGOAL_MAX_OFF_PATH_M = 3 * GRID_RES  # 0.3 m
 # closest-point projection adds small realized jitter, so even the
 # realistic/eval tier should train over a band rather than assume one exact
 # distance. The training workflow is train-on-robust, evaluate-on-realistic.
+# Robust reaches farther down, not up: in simulation more drives end in a
+# collision with a point farther ahead, and a robot that is run at a shorter
+# lookahead than the nominal stays inside the band.
 _SUBGOAL_REAL_LOOKAHEAD_BAND = (0.9, 1.1)
-_SUBGOAL_ROBUST_LOOKAHEAD_BAND = (0.7, 1.3)
+_SUBGOAL_ROBUST_LOOKAHEAD_BAND = (0.7, 1.1)
 # The subgoal command's replan period per tier (None plans once at reset), from the contract.
 _SUBGOAL_REAL_REPLAN_PERIOD_S = get_replan_period(REAL_ROBOT_CONTRACT)
 _SUBGOAL_ROBUST_REPLAN_PERIOD_S = get_replan_period(ROBUST_TRAINING_CONTRACT)

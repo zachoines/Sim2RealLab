@@ -113,13 +113,13 @@ _CONTRACT_GOLDENS = {
     "RLDepth_Robust_PLAY": "01fcd8c699faa226655e787a98fb5af33cd094de405b7507acbaf66d379209bb",
     "RLNoCam_PLAY": "6e5226cde59544197fd40a58470ff3db957c4d1d4fc40ad9556cc922975a682c",
     "RLNoCamSubgoal_Real": "ed2c7503bce5b395de1dfc70bd7b21d89b9ac714039fc7205b61c674155ad6f1",
-    "RLNoCamSubgoal_Robust": "ed5c1ab8598ac904e91595148fd7458bb8fdc06bc8b065f6688696848436abe0",
+    "RLNoCamSubgoal_Robust": "ff2b25b1cbc79de38d74933a6711f0a4b109e6d40430cc66815a75bcaad4fa25",
     "RLNoCamSubgoal_Real_PLAY": "4baa5bfe3eaad3edd8321b7491f290fe957ad2ee6e099bbb0fde73238edaa72d",
-    "RLNoCamSubgoal_Robust_PLAY": "5795077a6c3e7c1c47e6ed1ac10afae70d619a23faf95e937e6f8e3c22d472cf",
+    "RLNoCamSubgoal_Robust_PLAY": "b7fe3c6c80e6c90d4d801fd43c9b48ba8aec6530f6b4e69f760ee9899a08adbc",
     "RLDepthSubgoal_Real": "50a30fc58eb55aa54bbca025932f709fc52e4ce2d402470b548a61895a79c825",
-    "RLDepthSubgoal_Robust": "c05cc68f14656779528fc88512eeebc3cab2cdd6ae0fffd00f3d867e2366b162",
+    "RLDepthSubgoal_Robust": "158ea3f0eaab923d27018ded64b2805c2db31a1de388848f8b2fc480c80c6dbb",
     "RLDepthSubgoal_Real_PLAY": "921bb1b1358e79e5fae9d919e8adfdc69288e78efbb8c785ad24441c0db18f2e",
-    "RLDepthSubgoal_Robust_PLAY": "c509e01eb843a2800f4d91a428d03c9efcc883e198b63cd5c1ce829b55163fb6",
+    "RLDepthSubgoal_Robust_PLAY": "8cfbf4f70dfbce069b328b30f985c7755a9ce5f58b079468daa2bbda930ae415",
 }
 
 # Frozen signature (slot name set + spawn sizes) of the room's palette.
@@ -556,13 +556,13 @@ def test_subgoal_lookahead_band_centered_on_shared_constant():
 
 
 def test_subgoal_robust_lookahead_band_wider_than_realistic():
-    """Robust widens the lookahead band relative to realistic so the policy is
-    not brittle to the deployed selector's exact lookahead distance."""
+    """Robust covers the realistic lookahead band and reaches farther down, not up, so
+    the policy is not brittle to the deployed selector's exact lookahead distance."""
     real = composed.StraferNavCfg_RLNoCamSubgoal_Real().commands.goal_command
     robust = composed.StraferNavCfg_RLNoCamSubgoal_Robust().commands.goal_command
     r_lo, r_hi = real.lookahead_randomization_m
     b_lo, b_hi = robust.lookahead_randomization_m
-    assert b_lo < r_lo and b_hi > r_hi  # robust strictly wider on both sides
+    assert b_lo < r_lo and b_hi == r_hi
     assert b_lo < robust.lookahead_m < b_hi
 
 

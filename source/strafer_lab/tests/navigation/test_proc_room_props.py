@@ -21,6 +21,7 @@ import warp as wp
 from strafer_lab.tasks.navigation import strafer_env_cfg as _env_cfg
 from strafer_lab.tasks.navigation.mdp import proc_room
 from strafer_lab.tasks.navigation.mdp.proc_room import (
+    BODIES,
     CLUTTER,
     COLUMNS,
     FORM_SLOTS,
@@ -75,7 +76,7 @@ def _run(num_envs=64, difficulty=7, seed=20261224, **overrides):
 
 def _wall_faces(poses, active):
     """(B, 2) how far each room's inner wall faces lie from its centre, along x and y."""
-    walls = slice(0, len(WALLS))
+    walls = slice(SLOTS[WALLS[-1].name].stop)
     return (poses[:, walls, :2].abs() * active[:, walls, None]).amax(1) - WALL_HALF_THICKNESS
 
 
@@ -144,7 +145,7 @@ def _fits(place, host, x, y, yaw, box, hand):
 
 
 @pytest.mark.parametrize("form", [
-    pytest.param(form, id=f"{piece.name}-{k}") for piece in LISTED for k, form in enumerate(piece.forms)
+    pytest.param(form, id=f"{piece.name}-{k}") for piece in PIECES for k, form in enumerate(piece.forms)
 ])
 def test_a_form_is_sound_over_its_whole_range(form):
     half = torch.tensor([part.size for part in form.parts]) / 2.0
@@ -193,6 +194,16 @@ def test_the_places_can_be_taken():
             assert all(seat in outside or max(map(abs, seat)) <= 1 for seat in (place.x, place.y)), piece.name
             assert bool(outside) == (place.by != "room"), f"{piece.name}: outside of another piece, inside the room"
         earlier.add(piece.name.rsplit("_", 1)[0])
+
+
+def test_a_kind_comes_in_several_sizes():
+    kinds = {}
+    for piece in LISTED:
+        kinds.setdefault(piece.name.rsplit("_", 1)[0], []).extend(form.size for form in piece.forms)
+    for kind, sizes in kinds.items():
+        footprints = {ends for width, depth, _ in sizes for ends in itertools.product(width, depth)}
+        heights = {end for *_, height in sizes for end in height}
+        assert min(len(footprints), len(heights)) > 1, f"{kind}: one footprint or one height"
 
 
 def test_a_piece_finds_its_place_in_the_smallest_room():
@@ -301,10 +312,26 @@ def test_no_piece_overlaps_another_or_reaches_into_a_wall(rooms):
     assert not (meet & other & shown.unsqueeze(1) & shown.unsqueeze(2)).any()
 
 
+def test_the_walls_close_but_for_the_door(rooms):
+    """Along the four sides, corner to corner, a room has one opening, as wide as a door may be."""
+    widest = _env_cfg._GENERATE_PROC_ROOM.params["door_width_max"]
+    half = torch.tensor([body.size[0] for body in BODIES]) / 2.0
+    for at, stands, corner in zip(*rooms, (_wall_faces(*rooms) + WALL_HALF_THICKNESS).tolist()):
+        stands = stands & (torch.arange(NUM_OBJECTS) < SLOTS[WALLS[-1].name].stop)
+        openings = []
+        for axis, end in itertools.product((0, 1), (-1, 1)):
+            side = stands & ((at[:, 1 - axis] - end * corner[1 - axis]).abs() < 1e-3)
+            low, high = ((at[side, axis] + way * half[side]).sort().values.tolist() for way in (-1, 1))
+            assert low[0] > -corner[axis] - 1e-3 and high[-1] < corner[axis] + 1e-3
+            openings += [b - a for a, b in zip([-corner[axis], *high], [*low, corner[axis]]) if b - a > 1e-3]
+        assert len(openings) == 1 and 0.8 - 1e-3 < openings[0] < widest + 1e-3, openings
+
+
 def test_the_ladder_takes_whole_pieces_from_the_end_of_the_list(monkeypatch):
-    """Rooms of 2.5 m a side, without the ladder and with it: clutter goes before columns, columns before furniture, a
-    guest before its host. What is kept of the room is that of the pieces left."""
-    small = {"num_envs": 32, "span_max": 4.0, "max_span_sum": 5.0}
+    """Rooms of 4 m a side that have to keep 4 m2, without the ladder and with it: clutter goes before columns, columns
+    before furniture, a guest before its host. What is kept of the room is that of the pieces left."""
+    small = {"num_envs": 32, "span_max": 4.0}
+    monkeypatch.setattr(proc_room, "MIN_REACHABLE_CELLS", 400)
     poses, active, env = _run(**small)
     assert torch.equal(env._proc_room_free_space, _inflate_obstacles(env._proc_room_occupancy.float()))
     assert torch.equal(active, poses[..., 2] > -5.0)

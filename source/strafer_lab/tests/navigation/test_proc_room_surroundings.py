@@ -26,7 +26,7 @@ from strafer_lab.tasks.navigation import strafer_env_cfg as _env_cfg
 from strafer_lab.tasks.navigation.d555_cfg import D555_CAMERA_ROT_ROS
 from strafer_lab.tasks.navigation.mdp import surroundings
 from strafer_lab.tasks.navigation.mdp.proc_room import (
-    FORM_SLOTS, GRID_RES, GRID_SIZE, NUM_OBJECTS, PIECES, WALLS, _part_poses, generate_proc_room,
+    FORM_SLOTS, GRID_RES, GRID_SIZE, NUM_OBJECTS, PIECES, SLOTS, WALLS, _part_poses, generate_proc_room,
 )
 from strafer_lab.tasks.navigation.sim_real_cfg import ROBUST_TRAINING_CONTRACT, get_depth_noise
 from strafer_shared.constants import (
@@ -325,7 +325,7 @@ def test_the_parts_are_the_generated_rooms():
         env_ids, point = parts.standing[:, part].nonzero(as_tuple=True)
         assert env._proc_room_occupancy[env_ids, cell[env_ids, point, 0], cell[env_ids, point, 1]].all()
 
-        walls = (parts.xy.abs() * parts.standing[..., None])[:, :len(WALLS)].amax(dim=1) - 1e-3
+        walls = (parts.xy.abs() * parts.standing[..., None])[:, :SLOTS[WALLS[-1].name].stop].amax(dim=1) - 1e-3
         inside = (centre.abs() < walls[:, :1])[:, :, None] & (centre.abs() < walls[:, 1:])[:, None]
         env_ids, row, column = (env._proc_room_occupancy & inside).nonzero(as_tuple=True)
         dx, dy = (torch.stack([centre[row], centre[column]], dim=-1)[:, None] - parts.xy[env_ids]).unbind(-1)

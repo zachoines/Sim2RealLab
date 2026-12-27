@@ -19,6 +19,7 @@ from strafer_lab.tasks.navigation import strafer_env_cfg as _env_cfg
 from strafer_lab.tasks.navigation.mdp.proc_room import (
     BODIES,
     PARK_POSES,
+    SLOTS,
     WALLS,
     _erode_reachable,
     generate_proc_room,
@@ -72,7 +73,7 @@ def test_every_placed_object_stands_on_the_floor():
     env, poses, _ = _generate(num_envs=256)
     active = env._proc_room_active_mask
     assert active.any(dim=0).all(), "a slot was placed in no room: the test does not cover it"
-    walls = slice(0, len(WALLS))
+    walls = slice(SLOTS[WALLS[-1].name].stop)
     assert torch.allclose(poses[:, walls, 2][active[:, walls]], torch.tensor(WALLS[0].forms[0].parts[0].size[2] / 2.0))
     parked = torch.tensor(PARK_POSES)
     assert torch.equal(poses[~active], parked.expand_as(poses)[~active])
@@ -90,14 +91,14 @@ def test_the_ceiling_is_drawn_per_episode_in_its_height_range():
 
 
 def _room_dims_from_walls(env, body_poses):
-    """Recover per-env (room_w, room_h) from the active wall segment centers.
+    """Recover per-env (room_w, room_h) from the standing walls' centers.
 
     E/W walls sit at x=±w/2, N/S walls at y=±h/2, so the max abs coordinate over
     active wall slots is the half-span. Inactive (parked) wall slots are masked
-    out. Walls are never parked by the retry ladder, so walled envs keep all
-    their perimeter segments.
+    out. Walls are never parked by the retry ladder, so a room keeps all of
+    them.
     """
-    walls = slice(0, len(WALLS))
+    walls = slice(SLOTS[WALLS[-1].name].stop)
     am = env._proc_room_active_mask[:, walls]  # (B, 20)
     wx = torch.where(am, body_poses[:, walls, 0].abs(), torch.zeros_like(am, dtype=body_poses.dtype))
     wy = torch.where(am, body_poses[:, walls, 1].abs(), torch.zeros_like(am, dtype=body_poses.dtype))
@@ -110,7 +111,7 @@ def test_the_span_cap_bounds_the_perimeter():
     # The cap holds for every room (tol: wall thickness half-extent 0.075 m).
     assert torch.all(w + h <= 13.4 + 0.2)
 
-    # Non-vacuous: the SAME seed with the cap off exceeds the budget on some env,
+    # Non-vacuous: the SAME seed with the cap off exceeds the cap on some env,
     # so the cap actively shrank those rooms rather than never engaging.
     env2, poses2, _ = _generate(num_envs=32, seed=7, max_span_sum=15.0)
     w2, h2 = _room_dims_from_walls(env2, poses2)

@@ -68,7 +68,7 @@ Each RL ID but the GRU one has a `-Play-v0` twin for evaluation (fewer envs),
 e.g. `Isaac-Strafer-Nav-RLDepth-Subgoal-Robust-Play-v0`; the GRU arm's is
 `Isaac-Strafer-Nav-RLNoCam-Subgoal-Real-Play-GRU-v0`. 20 IDs in all.
 
-Every ProcRoom task builds the same room: 2.7 m walls, a ceiling on most
+Every ProcRoom task builds the same room: 2.9 m walls, a ceiling on most
 episodes, and furniture and clutter by a level drawn at each reset. The sensor
 stack only adds cameras.
 

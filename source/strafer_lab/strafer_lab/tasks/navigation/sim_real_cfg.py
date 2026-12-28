@@ -720,7 +720,7 @@ def create_real_robot_contract() -> SimRealContractCfg:
                 # holes. The 0.244 m minimum is the bench sensor's nearest finite return, near where a 126-disparity
                 # search ends at 640x360 (f·B / 126, 0.242 m), not measured at mount height.
                 stereo_mask_enable=True,
-                stereo_margin_px=STEREO_MARGIN_PX,
+                stereo_margin_px=STEREO_MARGIN_PX,  # jittered per row and per step by the stereo_band_* defaults
                 stereo_core_px=0.0,
                 stereo_min_depth_m=D555_MIN_DEPTH_M,
                 # The sensor's depth noise on the rendered frame, at its centres: fitted to one unit, one glossy
@@ -815,7 +815,7 @@ def create_robust_training_contract() -> SimRealContractCfg:
                 # holes. The 0.244 m minimum is the bench sensor's nearest finite return, near where a 126-disparity
                 # search ends at 640x360 (f·B / 126, 0.242 m), not measured at mount height.
                 stereo_mask_enable=True,
-                stereo_margin_px=STEREO_MARGIN_PX,
+                stereo_margin_px=STEREO_MARGIN_PX,  # jittered per row and per step by the stereo_band_* defaults
                 stereo_core_px=0.0,
                 stereo_min_depth_m=D555_MIN_DEPTH_M,
                 # Design: f·B scaled per env around the nominal 30.545 px m, bracketing the band's fitted slope

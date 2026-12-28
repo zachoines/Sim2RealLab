@@ -101,10 +101,16 @@ def _hash(obj):
 # mismatch means the composition drifted from the contract a checkpoint was
 # trained against.
 #
-# A randomization change moves every hash here, because the snapshot walks the
-# noise models, the event terms and the action term. That is correct — the
-# training distribution did change — and it is why the layout golden below
-# exists: it is the half a deployed checkpoint depends on, and it must not move.
+# A randomization change moves the hash of every variant that carries it,
+# because the snapshot walks the noise models, the event terms and the action
+# term. That is correct — the training distribution did change — and it is why
+# the layout golden below exists: it is the half a deployed checkpoint depends
+# on, and it must not move.
+#
+# The snapshot does not see the defaults of D555NoiseCfg that no event param
+# carries, so the depth noise can change with every hash here unmoved. The
+# realism doc's test and the noise's own tests pin its fitted values and its
+# table of codes.
 _CONTRACT_GOLDENS = {
     "RLDepth_Real": "cf61caa53f2811890164897897a2ba243ccd1a1328fb5d362421ac33154e3351",
     "RLDepth_Robust": "3bca37b540d29b398aa801670787b126a213e2b4a64ffeb850421eda030d41ee",

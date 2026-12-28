@@ -19,8 +19,8 @@ geometry:
   ``w``, at unit variance throughout.
 - **The disparity lattice.** ``d + S + T`` is cut down to its code ``n`` on the 1/N px lattice and reads
   ``⌊n / N⌋ + LUT[n mod N] / N``, the measured sub-pixel occupancy, so some codes never occur. The table's uneven steps
-  alone tie the error to the sub-pixel phase: a ripple in S and a swing in T's amplitude. The depth ``f·B`` over it is
-  rounded to the millimetre, as Z16 carries it.
+  tie the error to the sub-pixel phase: what is held over the episode ripples with it, and so does the size of what
+  changes from step to step. The depth is ``f·B`` over that reading, rounded to the millimetre, as Z16 carries it.
 - **Invalid pixels** on the share ``p = p_base + (p_floor − p_base) · clip(G_v / G_floor, 0, 1) + p_rim``: the floor's
   fine flicker (none on the two rows beside a depth edge down the column, which is no slope), and a rim at depth
   edges that differs by side, as the stereo match's edge failures do. From the nearest depth edge on each side,

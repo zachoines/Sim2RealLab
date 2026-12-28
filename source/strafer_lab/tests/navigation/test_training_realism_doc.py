@@ -551,9 +551,9 @@ def _():
         c = D555NoiseCfg(**p["noise"])
         assert c.lattice_lut and c.round_to_mm, t  # the row: the lattice, whole millimetres
         assert c.s_facing_like_t, t  # the row: S's facing field
-        out = [c.t_sigma0_px, c.t_angle_exponent, c.t_range_exponent, 1, c.t_offaxis_exponent, 1, c.t_slant_gain, 1,
-               c.t_phase_ripple, 2, *c.t_box_x_px, c.t_width_y_px, c.t_facing_box_y_px, c.shape_grad_px, c.s_sigma0_px,
-               c.s_slope_gain, c.s_sigma_max_px, c.s_phase_bias_px, 2, c.s_length_x_px, c.s_length_y_px, 1,
+        out = [c.t_sigma0_px, c.t_angle_exponent, c.t_range_exponent, 1, c.t_offaxis_exponent, 1, c.t_slant_gain,
+               *c.t_box_x_px, c.t_width_y_px, c.t_facing_box_y_px, c.shape_grad_px, c.s_sigma0_px,
+               c.s_slope_gain, c.s_sigma_max_px, c.s_length_x_px, c.s_length_y_px, 1,
                c.lattice_steps_per_px, c.hole_p_floor, c.hole_p_base, c.hole_floor_grad_px, c.hole_sigma_short_px,
                c.hole_aniso, c.hole_rho, c.hole_m_static, c.hole_edge_jump_px, *c.hole_rim_near_left,
                *c.hole_rim_near_right, *c.hole_rim_far_right, *c.hole_rim_far_left, *c.hole_rim_cols,
@@ -578,8 +578,11 @@ def _():
         assert d.hole_probability == 0 and d.noise_free_at_max_range, t  # the row: no cell holes, no sigma at the clamp
         assert p["core_px"] == 0 and p["invalid_depth_m"] == d.max_range, t
         assert _c(t).observations.critic.depth_image.params["perceived"] is False, t
-        assert "band" not in p, t  # the not-applied line: the band's jitter built, off
-        out = [p["margin_px"], p["fb_px_m"], p["occlusion_tol_px"], p["min_depth_m"], p["invalid_depth_m"]]
+        band = p["band"]
+        (length, longest), (spread, widest) = band["band_static_length_range_rows"], band["band_flicker_spread_range"]
+        assert length == longest and spread == widest, t  # the row: one row length, one spread
+        out = [p["margin_px"], p["fb_px_m"], *band["band_static_sd_range_px"], length,
+               *band["band_flicker_sd_range_px"], spread, p["occlusion_tol_px"], p["min_depth_m"], p["invalid_depth_m"]]
         lo, hi = p["fb_scale_range"]
         return out if lo == hi == 1.0 else out + [lo, hi]
     return {**_tiers(cell), "models": [], "basis": []}
@@ -1073,7 +1076,7 @@ ANCHORS = {
     "events.py#L369": "def randomize_mass", "events.py#L796": "def reset_robot_proc_room",
     "noise_models.py#L208": "class IMUNoiseModel(", "noise_models.py#L380": "class EncoderNoiseModel(",
     "step_mean_imu_kernels.py#L38": "def step_mean_imu_update_kernel(",
-    "noise_models.py#L511": "class DepthNoiseModel(", "d555_noise.py#L91": "class D555NoiseCfg",
+    "noise_models.py#L511": "class DepthNoiseModel(", "d555_noise.py#L89": "class D555NoiseCfg",
     "d555_sensor.py#L111": "def stereo_validity",
     "observations.py#L47": "def reduce_depth_to_policy_grid", "d555_cfg.py#L156": "focal_length=",
     "composed_env_cfg.py#L555": "num_rerenders_on_reset = 1", "planner.py#L340": "def perturb_waypoints(",

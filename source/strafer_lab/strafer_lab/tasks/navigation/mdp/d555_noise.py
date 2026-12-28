@@ -8,20 +8,19 @@ geometry:
 
 - **A temporal field T**, fresh at each step and white in time, but correlated in space: white noise summed over two
   boxes ``b_1`` and ``b_2`` along the rows and a box ``w_T`` tall down the columns. Its amplitude is
-  ``σ_T = a_T · σ_T0 · g^s · (1 + r · cos 2π frac(d))``, with the geometry factor
-  ``g = cos φ^(−γ) · z^β · (1 + tan²θ)^η · (1 + k_T · |G_v|)``: it grows with incidence, with range, off the optical
-  axis and with the vertical disparity gradient.
+  ``σ_T = a_T · σ_T0 · g^s``, with the geometry factor ``g = cos φ^(−γ) · z^β · (1 + tan²θ)^η · (1 + k_T · |G_v|)``:
+  it grows with incidence, with range, off the optical axis and with the vertical disparity gradient.
 - **A static field S**, drawn at each reset and held for the episode in the image (or, per env, an AR(1) with a time
   constant), exponential over ``L_Sx`` along the rows and ``L_Sy`` down the columns. Its amplitude is
-  ``σ_S = a_S · min(σ_S0 + k · G, σ_Smax)``, plus a sub-pixel locking ripple ``a_S · b · sin 2π frac(d)``.
+  ``σ_S = a_S · min(σ_S0 + k · G, σ_Smax)``.
 - **Their shape follows the surface.** The weight ``w = min(|G_v| / G_shape, 1)`` is 1 on a floor and 0 on a
   surface whose disparity does not change down the image. Where it is 0, T is summed again over a box ``w_F`` down
   the columns, and S is a held draw of that field; between, each takes a share of the variance that is linear in
   ``w``, at unit variance throughout.
-- **The disparity lattice.** ``d + S + T`` goes to its nearest code ``n`` on the 1/N px lattice and reads
-  ``⌊n / N⌋ + LUT[n mod N] / N``: each bin centred on its code and mapped through the measured sub-pixel occupancy,
-  so some codes never occur and the rounding adds no bias. The depth ``f·B`` over it is rounded to the millimetre, as
-  Z16 carries it.
+- **The disparity lattice.** ``d + S + T`` is cut down to its code ``n`` on the 1/N px lattice and reads
+  ``⌊n / N⌋ + LUT[n mod N] / N``, the measured sub-pixel occupancy, so some codes never occur. The table's uneven steps
+  alone tie the error to the sub-pixel phase: a ripple in S and a swing in T's amplitude. The depth ``f·B`` over it is
+  rounded to the millimetre, as Z16 carries it.
 - **Invalid pixels** on the share ``p = p_base + (p_floor − p_base) · clip(G_v / G_floor, 0, 1) + p_rim``: the floor's
   fine flicker (none on the two rows beside a depth edge down the column, which is no slope), and a rim at depth
   edges that differs by side, as the stereo match's edge failures do. From the nearest depth edge on each side,
@@ -35,7 +34,7 @@ geometry:
 Where, per pixel (``u`` along the row, ``v`` down the column), with the ``D555NoiseCfg`` field in brackets:
 
 - ``z`` the clean depth, m; ``d = f·B / z`` its disparity, px, ``f·B`` the focal length (px) times the stereo
-  baseline (m), per env; ``frac(d) = d − ⌊d⌋``, its sub-pixel phase; ``cos φ`` the cosine between the camera ray and
+  baseline (m), per env; ``cos φ`` the cosine between the camera ray and
   the surface normal, from the back-projected depth [floored at ``cos_min``]; ``G = |∇d|`` the disparity gradient, px
   per px [capped at ``grad_max``]; ``G_v = ∂d/∂v`` its signed vertical part, positive where the disparity grows down
   the image, as on a floor; ``e`` the distance, px, along the row to the nearest depth edge on the law's side, a
@@ -47,14 +46,13 @@ Where, per pixel (``u`` along the row, ``v`` down the column), with the ``D555No
   incidence [``t_angle_exponent``]; ``β`` the growth with range, ``z`` in m [``t_range_exponent``]; ``θ`` the angle
   between the pixel's ray and the optical axis, ``η`` the growth with it [``t_offaxis_exponent``]; ``k_T`` the growth
   with ``|G_v|`` [``t_slant_gain``]; ``s`` the env's exponent on ``g``, drawn at each reset
-  [``t_geometry_scale_range``]; ``r`` the swing with the sub-pixel phase [``t_phase_ripple``]; ``b_1``, ``b_2``
+  [``t_geometry_scale_range``]; ``b_1``, ``b_2``
   [``t_box_x_px``]; ``w_T`` [``t_width_y_px``]; ``w_F`` [``t_facing_box_y_px``].
 - The shape: ``G_shape`` the ``|G_v|``, px per row, at which a surface takes the floor's shapes in full
   [``shape_grad_px``].
 - S: ``a_S`` the env's scale, drawn at each reset [``amp_s_range``]; ``σ_S0`` the amplitude where ``G`` is 0
   [``s_sigma0_px``]; ``k`` the growth, px per px/px of ``G`` [``s_slope_gain``]; ``σ_Smax`` the ceiling
-  [``s_sigma_max_px``]; ``b`` the ripple's amplitude [``s_phase_bias_px``]; ``L_Sx``, ``L_Sy`` [``s_length_x_px``,
-  ``s_length_y_px``].
+  [``s_sigma_max_px``]; ``L_Sx``, ``L_Sy`` [``s_length_x_px``, ``s_length_y_px``].
 - The lattice: ``N`` the codes per px [``lattice_steps_per_px``]; ``LUT`` [``lattice_lut``].
 - The invalid pixels: ``p_base`` the share on a surface facing the camera, or a wall [``hole_p_base``]; ``p_floor``
   the floor's [``hole_p_floor``]; ``G_floor`` the ``G_v``, px per row, from which a surface takes ``p_floor`` in full
@@ -78,13 +76,13 @@ import torch.nn.functional as F
 
 from strafer_shared.constants import D555_MEASURED_FX_PX, PERCEPTION_HEIGHT, PERCEPTION_WIDTH
 
-LATTICE_OCCUPANCY_LUT = (1, 2, 2, 4, 5, 7, 8, 9, 9, 10, 11, 12, 13, 13, 14, 14,
-                         16, 16, 17, 17, 18, 19, 20, 21, 23, 24, 26, 27, 29, 29, 30, 31)
-"""Sub-pixel code (of 32) a disparity's 1/32 px bin maps to, the bin centred on its own code. Entry ``i`` is the inverse
-CDF, at the quantile ``(i + ½) / 32``, of the share of each sub-pixel code one unit emitted on static scenes at
-1.25-2.4 m, where each lattice point has a Z16 code of its own (two further poses give the same table but for one or
-two entries, each one code off). So the five codes the unit never emits (0, 3, 6, 25, 28) never occur, and every
-other code takes 0, 1 or 2 bins, within one bin of its share: seven take two, and 15 and 22 take none."""
+LATTICE_OCCUPANCY_LUT = (1, 2, 4, 5, 7, 8, 9, 10, 11, 12, 13, 13, 14, 14, 15, 16,
+                         16, 17, 17, 18, 18, 19, 20, 21, 22, 23, 24, 26, 27, 29, 30, 31)
+"""Sub-pixel code (of 32) a disparity's 1/32 px bin maps to, the bin running up from its own code. On still scenes at
+1.25-2.4 m, where each lattice point has a Z16 code of its own, one unit never emits the codes 0, 3, 6, 25 and 28, and
+emits 13, 14, 16, 17 and 18 twice as often as each of the others: so the first five take no bin, the second five take
+two and the rest one, in rising order. The entries lie half a code above their bins in the mean, which cutting a
+disparity down to its bin takes off again, so the lattice adds no bias."""
 
 
 @dataclass(frozen=True)
@@ -121,9 +119,6 @@ class D555NoiseCfg:
     """T's growth with the vertical disparity gradient: σ_T ∝ 1 + k_T · |G_v|, per (px per row) of ``G_v``, capped at
     ``grad_max`` (0: none)."""
 
-    t_phase_ripple: float = 0.40
-    """T's relative swing with the disparity's sub-pixel phase."""
-
     t_length_x_px: float = 10.0
     """T's exponential correlation length along the rows, in px, where ``t_box_x_px`` is (0, 0)."""
 
@@ -146,8 +141,8 @@ class D555NoiseCfg:
     s_sigma0_px: float = 0.022
     """S's amplitude on a surface with no disparity gradient, in px."""
 
-    s_slope_gain: float = 0.58
-    """S's growth with the disparity gradient, px per (px per px)."""
+    s_slope_gain: float = 0.38
+    """S's growth with the disparity gradient, px per (px per px), fitted on the floor."""
 
     s_sigma_max_px: float = 0.60
     """S's amplitude ceiling, in px."""
@@ -157,11 +152,6 @@ class D555NoiseCfg:
 
     s_length_y_px: float = 4.25
     """S's exponential correlation length down the columns, in px."""
-
-    s_phase_bias_px: float = 0.030
-    """S's sub-pixel locking ripple, in px, beyond the part the occupancy LUT already locks: with it the floor's
-    disparity error reads a ripple of 0.040 px by its sub-pixel phase, as the unit's floor did (0.039-0.040 px), fitted
-    in-sample."""
 
     s_facing_like_t: bool = True
     """On a surface with no vertical disparity gradient S is a held draw of T's own field there, going over to the
@@ -173,7 +163,7 @@ class D555NoiseCfg:
     non-empty ``lattice_lut`` has one entry per code."""
 
     lattice_lut: tuple[int, ...] = LATTICE_OCCUPANCY_LUT
-    """Sub-pixel code per fractional bin; an empty tuple rounds plainly to the lattice."""
+    """Sub-pixel code per fractional bin; an empty tuple cuts plainly down to the lattice."""
 
     round_to_mm: bool = True
     """Round the depth to the millimetre, as Z16 does."""
@@ -540,11 +530,11 @@ class D555NoiseProcess:
     # --- one frame ---------------------------------------------------------------------------------------------------
     def _quantise(self, disparity: torch.Tensor) -> torch.Tensor:
         s = self._steps
+        code = torch.floor(disparity * s)
         if self._lut is None:
-            return torch.round(disparity * s) / s
-        nearest = torch.floor(disparity * s + 0.5)  # the bin centred on each code
-        whole = torch.floor(nearest / s)
-        return whole + self._lut[(nearest - s * whole).long()]
+            return code / s
+        whole = torch.floor(code / s)
+        return whole + self._lut[(code - s * whole).long()]
 
     def step(self, depth: torch.Tensor, fb: torch.Tensor, max_depth: float,
              occluded: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
@@ -558,7 +548,6 @@ class D555NoiseProcess:
         disparity, cos_phi, grad, grad_v = surface_geometry(depth, fb, c)
         cos_c = cos_phi.clamp(c.cos_min, 1.0)
         grad_c = grad.clamp(0.0, c.grad_max)
-        phase = 2.0 * math.pi * (disparity - torch.floor(disparity))
         amp_t, amp_s = self.amp_t.reshape(-1, 1, 1), self.amp_s.reshape(-1, 1, 1)
 
         # T, fresh each step; its amplitude and its shape follow the geometry
@@ -572,7 +561,7 @@ class D555NoiseProcess:
             gain.addcmul_(gain, slope.clamp(max=c.grad_max), value=c.t_slant_gain)  # gain · (1 + k_T · |G_v|)
         if self._t_geometry_scaled:
             gain.pow_(self.t_geometry_scale.reshape(-1, 1, 1))
-        sigma_t = amp_t * c.t_sigma0_px * gain * (1.0 + c.t_phase_ripple * torch.cos(phase))
+        sigma_t = amp_t * c.t_sigma0_px * gain
         del gain
         # the shape weight, by |G_v|: 1 from shape_grad_px (a floor), 0 where the disparity does not change down the
         # image (a facing surface), linear between; T and S streak along the rows at 1 and are rounder at 0
@@ -594,7 +583,7 @@ class D555NoiseProcess:
         s_unit = self.s_unit
         if self.s_facing is not None:  # by the same weight: the floor's row streaks at 1, T's facing shape at 0
             s_unit = torch.sqrt(floor_w) * s_unit + torch.sqrt(1.0 - floor_w) * self.s_facing
-        static = sigma_s * s_unit + amp_s * c.s_phase_bias_px * torch.sin(phase)
+        static = sigma_s * s_unit
         del floor_w, s_unit
 
         noisy = self._quantise(disparity + static + sigma_t * t_unit).clamp(min=1.0 / self._steps)

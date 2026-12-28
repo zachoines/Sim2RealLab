@@ -2,7 +2,8 @@
 # SPDX-License-Identifier: BSD-3-Clause
 
 """The stereo validity's band jitter: a per-env, per-row offset on the left band's margin, made of a static part drawn
-at each reset and a flicker drawn once per policy step. It is off by default.
+at each reset and a flicker drawn once per policy step. ``D555SensorCfg`` leaves it off; the realistic and the robust
+contract carry it.
 
 Off, the mask is the scalar-margin rule and the process draws nothing beyond the ``f·B`` scale. On, the band's first
 valid column on synthetic floor rows reproduces, through the band fit's estimator, the statistics the term was fitted
@@ -37,6 +38,7 @@ from strafer_lab.tasks.navigation.mdp.observations import depth_image
 from strafer_shared.constants import DEPTH_MAX, PERCEPTION_HEIGHT, PERCEPTION_WIDTH, POLICY_PERIOD_S
 
 H, W = PERCEPTION_HEIGHT, PERCEPTION_WIDTH
+# The ranges the statistics below are calibrated at; a tier's own are its contract's
 JITTER = dict(band_static_sd_range_px=(1.4, 1.9), band_static_length_range_rows=(4.0, 7.0),
               band_flicker_sd_range_px=(0.65, 1.0), band_flicker_spread_range=(0.5, 0.6))
 # The sensor noise's per-env spread, so each env's noise state is a draw of its own
@@ -185,11 +187,10 @@ def test_an_incomplete_or_invalid_jitter_raises_at_composition():
     with pytest.raises(ValueError, match="band_flicker_spread_range"):
         D555SensorCfg(band_flicker_sd_range_px=(0.65, 1.0))
     contract = copy.deepcopy(src.REAL_ROBOT_CONTRACT)
-    contract.sensors.depth_camera.stereo_band_flicker_sd_range_px = (0.65, 1.0)
+    contract.sensors.depth_camera.stereo_band_flicker_spread_range = None
     with pytest.raises(ValueError, match="band_flicker_spread_range"):
         src.get_d555_sensor_params(contract)
-    contract.sensors.depth_camera.stereo_band_flicker_sd_range_px = None
-    contract.sensors.depth_camera.stereo_band_static_sd_range_px = (1.4, 1.9)
+    contract.sensors.depth_camera.stereo_band_flicker_spread_range = (0.5, 0.6)
     contract.sensors.depth_camera.stereo_band_static_length_range_rows = (0.0, 7.0)
     with pytest.raises(ValueError, match="above 0"):
         src.get_d555_sensor_params(contract)
@@ -199,12 +200,12 @@ def test_the_contract_passes_the_jitter_only_where_set_and_the_event_builds_it()
     from strafer_lab.tasks.navigation import sim_real_cfg as src
     from strafer_lab.tasks.navigation.mdp import events
 
-    for name in ("REAL_ROBOT_CONTRACT", "ROBUST_TRAINING_CONTRACT"):
-        params = src.get_d555_sensor_params(getattr(src, name))
-        assert params is not None and "band" not in params, name  # off in both tiers
-    mask = src.get_d555_sensor_params(src.REAL_ROBOT_CONTRACT)
     contract = copy.deepcopy(src.REAL_ROBOT_CONTRACT)
     d = contract.sensors.depth_camera
+    for key in JITTER:
+        setattr(d, "stereo_" + key, None)
+    mask = src.get_d555_sensor_params(contract)
+    assert mask is not None and "band" not in mask
     d.stereo_band_flicker_sd_range_px, d.stereo_band_flicker_spread_range = (0.6, 0.9), (0.4, 0.7)
     # only the set fields: the others keep D555SensorCfg's defaults
     assert src.get_d555_sensor_params(contract)["band"] == {
@@ -222,6 +223,27 @@ def test_the_contract_passes_the_jitter_only_where_set_and_the_event_builds_it()
     as_lists = {k: list(v) for k, v in band.items()}
     events.randomize_d555_sensor(listed, torch.arange(4), **{**params, "band": as_lists})
     assert listed._d555_sensor.cfg == env._d555_sensor.cfg
+
+
+@pytest.mark.parametrize("name", ["REAL_ROBOT_CONTRACT", "ROBUST_TRAINING_CONTRACT"])
+def test_on_both_tiers_the_bands_edge_moves_from_picture_to_picture(name):
+    """Before a still wall, with the sensor noise left out, the first valid column of a row changes between two pictures
+    in about half of the rows or more, and its mean over the pictures differs from row to row by about 1.2 px or more:
+    neither happens with the margin alone.
+
+    Read per env, the least of 8 over 20 steps. Measured over 40 seeds, the share of rows that change reads 0.51 (sd
+    0.028) and the sd across rows 1.18 px (sd 0.060), so each bound lies 6 sd or more below."""
+    from strafer_lab.tasks.navigation import sim_real_cfg as src
+    from strafer_lab.tasks.navigation.mdp import events
+
+    env = types.SimpleNamespace(num_envs=8, device="cpu", cfg=types.SimpleNamespace(seed=0))
+    events.randomize_d555_sensor(env, torch.arange(8),
+                                 **{**src.get_d555_sensor_params(getattr(src, name)), "noise": None})
+    wall = torch.full((8, H, 64), 2.0)
+    first = torch.stack([sensor_frame(wall, env._d555_sensor, step)[1].to(torch.uint8).argmax(dim=-1)
+                         for step in range(20)])  # (steps, envs, rows)
+    assert float((first[1:] != first[:-1]).float().mean(dim=(0, 2)).min()) > 0.3
+    assert float(first.float().mean(dim=0).std(dim=-1).min()) > 0.8
 
 
 def test_the_depth_term_reads_one_margin_per_policy_step():

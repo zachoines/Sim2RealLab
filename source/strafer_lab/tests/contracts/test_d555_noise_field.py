@@ -5,8 +5,8 @@
 pixels.
 
 On the clean render, in disparity of the 640-wide stream: a temporal field T fresh each step, a static field S held for
-the episode, the disparity rounded to the 1/32 px lattice through the measured sub-pixel occupancy and the depth to
-the millimetre, and invalid pixels: the floor's fine flicker at fixed pixels with no memory between steps, and a rim
+the episode, the disparity cut down to the 1/32 px lattice through the measured sub-pixel occupancy, the depth on
+whole millimetres, and invalid pixels: the floor's fine flicker at fixed pixels with no memory between steps, and a rim
 at depth edges by side. Off, the function is the stereo validity alone. The noise draws from its own generator, so
 neither the global stream nor the ``f·B`` draws move.
 
@@ -104,8 +104,8 @@ def test_the_static_field_is_held_within_an_episode_and_redrawn_at_a_reset():
 
 
 def test_the_temporal_field_is_fresh_each_step_and_white_in_time():
-    p = _process(s_sigma0_px=0.0, s_slope_gain=0.0, s_phase_bias_px=0.0, hole_p_base=0.0, hole_p_floor=0.0,
-                 lattice_lut=(), round_to_mm=False)
+    p = _process(s_sigma0_px=0.0, s_slope_gain=0.0, hole_p_base=0.0, hole_p_floor=0.0, lattice_lut=(),
+                 round_to_mm=False)
     z = _wall(2.0)[..., None]
     frames = torch.stack([_disparity(sensor_frame(z, p)[0][0, 40:320, 60:600, 0]) for _ in range(12)])
     resid = frames - frames.mean(0)
@@ -124,11 +124,10 @@ _INSIDE = (slice(None), slice(120, 600))  # columns clear of the left band
 
 def _t_readings(seed, exponent=None):
     """The rms of T over its law, which is 1 where the step follows it, on a wall at 1 m near the axis, a wall at
-    4 m near the axis, the wall at 1 m off the axis, and the floor. S, the ripple and the tail are off. With
-    ``exponent``, it is every env's exponent on the geometry factor."""
+    4 m near the axis, the wall at 1 m off the axis, and the floor. S is off. With ``exponent``, it is every env's
+    exponent on the geometry factor."""
     band = (1.0, 1.0) if exponent is None else (0.65, 1.3)
-    cfg = D555NoiseCfg(s_sigma0_px=0.0, s_slope_gain=0.0, s_phase_bias_px=0.0, t_phase_ripple=0.0,
-                       t_geometry_scale_range=band, **_ERROR_ONLY)
+    cfg = D555NoiseCfg(s_sigma0_px=0.0, s_slope_gain=0.0, t_geometry_scale_range=band, **_ERROR_ONLY)
     p = D555SensorProcess(3, "cpu", D555SensorCfg(), seed=seed, noise=cfg)
     p.reset(None)
     if exponent is not None:
@@ -215,9 +214,9 @@ def test_the_temporal_fields_shape_follows_the_vertical_gradient():
 
 
 def test_the_static_field_takes_the_temporal_fields_shape_where_the_disparity_does_not_change_down_the_image():
-    """With T and the ripple off, the disparity error is S: the facing field on a wall, the floor's field on a
+    """With T off, the disparity error is S: the facing field on a wall, the floor's field on a
     floor, each at its own amplitude, to the lattice's 1/4096 px."""
-    p = _process(n=2, t_sigma0_px=0.0, s_phase_bias_px=0.0, shape_grad_px=0.3, **_ERROR_ONLY)
+    p = _process(n=2, t_sigma0_px=0.0, shape_grad_px=0.3, **_ERROR_ONLY)
     c = p.noise.cfg
     z = torch.cat([_wall(2.0), _floor()])
     err = _disparity(sensor_frame(z[..., None], p)[0][..., 0]) - FB / z
@@ -260,15 +259,42 @@ def test_the_disparity_sits_on_the_lattice_and_the_depth_on_whole_millimetres():
     assert float((zmm - torch.round(zmm)).abs().max()) < 1e-3
 
 
-def test_the_lattice_rounds_without_bias():
+def test_the_doubled_codes_come_twice_as_often_as_the_others_and_five_never():
+    """Each sub-pixel code's share, in units of 1/32, over one noisy floor, whose slope covers every sub-pixel place.
+
+    Measured over 40 seeds, the least of the five doubled codes reads 1.84 (sd 0.038) and the greatest of the single
+    ones 1.20 (sd 0.035), so 1.5 lies 8 sd or more from both; the least single one reads 0.91 (sd 0.018).
+    """
+    frame, valid = sensor_frame(_floor()[..., None], _process(round_to_mm=False))
+    d = _disparity(frame[0, 190:, :, 0][valid[0, 190:, :, 0]].double())  # the floor's rows
+    codes = torch.round((d - torch.floor(d + 1e-9)) * 32.0).long() % 32
+    share = 32.0 * torch.bincount(codes, minlength=32) / len(codes)
+    assert (share == 0).nonzero().flatten().tolist() == [0, 3, 6, 25, 28]
+    assert (share > 1.5).nonzero().flatten().tolist() == [13, 14, 16, 17, 18]
+    assert float(share[share > 0].min()) > 0.7
+
+
+def test_a_disparity_is_cut_down_to_its_step_and_never_up():
+    """Wherever a disparity lies within its 1/32 px step, it reads that step: the step's own code on the plain lattice,
+    the table's entry for the step with the table."""
+    steps = torch.arange(32, 64 * 32)[:, None]
+    d = (steps + torch.tensor([0.02, 0.5, 0.98])) / 32.0
+    whole, code = steps // 32, steps % 32
+    for lut, entry in (((), code), (LATTICE_OCCUPANCY_LUT, torch.tensor(LATTICE_OCCUPANCY_LUT)[code])):
+        p = D555NoiseProcess(1, "cpu", D555NoiseCfg(lattice_lut=lut), step_dt=POLICY_PERIOD_S, seed=0, shape=(4, 4))
+        assert torch.equal(p._quantise(d), (whole + entry / 32.0).expand_as(d))
+
+
+def test_the_lattice_adds_no_bias():
     p = D555NoiseProcess(1, "cpu", D555NoiseCfg(), step_dt=POLICY_PERIOD_S, seed=0, shape=(4, 4))
     d = 1.0 + 63.0 * (torch.arange(2 ** 18, dtype=torch.float64) + 0.5) / 2 ** 18
     err = p._quantise(d.float()).double() - d
-    assert abs(float(err.mean())) < 1.0 / 512  # bins at or below their codes would read -1/64 px
-    assert float(err.abs().max()) < 3.0 / 32  # the occupancy moves a disparity by at most two codes and a half
+    # the table read at the nearest step would read +1/64 px; an even table, cut down, -1/64 px
+    assert abs(float(err.mean())) < 1.0 / 512
+    assert float(err.abs().max()) < 3.0 / 32 + 1e-5  # the table moves a disparity by three codes at most
 
 
-_BLOB_OFF = dict(t_sigma0_px=0.0, s_sigma0_px=0.0, s_slope_gain=0.0, s_phase_bias_px=0.0)
+_BLOB_OFF = dict(t_sigma0_px=0.0, s_sigma0_px=0.0, s_slope_gain=0.0)
 # the floor's rows at 0.5-1.8 m, the wall's rows above it, and columns clear of the left band
 _FLOOR_ROWS, _WALL_ROWS, _COLS = slice(230, 360), slice(40, 150), slice(120, 600)
 
@@ -358,7 +384,7 @@ RIM = {"near_left_0": (0.8700, 0.036), "near_left_2": (0.4148, 0.056), "near_rig
 
 def test_the_rim_follows_its_law_by_side_and_adds_nothing_beyond_its_reach():
     c = D555NoiseCfg()
-    p = _process(n=32, t_sigma0_px=0.0, s_sigma0_px=0.0, s_slope_gain=0.0, s_phase_bias_px=0.0)
+    p = _process(n=32, t_sigma0_px=0.0, s_sigma0_px=0.0, s_slope_gain=0.0)
     z = _box_on_a_wall(32)
     masks = torch.stack([~sensor_frame(z[..., None], p)[1][..., 0] for _ in range(4)]).float()
     valid, shadow = stereo_masks(z[:1], torch.tensor([FB]), D555SensorCfg())

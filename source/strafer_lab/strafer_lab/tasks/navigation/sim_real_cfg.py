@@ -327,20 +327,20 @@ class DepthCameraNoiseCfg:
     stereo_occlusion_tol_px: float = STEREO_OCCLUSION_TOL_PX
     """Right-image overlap beyond which a pixel is occluded, in px."""
 
-    # The left band's jitter (off by default; read only with the stereo mask on, like the mask's own fields)
-    stereo_band_static_sd_range_px: tuple[float, float] | None = None
+    # The left band's jitter, read only with the stereo mask on: the sds are measured, the length and the spread design
+    stereo_band_static_sd_range_px: tuple[float, float] | None = (1.1, 1.6)
     """The left band's jitter, its static part: the sd, in px, of a per-row offset on the band's margin, drawn per env
     at each reset from this range. None leaves it off."""
 
-    stereo_band_static_length_range_rows: tuple[float, float] | None = None
+    stereo_band_static_length_range_rows: tuple[float, float] | None = (3.0, 3.0)
     """The static part's row length, the 1/e parameter of its row field's synthesis, drawn per env at each reset from
     this range, both ends above 0; needed with the static part on."""
 
-    stereo_band_flicker_sd_range_px: tuple[float, float] | None = None
+    stereo_band_flicker_sd_range_px: tuple[float, float] | None = (0.5, 1.2)
     """The left band's jitter, its flicker: the median, in px, of the per-row sd of an offset drawn each policy step,
     drawn per env at each reset from this range. None leaves it off."""
 
-    stereo_band_flicker_spread_range: tuple[float, float] | None = None
+    stereo_band_flicker_spread_range: tuple[float, float] | None = (0.5, 0.5)
     """The sd of the log of the flicker's per-row sd across rows, drawn per env at each reset from this range; needed
     with the flicker on."""
 

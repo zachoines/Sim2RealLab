@@ -114,7 +114,6 @@ class _PlainProcess(D555NoiseProcess):
         disparity, cos_phi, grad, grad_v = surface_geometry(depth, fb, c)
         cos_c = cos_phi.clamp(c.cos_min, 1.0)
         grad_c = grad.clamp(0.0, c.grad_max)
-        phase = 2.0 * math.pi * (disparity - torch.floor(disparity))
         amp_t, amp_s = self.amp_t.reshape(-1, 1, 1), self.amp_s.reshape(-1, 1, 1)
 
         # T, fresh each step; its amplitude and its shape follow the geometry
@@ -128,7 +127,7 @@ class _PlainProcess(D555NoiseProcess):
             gain.addcmul_(gain, slope.clamp(max=c.grad_max), value=c.t_slant_gain)  # gain · (1 + k_T · |G_v|)
         if self._t_geometry_scaled:
             gain.pow_(self.t_geometry_scale.reshape(-1, 1, 1))
-        sigma_t = amp_t * c.t_sigma0_px * gain * (1.0 + c.t_phase_ripple * torch.cos(phase))
+        sigma_t = amp_t * c.t_sigma0_px * gain
         del gain
         floor_w = None  # 1 on a floor, 0 on a surface with no vertical disparity gradient
         if c.t_facing_box_y_px > 1 or self.s_facing is not None:
@@ -149,7 +148,7 @@ class _PlainProcess(D555NoiseProcess):
         s_unit = self.s_unit
         if self.s_facing is not None:
             s_unit = torch.sqrt(floor_w) * s_unit + torch.sqrt(1.0 - floor_w) * self.s_facing
-        static = sigma_s * s_unit + amp_s * c.s_phase_bias_px * torch.sin(phase)
+        static = sigma_s * s_unit
         del floor_w, s_unit
 
         noisy = self._quantise(disparity + static + sigma_t * t_unit).clamp(min=1.0 / self._steps)
@@ -220,10 +219,9 @@ class _WithoutGeometry(D555NoiseProcess):
         disparity, cos_phi, grad, grad_v = surface_geometry(depth, fb, c)
         cos_c = cos_phi.clamp(c.cos_min, 1.0)
         grad_c = grad.clamp(0.0, c.grad_max)
-        phase = 2.0 * math.pi * (disparity - torch.floor(disparity))
         amp_t, amp_s = self.amp_t.reshape(-1, 1, 1), self.amp_s.reshape(-1, 1, 1)
 
-        sigma_t = amp_t * c.t_sigma0_px * cos_c ** (-c.t_angle_exponent) * (1.0 + c.t_phase_ripple * torch.cos(phase))
+        sigma_t = amp_t * c.t_sigma0_px * cos_c ** (-c.t_angle_exponent)
         t_unit = self._expbox_field(n)
 
         decaying = self._decaying
@@ -232,7 +230,7 @@ class _WithoutGeometry(D555NoiseProcess):
             fresh = self._exp_field(len(decaying), c.s_length_x_px, c.s_length_y_px)
             self.s_unit[decaying] = d555_noise._ar1(self.s_unit[decaying], fresh, rho)
         sigma_s = amp_s * torch.clamp(c.s_sigma0_px + c.s_slope_gain * grad_c, max=c.s_sigma_max_px)
-        static = sigma_s * self.s_unit + amp_s * c.s_phase_bias_px * torch.sin(phase)
+        static = sigma_s * self.s_unit
 
         noisy = self._quantise(disparity + static + sigma_t * t_unit).clamp(min=1.0 / self._steps)
         z = fb.reshape(-1, 1, 1) / noisy

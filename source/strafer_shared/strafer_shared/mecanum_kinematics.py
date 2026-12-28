@@ -57,8 +57,9 @@ def normalized_to_wheel_velocities(
 ) -> np.ndarray:
     """Convert normalized [-1,1] commands to wheel angular velocities in rad/s.
 
-    This is the same computation as MecanumWheelAction.process_actions()
-    but without motor dynamics / delay / slew rate (those are sim-only).
+    Only the single wheels are limited here. MecanumWheelAction.process_actions()
+    first slows the whole twist (``l1_clamp_twist``), and adds motor dynamics,
+    delay and slew rate, which are sim-only.
 
     Args:
         vx_norm: Forward velocity, normalized [-1, 1].
@@ -109,16 +110,19 @@ def l1_clamp_twist(
     vel_cap_linear_m_s: float,
     vel_cap_angular_rad_s: float,
 ) -> tuple[float, float, float]:
-    """Slow a twist to within both caps by one factor on vx, vy and omega.
+    """Slow a twist to within both caps and the wheels' top speed by one
+    factor on vx, vy and omega.
 
     One factor keeps the curve the command asks for. With a limit on the
     driving alone the robot would turn tighter than asked, and with a
-    limit per axis it would also head elsewhere.
+    limit per axis or per wheel it would also head elsewhere.
 
-    The linear cap bounds ``|vx| + |vy|``, because each mecanum wheel has
-    a single motor with a per-wheel cap (``MAX_WHEEL_ANGULAR_VEL``). At
-    ``(vx, vy) = (MAX_LINEAR_VEL, MAX_LINEAR_VEL)`` the inverse kinematics
-    demand ``(vx + vy) / WHEEL_RADIUS`` rad/s of a wheel, 2x that cap.
+    The linear cap bounds ``|vx| + |vy|``. The fastest wheel's rim runs at
+    ``|vx| + |vy| + K |omega|`` (for any signs of the three, one row of
+    ``KINEMATIC_MATRIX`` adds them all up, forward or backward), and
+    ``MAX_WHEEL_ANGULAR_VEL`` allows it ``MAX_LINEAR_VEL``. With both caps at
+    half of the full ones or less the wheels never ask for more than the
+    caps do.
 
     Scalar form for single-tick callers (deployment-time inference
     node, unit tests). Sim's num_envs-parallel path uses
@@ -126,12 +130,9 @@ def l1_clamp_twist(
     identical outputs for identical inputs (asserted in
     strafer_lab/tests/contracts/test_action_clamp.py).
     """
-    l1 = abs(vx) + abs(vy)
-    scale = 1.0
-    if l1 > vel_cap_linear_m_s:
-        scale = vel_cap_linear_m_s / l1
-    if abs(omega) > vel_cap_angular_rad_s:
-        scale = min(scale, vel_cap_angular_rad_s / abs(omega))
+    l1, turn = abs(vx) + abs(vy), abs(omega)
+    limits = ((l1, vel_cap_linear_m_s), (turn, vel_cap_angular_rad_s), (l1 + K * turn, MAX_LINEAR_VEL))
+    scale = min([1.0] + [limit / asked for asked, limit in limits if asked > limit])
     return float(vx * scale), float(vy * scale), float(omega * scale)
 
 
@@ -155,10 +156,10 @@ def l1_clamp_twist_batched(
     """
     import torch  # local import keeps torch optional at module load
 
-    l1 = body_velocities[..., :2].abs().sum(-1)
-    turn = body_velocities[..., 2].abs()
-    scale = torch.where(l1 > vel_cap_linear_m_s, vel_cap_linear_m_s / l1, 1.0)
-    scale = torch.where(turn > vel_cap_angular_rad_s, torch.minimum(scale, vel_cap_angular_rad_s / turn), scale)
+    l1, turn = body_velocities[..., :2].abs().sum(-1), body_velocities[..., 2].abs()
+    scale = torch.ones_like(l1)
+    for asked, limit in ((l1, vel_cap_linear_m_s), (turn, vel_cap_angular_rad_s), (l1 + K * turn, MAX_LINEAR_VEL)):
+        scale = torch.where(asked > limit, torch.minimum(scale, limit / asked), scale)
     return body_velocities * scale.unsqueeze(-1)
 
 

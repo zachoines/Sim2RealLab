@@ -91,7 +91,7 @@ def test_the_scale_is_uniform_on_its_range():
 
 
 def test_the_clamp_applies_each_envs_scale():
-    """Each cap alone: a full-speed command on one budget, so the per-wheel limit after the kinematics stays slack."""
+    """Each cap alone: a full-speed command on one budget, so the wheels' limit binds with neither."""
     term = _term((0.255, 1.0))
     s = term._speed_scale
     term.process_actions(torch.tensor([[1.0, 0.0, 0.0]]).repeat(N, 1))
@@ -101,10 +101,9 @@ def test_the_clamp_applies_each_envs_scale():
 
 
 def test_a_command_over_its_envs_caps_keeps_its_curve():
-    """vx : vy : omega at the wheels is the ratio asked for. s stays at or under 0.5, where a twist at both caps leaves
-    the per-wheel limit slack."""
-    term = _term((0.255, 0.5))
-    for asked in ([0.9, -0.4, 0.5], [-0.3, 0.1, 0.9]):  # the linear cap binds, then the angular one
+    """vx : vy : omega at the wheels, after the per-wheel limit, is the ratio asked for, over the whole range of s."""
+    term = _term((0.255, 1.0))
+    for asked in ([0.9, -0.4, 0.5], [-0.3, 0.1, 0.9], [0.5, 0.1, 0.5]):  # the last is within both caps where s is over 0.6
         asked = torch.tensor([asked]).repeat(N, 1)
         term.process_actions(asked)
         factor = _body(term) / (asked * term._velocity_scale)

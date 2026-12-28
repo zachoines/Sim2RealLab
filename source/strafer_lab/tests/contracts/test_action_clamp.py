@@ -3,9 +3,9 @@
 The chassis cannot deliver max-forward + max-strafe simultaneously
 because each mecanum wheel has a single motor capped at
 ``MAX_WHEEL_ANGULAR_VEL``. The Jetson inference node slows the
-body-frame twist by one factor to within an L1 budget on ``(vx, vy)``
-and a cap on ``omega`` before publishing ``/cmd_vel``, so the
-commanded heading and curve are preserved. Sim's
+body-frame twist by one factor to within an L1 budget on ``(vx, vy)``,
+a cap on ``omega`` and that wheel limit before publishing ``/cmd_vel``,
+so the commanded heading and curve are preserved. Sim's
 ``MecanumWheelAction.process_actions`` applies the same clamp at the
 same point in the action pipeline.
 
@@ -23,10 +23,9 @@ These tests pin three properties:
    sim's ``torch.clamp`` would do downstream without the L1 stage in
    front) would skew the heading; this test would catch a regression
    to that behavior.
-3. **Downstream wheel cap.** After the clamp + inverse kinematics, a
-   command without turning keeps every wheel velocity within
-   ``MAX_WHEEL_ANGULAR_VEL``. One that also turns can still exceed it,
-   and the per-wheel ``torch.clamp`` after the kinematics stays for it.
+3. **Downstream wheel cap.** After the clamp + inverse kinematics every
+   wheel velocity is within ``MAX_WHEEL_ANGULAR_VEL``, so the per-wheel
+   ``torch.clamp`` after the kinematics bends no curve.
 
 The tests do not launch Isaac Sim. The batched helper is exercised
 directly on CPU tensors; the action-term integration is verified at
@@ -151,7 +150,9 @@ class TestWithinBudgetPassthrough:
     BELOW = [
         (0.3, 0.4, 1.0),
         (-0.2, 0.1, -0.5),
-        (0.57 * _SIM_LIN_CAP, -0.4 * _SIM_LIN_CAP, -0.97 * _SIM_ANG_CAP),  # 0.97 of either cap
+        (0.57 * _SIM_LIN_CAP, -0.4 * _SIM_LIN_CAP, 0.0),  # 0.97 of the linear cap
+        (0.0, 0.0, -0.97 * _SIM_ANG_CAP),  # of the angular one
+        (0.37 * _SIM_LIN_CAP, 0.2 * _SIM_LIN_CAP, -0.4 * _SIM_ANG_CAP),  # of the outer wheel's limit
     ]
 
     @pytest.mark.parametrize("twist", BELOW)
@@ -247,16 +248,17 @@ class TestHeadingPreservation:
 
 
 def _assert_slowed_whole(out, twist, lin_cap, ang_cap):
-    """``out`` is ``twist`` times one positive factor, and the cap that binds is reached exactly."""
+    """``out`` is ``twist`` times one positive factor, and the limit that binds is reached exactly: a cap or the wheels'."""
     out, twist = np.asarray(out, dtype=np.float64), np.asarray(twist, dtype=np.float64)
     factor = np.linalg.norm(out) / np.linalg.norm(twist)
     np.testing.assert_allclose(out, factor * twist, rtol=1e-12)
-    assert max(np.abs(out[:2]).sum() / lin_cap, abs(out[2]) / ang_cap) == pytest.approx(1.0, abs=1e-12)
+    wheels = np.abs(KINEMATIC_MATRIX @ out).max() / MAX_WHEEL_ANGULAR_VEL
+    assert max(np.abs(out[:2]).sum() / lin_cap, abs(out[2]) / ang_cap, wheels) == pytest.approx(1.0, abs=1e-12)
 
 
 class TestCurvePreservation:
     """The ratio ``omega : vx : vy`` is the curve the policy asked for.
-    It survives whichever cap binds, for every combination of signs.
+    It survives whichever limit binds, for every combination of signs.
     """
 
     TWISTS = [
@@ -264,24 +266,21 @@ class TestCurvePreservation:
         (0.3, 0.2, 3.5),  # only the angular cap
         (1.4, 1.0, 4.0),  # both, the linear one by more
         (0.9, 0.1, 4.1),  # both, the angular one by more
-    ]
+    ]  # at the full caps the wheels' limit is the one that binds on all four
     SIGNS = [(a, b, c) for a in (1, -1) for b in (1, -1) for c in (1, -1)]
 
+    @pytest.mark.parametrize("lin_cap,ang_cap", [(_JETSON_LIN_CAP, _JETSON_ANG_CAP), (_SIM_LIN_CAP, _SIM_ANG_CAP)])
     @pytest.mark.parametrize("twist", TWISTS)
-    def test_scalar_keeps_the_curve(self, twist):
+    def test_scalar_keeps_the_curve(self, twist, lin_cap, ang_cap):
         for signs in self.SIGNS:
             asked = [v * s for v, s in zip(twist, signs)]
-            out = l1_clamp_twist(
-                *asked,
-                vel_cap_linear_m_s=_JETSON_LIN_CAP,
-                vel_cap_angular_rad_s=_JETSON_ANG_CAP,
-            )
-            _assert_slowed_whole(out, asked, _JETSON_LIN_CAP, _JETSON_ANG_CAP)
+            out = l1_clamp_twist(*asked, vel_cap_linear_m_s=lin_cap, vel_cap_angular_rad_s=ang_cap)
+            _assert_slowed_whole(out, asked, lin_cap, ang_cap)
 
     def test_batched_keeps_the_curve_under_one_cap_per_env(self):
         asked = torch.tensor(self.TWISTS, dtype=torch.float64)[:, None] * torch.tensor(self.SIGNS)
         asked = asked.flatten(0, 1)
-        scale = torch.linspace(0.255, 0.5, len(asked), dtype=torch.float64)
+        scale = torch.linspace(0.255, 1.0, len(asked), dtype=torch.float64)
         lin_caps, ang_caps = scale * _SIM_LIN_CAP, scale * _SIM_ANG_CAP
         out = l1_clamp_twist_batched(
             asked, vel_cap_linear_m_s=lin_caps, vel_cap_angular_rad_s=ang_caps
@@ -296,18 +295,12 @@ class TestCurvePreservation:
 
 
 class TestPostClampWheelCap:
-    """The L1 clamp's primary correctness claim is for the translation
-    subspace: with ``omega = 0``, ``|vx| + |vy| <= MAX_LINEAR_VEL``
-    implies every wheel velocity is within ``MAX_WHEEL_ANGULAR_VEL``
-    after inverse kinematics, with no per-wheel saturation needed.
-    This is the case sim's heading-distorting per-wheel ``torch.clamp``
-    used to apply incorrectly — the regression case the brief targets.
-
-    For combined ``(vx, vy, omega)`` over budget, the per-wheel
-    ``torch.clamp`` downstream of the L1 stage in
-    ``MecanumWheelAction.process_actions`` remains a necessary safety
-    net for the omega contribution: with both subsystems at cap,
-    ``|(vx + vy + K*omega) / r|`` can reach ``2 * MAX_WHEEL_ANGULAR_VEL``.
+    """After the clamp no wheel is asked for more than
+    ``MAX_WHEEL_ANGULAR_VEL``, so the per-wheel ``torch.clamp`` downstream
+    in ``MecanumWheelAction.process_actions`` saturates no wheel on its own
+    and distorts neither heading nor curve. Without turning, the L1 budget
+    alone does it. With turning, both caps can hold and a wheel still be
+    asked for twice its limit; the factor's third limit is for that.
     """
 
     @pytest.mark.parametrize(
@@ -360,15 +353,30 @@ class TestPostClampWheelCap:
         )
         assert np.all(np.abs(wheel_vels) <= MAX_WHEEL_ANGULAR_VEL + 1e-9)
 
-    def test_a_twist_at_both_full_caps_still_exceeds_the_wheels(self):
-        """Why the per-wheel ``torch.clamp`` stays after the clamp."""
-        twist = l1_clamp_twist(
+    @pytest.mark.parametrize("lin_cap,ang_cap", [(_SIM_LIN_CAP, _SIM_ANG_CAP), (_JETSON_LIN_CAP, _JETSON_ANG_CAP)])
+    def test_no_wheel_exceeds_its_limit(self, lin_cap, ang_cap):
+        twists = torch.from_numpy(np.random.default_rng(0).uniform(-1.5, 1.5, (2000, 3)))
+        twists *= torch.tensor([_SIM_LIN_CAP, _SIM_LIN_CAP, _SIM_ANG_CAP], dtype=torch.float64)
+        out = l1_clamp_twist_batched(twists, vel_cap_linear_m_s=lin_cap, vel_cap_angular_rad_s=ang_cap)
+        wheels = np.abs(out.numpy() @ KINEMATIC_MATRIX.T).max(axis=1)
+        assert wheels.max() <= MAX_WHEEL_ANGULAR_VEL * (1 + 1e-12)
+
+    def test_a_twist_at_both_full_caps_is_halved(self):
+        """Within both caps, and yet twice what the wheel on the outside of the turn can do."""
+        out = l1_clamp_twist(
             _SIM_LIN_CAP, 0.0, _SIM_ANG_CAP,
             vel_cap_linear_m_s=_SIM_LIN_CAP,
             vel_cap_angular_rad_s=_SIM_ANG_CAP,
         )
-        wheel_vels = KINEMATIC_MATRIX @ np.array(twist, dtype=np.float64)
-        assert np.abs(wheel_vels).max() == pytest.approx(2.0 * MAX_WHEEL_ANGULAR_VEL)
+        assert out == pytest.approx((_SIM_LIN_CAP / 2, 0.0, _SIM_ANG_CAP / 2))
+
+    def test_at_the_deployment_caps_the_wheels_never_bind(self):
+        """Half of each full cap adds up to one wheel's limit at most: there the factor is that of the two caps."""
+        for twist in np.random.default_rng(1).uniform(-1.0, 1.0, (500, 3)) * (_SIM_LIN_CAP, _SIM_LIN_CAP, _SIM_ANG_CAP):
+            vx, vy, omega = np.abs(twist)
+            factor = min(1.0, _JETSON_LIN_CAP / (vx + vy), _JETSON_ANG_CAP / omega)
+            out = l1_clamp_twist(*twist, vel_cap_linear_m_s=_JETSON_LIN_CAP, vel_cap_angular_rad_s=_JETSON_ANG_CAP)
+            np.testing.assert_allclose(out, factor * twist, rtol=1e-12)
 
 
 # -----------------------------------------------------------------------------
@@ -412,8 +420,8 @@ class TestBatchedShapeAndDtype:
         )
 
     def test_zero_input_zero_output_no_nan(self):
-        """The safe-denominator guard inside the batched form must not
-        introduce NaNs when ``l1 == 0`` on any element.
+        """The batched form divides by zero where the twist is zero; that
+        must not reach the output.
         """
         body = torch.zeros((4, 3), dtype=torch.float32)
         out = l1_clamp_twist_batched(

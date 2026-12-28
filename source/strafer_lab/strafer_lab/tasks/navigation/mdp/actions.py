@@ -443,14 +443,14 @@ class MecanumWheelAction(ActionTerm):
         # [vx, vy, omega] in [m/s, m/s, rad/s]
         body_velocities = clamped_actions * self._velocity_scale
 
-        # One factor slows the whole twist to within both caps, as on the
-        # deployment node before /cmd_vel: a limit on (vx, vy) alone would
-        # leave the robot turning tighter than the policy asked. The
-        # per-wheel torch.clamp below stays as the motor's own limit. It
-        # cuts single wheels and so bends the curve, as soon as the clamped
-        # twist's shares of the two full caps add up to more than one, for
-        # example 60 % of each. With caps at half of the full ones or less
-        # that never happens.
+        # One factor slows the whole twist to within both caps and the
+        # wheels' rated speed, as on the deployment node before /cmd_vel:
+        # a limit on (vx, vy) alone would leave the robot turning tighter
+        # than the policy asked, and cutting single wheels would bend the
+        # curve too. The per-wheel torch.clamp below stays as the motor's
+        # own limit, a field of its own (wheel_speed_limit). While that is
+        # the rated speed it cuts nothing but rounding; set lower, it
+        # bends the curve as the real motor would.
         if self._speed_scale_range is None:
             cap_linear, cap_angular = self._max_linear_vel, self._max_angular_vel
         else:

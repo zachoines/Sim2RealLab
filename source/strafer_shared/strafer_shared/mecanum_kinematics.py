@@ -131,7 +131,11 @@ def l1_clamp_twist(
     strafer_lab/tests/contracts/test_action_clamp.py).
     """
     l1, turn = abs(vx) + abs(vy), abs(omega)
-    limits = ((l1, vel_cap_linear_m_s), (turn, vel_cap_angular_rad_s), (l1 + K * turn, MAX_LINEAR_VEL))
+    limits = (
+        (l1, vel_cap_linear_m_s),
+        (turn, vel_cap_angular_rad_s),
+        (l1 + K * turn, MAX_LINEAR_VEL),
+    )
     scale = min([1.0] + [limit / asked for asked, limit in limits if asked > limit])
     return float(vx * scale), float(vy * scale), float(omega * scale)
 
@@ -158,7 +162,12 @@ def l1_clamp_twist_batched(
 
     l1, turn = body_velocities[..., :2].abs().sum(-1), body_velocities[..., 2].abs()
     scale = torch.ones_like(l1)
-    for asked, limit in ((l1, vel_cap_linear_m_s), (turn, vel_cap_angular_rad_s), (l1 + K * turn, MAX_LINEAR_VEL)):
+    limits = (
+        (l1, vel_cap_linear_m_s),
+        (turn, vel_cap_angular_rad_s),
+        (l1 + K * turn, MAX_LINEAR_VEL),
+    )
+    for asked, limit in limits:
         scale = torch.where(asked > limit, torch.minimum(scale, limit / asked), scale)
     return body_velocities * scale.unsqueeze(-1)
 

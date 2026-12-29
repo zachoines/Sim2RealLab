@@ -147,10 +147,52 @@ def at_body_height(parts: Parts) -> torch.Tensor:
 
 
 def _heights_in_field(camera: torch.Tensor, rel: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-    """Per point ``rel`` (N, E, 2) from the lens, the lowest and highest height over the lens that is in the image.
+    r"""Per point ``rel`` (N, E, 2) from the lens, the lowest and highest height over the lens that is in the image.
 
-    In the optical frame a height moves a point along a line, so each edge of the image and each limit of the depth cuts
-    the heights once. The left edge is the right imager's, one baseline to the right of the lens.
+    How far down the image reaches at the depth z, seen from the side; y points down. Two triangles share the angle at
+    the lens, one inside the camera and one out in the room::
+
+        lens
+         o-----------+---------------+--> centre line (y = 0), depth z
+             \       | half height,  |
+                 \   | px            |
+                     \               | Y
+                         \           |
+                             \       |
+                                 \   |
+                                     \ lower edge of the view
+         |- fx, px --|               v +y
+         |------------ z ------------|
+
+        Y / z = half the image height / fx = tan_v,  so  Y = tan_v * z
+
+    A point is inside this edge if y <= tan_v * z, and ``tan_v * z - y`` is the room it has left. At the height h over
+    the lens it is at ``a + h * b``: ``a`` is where it is at the lens's height and ``b`` is 1 m straight up, both in the
+    camera's axes. Put in, and grouped by h::
+
+        room = tan_v * (az + h * bz) - (ay + h * by)
+             = (tan_v * az - ay)  +  h * (tan_v * bz - by)
+                    at_lens                  per_m
+
+    All six boundaries go this way, each with a room of its own::
+
+        boundary   inside if             room                at_lens               per_m
+        nearest    z >= near             z - near            az - near             bz
+        farthest   z <= far              far - z             far - az              -bz
+        right      x <= tan_h * z        tan_h * z - x       tan_h * az - ax       tan_h * bz - bx
+        left       x - B >= -tan_h * z   tan_h * z + x - B   tan_h * az + ax - B   tan_h * bz + bx
+        lower      y <= tan_v * z        tan_v * z - y       tan_v * az - ay       tan_v * bz - by
+        upper      y >= -tan_v * z       tan_v * z + y       tan_v * az + ay       tan_v * bz + by
+
+    ``per_m`` is the room with ``b`` in place of ``a`` and without the constants, which do not change on the way up:
+    near is ``D555_MIN_DEPTH_M``, far ``DEPTH_MAX`` and B ``D555_BASELINE_M``. The left edge is the right imager's. That
+    one sits at x = B, so it sees the point at x - B.
+
+    The ``cut`` is where the room left is exactly zero, so set it to zero and solve for h::
+
+        at_lens + h * per_m = 0,  so  h = -at_lens / per_m
+
+    The heights above the cut are inside if the room grows with the height (per_m > 0), those below it if it shrinks.
     """
     rot = matrix_from_quat(camera[:, 3:])
     (ax, ay, az), (bx, by, bz) = (rel @ rot[:, :2]).unbind(-1), rot[:, 2, None].unbind(-1)

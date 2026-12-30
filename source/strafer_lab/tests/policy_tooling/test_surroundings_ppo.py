@@ -36,7 +36,7 @@ def steps():
     generator, steps = torch.Generator().manual_seed(0), []
     for _ in range(2 * STEPS + 1):
         obs = _obs(generator)
-        distance = (7.0 * torch.rand(ENVS, N_SECTORS, generator=generator)).clamp(max=6.0)
+        distance = (7.0 * torch.rand(ENVS, N_SECTORS, generator=generator)).clamp(0.1, 6.0)
         since = torch.randint(-20, 90, (ENVS, N_SECTORS), generator=generator).clamp(min=-1)
         obs["surroundings"] = torch.cat([distance, since], -1)
         steps.append(obs)
@@ -137,45 +137,74 @@ def test_the_head_hears_the_state_and_the_truth_of_one_robot_and_step(steps):
     assert sum(compared) == (STEPS - 1) * ENVS - 5
 
 
+def _says(distance):
+    """The loss with a head that hears nothing and tells each direction one distance (m)."""
+    loss = SurroundingsLoss(4, [], 0.1)
+    torch.nn.init.zeros_(loss.head[-1].weight)
+    loss.head[-1].bias.data = torch.as_tensor(distance).expand(N_SECTORS).log()
+    return loss
+
+
+def test_an_error_counts_by_its_share_of_the_distance():
+    """10 cm at 0.5 m cost as much as 50 cm at 2.5 m, and half as far as much as twice as far."""
+    now = torch.zeros(3, 2, N_SECTORS)
+    for told, distance, factor in ((0.6, 0.5, 1.2), (3.0, 2.5, 1.2), (1.0, 2.0, 2.0), (2.0, 1.0, 2.0), (1.0, 1.0, 1.0)):
+        error = _says(told).error(torch.randn(3, 2, 4), torch.cat([torch.full_like(now, distance), now], -1), 3)
+        assert error.item() == pytest.approx(math.log(factor) ** 2, rel=1e-5)
+
+
 def test_the_error_is_what_the_group_says():
-    """What was never shown counts a tenth, a direction with nothing in reach does not count, and a surface beyond the
-    head's reach is told as at its end. The log has the counted ones by age, in metres and against the mean."""
+    """A direction with nothing in reach does not count, nor does a surface never shown. The log has the counted ones by
+    age, as a share of the distance and against the mean."""
     distance, since = torch.full((3, 2, N_SECTORS), 6.0), torch.zeros(3, 2, N_SECTORS)
     distance[..., 0], distance[..., 1] = torch.tensor([[1.0], [1.5], [2.0]]), 1.5
-    distance[..., 2], distance[..., 3], distance[..., 4] = torch.tensor([[4.0], [4.0], [2.0]]), 0.5, 0.4
+    distance[..., 2], distance[..., 3] = torch.tensor([[4.0], [4.0], [2.0]]), 0.5
     since[..., 1], since[..., 2] = -1.0, 3.0
-    loss = SurroundingsLoss(4, [torch.nn.Parameter(torch.zeros(1))], 0.1)
-    torch.nn.init.zeros_(loss.head[-1].weight)
-    off = torch.zeros(N_SECTORS)
-    off[:3] = torch.tensor([0.1, 1.0, 0.2])
-    # The head can tell each direction one distance, here the second step's and what it is off, and the fifth as near.
-    near = torch.full((N_SECTORS,), -17.0)
-    near[4] = 23.0
-    loss.head[-1].bias.data = torch.cat([distance[1, 0].clamp(max=2.5) + off - 1.66, near])
-    heard, truth = torch.randn(3, 2, 4), torch.cat([distance, since], -1)
-    now, older = 0.1**2 + 0.5**2 * 2 / 3, 0.2**2 * 2 / 3 + 0.7**2 / 3
-    assert loss.error(heard, truth, 3).item() == pytest.approx((now + 0.1 * 1.0**2 + older) / 4.1, rel=1e-4)
+    # The first is told at 1.65 m in every step, the third where it stands in the last one, and the fourth exactly.
+    told = torch.full((N_SECTORS,), 0.3)
+    told[:4] = torch.tensor([1.65, 0.3, 2.0, 0.5])
+    loss, heard, truth = _says(told), torch.randn(3, 2, 4), torch.cat([distance, since], -1)
+    now = sum(math.log(1.65 / true) ** 2 for true in (1.0, 1.5, 2.0)) / 3
+    older = 2 * math.log(2.0) ** 2 / 3
+    assert loss.error(heard, truth, 3).item() == pytest.approx((now + older) / 3, rel=1e-5)
     loss.batches = 1
     loss.take_log("whole")
     for part in (slice(1), slice(1, 3)):  # the same in two mini-batches
         loss.error(heard[part], truth[part], 3)
     loss.batches = 2
     log = loss.take_log("told")
-    # Three directions are shown now, and two of them are told exactly. Each has a mean of its own.
-    assert log["told_now_m"] == pytest.approx(math.sqrt(now / 3), rel=1e-4)
-    assert log["told_now_skill"] == pytest.approx(1 - now / (0.5**2 * 2 / 3), rel=1e-4)
-    assert log["told_older_m"] == pytest.approx(math.sqrt(older), rel=1e-4)
-    assert log["told_older_skill"] == pytest.approx(1 - older / (0.5**2 * 2 / 9), rel=1e-4)
+    # Two directions are shown now, and one of them is told exactly. Each has a mean of its own.
+    spread = sum(math.log(true / 3.0 ** (1 / 3)) ** 2 for true in (1.0, 1.5, 2.0)) / 3
+    assert log["told_now_relative_error"] == pytest.approx(math.exp(math.sqrt(now / 2)) - 1, rel=1e-4)
+    assert log["told_now_skill"] == pytest.approx(1 - now / spread, rel=1e-4)
+    assert log["told_older_relative_error"] == pytest.approx(math.exp(math.sqrt(older)) - 1, rel=1e-4)
+    assert log["told_older_skill"] == pytest.approx(1 - older / (2 * math.log(2.0) ** 2 / 9), rel=1e-4)
     assert not any("in_update" in name for name in log)  # no step had one
     assert not any(sums.any() for sums in loss.buffers())
 
 
-def test_an_untrained_head_tells_the_usual_distance():
-    loss = SurroundingsLoss(4, [], 0.1)
-    torch.nn.init.zeros_(loss.head[-1].weight)
-    torch.nn.init.zeros_(loss.head[-1].bias)
-    truth = torch.cat([torch.full((3, 2, N_SECTORS), 1.66), torch.zeros(3, 2, N_SECTORS)], -1)
-    assert loss.error(torch.randn(3, 2, 4), truth, 3).item() == pytest.approx(math.log(1 + math.exp(-3.0)), rel=1e-4)
+@pytest.mark.parametrize("size", [0.3, 1.6])
+def test_rooms_of_another_size_teach_the_unit_as_much(size):
+    """Where the head is off by the same shares, whatever these are."""
+    torch.manual_seed(0)
+    loss, heard = SurroundingsLoss(4, [], 0.1), torch.randn(3, 2, 4, requires_grad=True)
+    distance, since = 0.5 + 3.0 * torch.rand(3, 2, N_SECTORS), torch.zeros(3, 2, N_SECTORS)
+    pull, = torch.autograd.grad(loss.error(heard, torch.cat([distance, since], -1), 3), heard)
+    loss.head[-1].bias.data += math.log(size)
+    there, = torch.autograd.grad(loss.error(heard, torch.cat([size * distance, since], -1), 3), heard)
+    assert pull.any()
+    torch.testing.assert_close(there, pull, rtol=1e-4, atol=1e-6)
+
+
+def test_with_nothing_to_tell_the_loss_is_zero():
+    """Every surface is out of reach or was never shown."""
+    loss, heard = SurroundingsLoss(4, [], 0.1), torch.randn(3, 2, 4, requires_grad=True)
+    distance, since = torch.full((3, 2, N_SECTORS), 6.0), torch.zeros(3, 2, N_SECTORS)
+    distance[0], since[0] = 1.0, -1.0
+    error = loss.error(heard, torch.cat([distance, since], -1), 3)
+    error.backward()
+    assert error.item() == 0.0
+    assert not any(value.grad.any() for value in (heard, *loss.head.parameters()))  # a NaN would count as one
 
 
 def test_each_update_logs_its_loss_and_both_gradients_on_the_unit(steps, monkeypatch):
@@ -212,7 +241,8 @@ def test_each_update_logs_its_loss_and_both_gradients_on_the_unit(steps, monkeyp
             assert log["distances_gradient_policy"] == pytest.approx(policy.norm().item(), rel=1e-4)
             assert log["distances_gradient"] == pytest.approx((seen[0] - policy).norm().item(), rel=1e-3)
             assert bool(log["distances_gradient"]) == bool(weight)
-            own = {f"distances_{age}_{what}" for age in ("now", "in_update", "older") for what in ("m", "skill")}
+            own = {f"distances_{age}_{what}" for age in ("now", "in_update", "older")
+                   for what in ("relative_error", "skill")}
             own |= {"distances", "distances_gradient", "distances_gradient_policy"}
             assert log.keys() == plain.keys() | own
             assert all(math.isfinite(value) for value in log.values())

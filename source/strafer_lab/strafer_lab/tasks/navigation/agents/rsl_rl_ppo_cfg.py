@@ -32,13 +32,15 @@ from .depth_rnn_model import StraferDepthRNNModelCfg
 class SurroundingsPpoCfg(RslRlPpoAlgorithmCfg):
     class_name: str = "strafer_lab.tasks.navigation.agents.surroundings_ppo:SurroundingsPPO"
 
-    distances_weight: float = 1.0
+    distances_weight: float = 1.4
     """How much the loss that teaches the recurrent unit counts beside PPO's. With less the unit learns slower. More
     takes from what the reward teaches, since the two share ``max_grad_norm``. Two bounds hold it, on the recurrent
     unit, where the log measures both gradients. Once the policy drives, ``distances_gradient`` stays under a third of
     ``distances_gradient_policy``. Untrained, the policy's is near zero and no measure, so ``distances_gradient`` stays
-    under 0.25: the loss also teaches the depth encoder's projection, its gradient on the whole actor is about 2.5
-    times that on the unit, and by 0.25 it fills ``max_grad_norm`` alone."""
+    under 0.25. That has a price: on the whole actor the loss's gradient is about three times that on the unit, so from
+    a third of ``max_grad_norm`` on it fills that limit alone, and the policy's last layers learn slower in the first
+    updates. An untrained head says 1 m whatever the rooms are, so in much larger ones this gradient is larger too, and
+    the weight has to be measured there."""
 
 
 # =============================================================================

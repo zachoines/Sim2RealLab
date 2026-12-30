@@ -111,6 +111,8 @@ def main() -> None:
                              "policy, not for judging it")
     parser.add_argument("--no_robot_outline", action="store_true",
                         help="Record the command overlay without the robot's outline")
+    parser.add_argument("--record", type=str, default=None,
+                        help="Write a ProcRoom rollout's drives to this .npz, which film_drives.py redraws as an MP4")
 
     from isaaclab.app import AppLauncher
     AppLauncher.add_app_launcher_args(parser)
@@ -219,6 +221,10 @@ def main() -> None:
             disable_logger=True,
         )
         print(f"[INFO] Recording rollout to: {out_dir}")
+
+    if args.record:
+        from strafer_lab.tools.drive_record import DriveRecorder
+        env = DriveRecorder(env, args.record)
 
     env = RslRlVecEnvWrapper(env)
 

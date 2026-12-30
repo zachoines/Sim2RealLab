@@ -29,6 +29,7 @@ against a task's main-repository paths; or `condition:`, a stated condition matc
 |------|------|------|-----------|-------------------|
 | `kit-free-suite` | skill | `sim` | — | paths: area `sim` |
 | `kit-launch` | skill | `sim` | — | condition: the work ran Kit (a Kit suite, a training, evaluation or capture run, or the bridge), as its PR bodies or record show |
+| `film-drives` | skill | `sim` | training and policy export | condition: the work shows drives of a policy in a film redrawn from their record |
 | `refreeze-goldens` | skill | `sim` | — | paths: `source/strafer_lab/test_sim/env/test_composition_contract.py`, `source/strafer_lab/strafer_lab/tasks/navigation/{strafer_env_cfg,composed_env_cfg}.py`, `docs/context/training-realism.md` |
 | `worktree-measure` | skill | `any` | — | condition: the work's Evidence or record holds a before/after measurement |
 | `pr-body` | skill | `any` | — | condition: the work has a main-repository PR |

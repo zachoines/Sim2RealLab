@@ -58,6 +58,7 @@ entry-point scripts](repo-topology.md#key-entry-point-scripts).
 
 **Run provenance**
 - `train_manifest` — the training run's `train_manifest.json`, written at run start (task ID, git SHA and dirty flag, seed, env count, iterations, the wheel frame the weights trained in over the resume chain, command line, resume chain, and the depth encoder each network built, filled in once the runner has built them); `export_policy` reads it into the sidecar's `training_env_id` and `wheel_frame`, and records its file name as `training_manifest`.
+- `drive_record` — an env wrapper that records every robot's drives of a ProcRoom rollout (places, commands, paths, rooms, how each ended), and their reader.
 
 An export sidecar's `env_id` is the export env, not the training task. Read `training_env_id`, or the run's manifest.
 
@@ -65,7 +66,7 @@ An export sidecar's `env_id` is the export env, not the training task. Read `tra
 
 ## `strafer_lab/scripts/` (run directly via `$ISAACLAB -p` / `python -m` / a `make` target)
 
-- **Training / eval / export:** `train_strafer_navigation`, `play_strafer_navigation`, `eval_cadence_emulation` (closed-loop rollout under an emulated inference cadence — held ticks skip inference and re-issue the previous action; duplicate-depth ticks re-show the cached block), `export_policy`, `benchmark_policy`, `test_strafer_env`, `collect_demos`.
+- **Training / eval / export:** `train_strafer_navigation`, `play_strafer_navigation`, `film_drives` (redraws the drives that `play --record` wrote as an MP4, no Kit), `eval_cadence_emulation` (closed-loop rollout under an emulated inference cadence — held ticks skip inference and re-issue the previous action; duplicate-depth ticks re-show the cached block), `export_policy`, `benchmark_policy`, `test_strafer_env`, `collect_demos`.
 - **Scene generation:** `prep_room_usds` (generate/ingest; chains the next two), `postprocess_scene_usd` (colliders + lights), `extract_scene_metadata` (embed metadata + `UsdSemantics` labels into the USD), `generate_scenes_metadata` (combined spawn-point manifest).
 - **Capture / harness:** `capture` (the `--driver` × `--mission-source` entry point), `teleop_capture`, `run_sim_in_the_loop` (bridge + harness modes), `bridge_harness_smoke` (Jetson-free Kit smoke).
 - **Diagnostics:** `roller_bounce_probe`, `ceiling_sidedness_probe` (is the ProcRoom ceiling still opaque from below and absent from above — build-specific, re-run on a renderer upgrade), `measure_path_statistics` (baseline the path statistics over both occupancy sources; `--arm` compares generator arms).

@@ -335,6 +335,12 @@ def test_while_stopped_the_commanded_twist_is_zero_and_last_action_holds_the_las
     assert term._raw_actions.tolist() == actions[-1].tolist()  # the policy's own action is kept
 
 
+def test_the_twist_that_is_kept_is_the_one_after_the_caps():
+    term, _ = _term(1)
+    term.process_actions(torch.tensor([[1.0, 1.0, 0.0]]))
+    assert float(term.commanded_twist.abs().sum()) == pytest.approx(term._max_linear_vel)
+
+
 def test_a_partial_reset_ends_one_envs_stop_and_its_hold():
     from strafer_lab.tasks.navigation.mdp import events
 

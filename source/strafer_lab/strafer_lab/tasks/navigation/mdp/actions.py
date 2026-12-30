@@ -456,7 +456,7 @@ class MecanumWheelAction(ActionTerm):
         else:
             cap_linear = self._speed_scale * self._max_linear_vel
             cap_angular = self._speed_scale * self._max_angular_vel
-        body_velocities = l1_clamp_twist_batched(
+        self.commanded_twist = body_velocities = l1_clamp_twist_batched(  # kept for the drive record
             body_velocities,
             vel_cap_linear_m_s=cap_linear,
             vel_cap_angular_rad_s=cap_angular,

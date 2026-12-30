@@ -127,6 +127,13 @@ class SurroundingsPPO(PPO):
         # At the networks' rate, but not under ``max_grad_norm``, which PPO applies to the actor and the critic.
         self.optimizer.add_param_group({"params": loss.head.parameters()})
 
+    def train_mode(self):
+        # Not in the constructor: play, evaluation and export build the algorithm on environments without the group.
+        if GROUP not in self.storage.observations.keys():
+            raise ValueError(f"the loss of the distances needs the observation group '{GROUP}', which this environment "
+                             "does not have: train on one of the Isaac-Strafer-Nav-RLDepth tasks")
+        super().train_mode()
+
     def update(self):
         losses = super().update()
         del losses["symmetry"]  # the sum; each has its own line

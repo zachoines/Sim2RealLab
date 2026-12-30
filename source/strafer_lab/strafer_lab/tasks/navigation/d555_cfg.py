@@ -51,7 +51,7 @@ import torch
 
 import isaaclab.sim as sim_utils
 from isaaclab.sensors import ImuCfg, TiledCameraCfg
-from isaaclab.utils.math import quat_from_euler_xyz, quat_mul
+from isaaclab.utils.math import quat_apply, quat_from_euler_xyz, quat_mul
 
 from strafer_shared.constants import (
     CAMERA_OFFSET_X,
@@ -62,6 +62,7 @@ from strafer_shared.constants import (
     CAMERA_UPDATE_PERIOD_S,
     CAMERA_YAW,
     D555_HORIZONTAL_APERTURE_MM,
+    D555_IMU_FROM_LENS_M,
     D555_MEASURED_FOCAL_LENGTH_MM,
     D555_RENDER_FAR_CLIP_M,
     DEPTH_SIM_CLIP_NEAR,
@@ -94,6 +95,12 @@ D555_CAMERA_OFFSET = (CAMERA_OFFSET_X, CAMERA_OFFSET_Y, CAMERA_OFFSET_Z)
 # reports in. Quaternions are XYZW, as Isaac Lab 3.0 has them.
 _MOUNT = quat_from_euler_xyz(*torch.tensor([CAMERA_ROLL, CAMERA_PITCH, CAMERA_YAW], dtype=torch.float64))
 D555_MOUNT_ROT = tuple(_MOUNT.tolist())
+
+# The IMU's chip in body_link. An accelerometer feels a turn by the place it
+# sits at, so it takes the chip's and not the lens's.
+D555_IMU_OFFSET = tuple(
+    (_MOUNT.new_tensor(D555_CAMERA_OFFSET) + quat_apply(_MOUNT, _MOUNT.new_tensor(D555_IMU_FROM_LENS_M))).tolist()
+)
 
 # The ROS REP-103 optical frame (X-right, Y-down, Z-forward) in the housing's
 # axes (X-forward, Y-left, Z-up): the URDF's d555_depth_optical_joint.
@@ -219,7 +226,7 @@ def make_d555_imu_cfg(*, stock: bool = False) -> ImuCfg:
         prim_path=D555_IMU_PRIM_PATH,
         update_period=IMU_UPDATE_PERIOD_S,
         offset=ImuCfg.OffsetCfg(
-            pos=D555_CAMERA_OFFSET,
+            pos=D555_IMU_OFFSET,
             rot=D555_MOUNT_ROT,
         ),
     )

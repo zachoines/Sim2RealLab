@@ -32,7 +32,7 @@ import strafer_lab.bridge
 from strafer_lab.tasks.navigation.d555_cfg import (
     make_d555_camera_cfg, make_d555_imu_cfg, make_d555_perception_camera_cfg,
 )
-from strafer_shared.constants import WHEEL_JOINT_NAMES, WHEEL_RADIUS
+from strafer_shared.constants import D555_IMU_FROM_LENS_M, WHEEL_JOINT_NAMES, WHEEL_RADIUS
 
 DESCRIPTION = Path(__file__).resolve().parents[3] / "strafer_ros" / "strafer_description"
 
@@ -70,8 +70,9 @@ def frames(monkeypatch):
 
 def test_the_simulated_sensors_are_where_the_urdf_puts_the_camera(frames):
     housing, optical = frames
+    imu = housing @ _pose(np.eye(3), D555_IMU_FROM_LENS_M)
     for cfg, want in ((make_d555_camera_cfg(data_types=("distance_to_image_plane",)), optical),
-                      (make_d555_perception_camera_cfg(), optical), (make_d555_imu_cfg(), housing)):
+                      (make_d555_perception_camera_cfg(), optical), (make_d555_imu_cfg(), imu)):
         rotation = matrix_from_quat(torch.tensor(cfg.offset.rot, dtype=torch.float64)).numpy()
         np.testing.assert_allclose(_pose(rotation, cfg.offset.pos), want, atol=1e-12, err_msg=cfg.prim_path)
 

@@ -42,8 +42,8 @@ from strafer_shared.constants import IMU_UPDATE_PERIOD_S, POLICY_DECIMATION, POL
 
 from strafer_lab.tasks.navigation import step_mean_imu_kernels as step_mean  # noqa: E402
 from strafer_lab.tasks.navigation.d555_cfg import (  # noqa: E402
-    D555_CAMERA_OFFSET,
     D555_IMU_CLASS,
+    D555_IMU_OFFSET,
     D555_IMU_PRIM_PATH,
     D555_MOUNT_ROT,
     make_d555_imu_cfg,
@@ -109,7 +109,7 @@ class _Imu:
     """The sensor's state and call sequence: ``SensorBase``'s timestamps and outdated flags, the IMU's buffers, and
     either ``StepMeanImu``'s fill (``stock=False``) or Isaac Lab's (``stock=True``, its divisor the last dt)."""
 
-    def __init__(self, n, stock=False, offset=D555_CAMERA_OFFSET):
+    def __init__(self, n, stock=False, offset=D555_IMU_OFFSET):
         self.n, self.stock, self._dt = n, stock, None
         self.is_outdated = wp.ones(n, dtype=wp.bool, device=DEV)
         self.timestamp = wp.zeros(n, dtype=wp.float32, device=DEV)
@@ -347,7 +347,7 @@ def _assert_step_mean_imu(where, imu):
     assert str(imu.class_type) == D555_IMU_CLASS, f"{where} builds {imu.class_type}"
     assert imu.prim_path == D555_IMU_PRIM_PATH, where
     assert imu.update_period == IMU_UPDATE_PERIOD_S, where
-    assert tuple(imu.offset.pos) == tuple(D555_CAMERA_OFFSET), where
+    assert tuple(imu.offset.pos) == tuple(D555_IMU_OFFSET), where
     assert tuple(imu.offset.rot) == tuple(D555_MOUNT_ROT), where
 
 
@@ -458,7 +458,7 @@ def test_an_env_not_stepped_since_its_reset_reads_the_reading_at_rest():
     np.testing.assert_array_equal(ours["elapsed"], state["span"])
 
 
-@pytest.mark.parametrize("offset", [COM_B, D555_CAMERA_OFFSET], ids=["center_of_mass", "d555"])
+@pytest.mark.parametrize("offset", [COM_B, D555_IMU_OFFSET], ids=["center_of_mass", "d555"])
 @pytest.mark.parametrize("decimation", [1, 2, POLICY_DECIMATION])
 @pytest.mark.parametrize("lazy", [True, False], ids=["lazy", "eager"])
 def test_a_steady_turn_reads_the_mean_in_the_mid_point_axes(offset, decimation, lazy):
@@ -473,8 +473,8 @@ def test_a_steady_turn_reads_the_mean_in_the_mid_point_axes(offset, decimation, 
 def test_a_sign_flipped_stored_orientation_reads_the_same():
     """-q is the same rotation as q. The fill aligns the stored quaternion's sign before the midpoint; without that,
     q_prev + q_now nearly cancels."""
-    plain = _turn(POLICY_DECIMATION, True, D555_CAMERA_OFFSET)
-    flipped = _turn(POLICY_DECIMATION, True, D555_CAMERA_OFFSET, flip_stored=True)
+    plain = _turn(POLICY_DECIMATION, True, D555_IMU_OFFSET)
+    flipped = _turn(POLICY_DECIMATION, True, D555_IMU_OFFSET, flip_stored=True)
     np.testing.assert_allclose(flipped, plain, rtol=0, atol=1e-6)
 
 
@@ -497,7 +497,7 @@ def test_pitching_during_a_span_reads_gravity_in_the_reads_axes_and_the_motion_i
     be off by about g w T / 2."""
     rate, span = 1.0, POLICY_DECIMATION * POLICY_SIM_DT
     w = np.array([0.0, rate, 0.0])
-    motion = _sinc(rate * span / 2) * np.cross(w, np.cross(w, np.asarray(D555_CAMERA_OFFSET) - np.asarray(COM_B)))
+    motion = _sinc(rate * span / 2) * np.cross(w, np.cross(w, np.asarray(D555_IMU_OFFSET) - np.asarray(COM_B)))
     imu = _Imu(1)
     imu.ang[0] = w
     pitch = 0.0

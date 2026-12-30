@@ -646,16 +646,18 @@ def _():
 
 @row("Camera mount", {"measured"})
 def _():
-    from isaaclab.utils.math import euler_xyz_from_quat
+    from isaaclab.utils.math import euler_xyz_from_quat, quat_apply_inverse
 
     from strafer_shared.constants import WHEEL_RADIUS
 
     def cell(t):
         scene = _c(t).scene
         ahead, left, up = scene.d555_camera.offset.pos
-        assert scene.d555_imu.offset.pos == scene.d555_camera.offset.pos
-        roll, pitch, yaw = (math.degrees(a) for a in euler_xyz_from_quat(torch.tensor([scene.d555_imu.offset.rot])))
-        return [WHEEL_RADIUS + up, ahead, left, -pitch, yaw, roll]
+        lens, imu, turn = (torch.tensor([v], dtype=torch.float64) for v in (
+            scene.d555_camera.offset.pos, scene.d555_imu.offset.pos, scene.d555_imu.offset.rot))
+        roll, pitch, yaw = (math.degrees(a) for a in euler_xyz_from_quat(turn))
+        chip = (1000 * quat_apply_inverse(turn, imu - lens))[0].tolist()
+        return [WHEEL_RADIUS + up, ahead, left, -pitch, yaw, roll, -chip[0], -chip[1], chip[2]]
     return {**_tiers(cell), "models": [], "basis": [0.2]}
 
 
@@ -1090,8 +1092,8 @@ ANCHORS = {
     "step_mean_imu_kernels.py#L38": "def step_mean_imu_update_kernel(",
     "noise_models.py#L511": "class DepthNoiseModel(", "d555_noise.py#L91": "class D555NoiseCfg",
     "d555_sensor.py#L111": "def stereo_validity",
-    "observations.py#L48": "def reduce_depth_to_policy_grid", "d555_cfg.py#L164": "focal_length=",
-    "d555_cfg.py#L96": "D555_MOUNT_ROT = ",
+    "observations.py#L48": "def reduce_depth_to_policy_grid", "d555_cfg.py#L171": "focal_length=",
+    "d555_cfg.py#L97": "D555_MOUNT_ROT = ",
     "composed_env_cfg.py#L555": "num_rerenders_on_reset = 1", "planner.py#L340": "def perturb_waypoints(",
     "proc_room.py#L476": "def generate_proc_room", "sim_real_cfg.py#L884": "IDEAL_SIM_CONTRACT",
 }

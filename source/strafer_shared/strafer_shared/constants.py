@@ -198,6 +198,10 @@ D555_MEASURED_FOCAL_LENGTH_MM = D555_MEASURED_FX_PX * D555_HORIZONTAL_APERTURE_M
 # The D555's stereo baseline: 95 mm.
 D555_BASELINE_M = 0.095
 
+# The IMU's chip in the D555's housing, from the left imager's lens: meters
+# forward, left and up, as the camera's own driver gives it.
+D555_IMU_FROM_LENS_M = (-0.0223, -0.0374, 0.00719)
+
 # The nearest depth the D555 returns: the bench sensor's nearest finite
 # return, near where a 126-disparity search ends at 640x360 (f·B / 126,
 # 0.242 m). Measured on the bench, not at the robot's mount height.

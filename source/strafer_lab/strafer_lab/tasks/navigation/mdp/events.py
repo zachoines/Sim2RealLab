@@ -27,6 +27,7 @@ from isaaclab.managers import ManagerTermBase
 
 from strafer_shared.constants import MECANUM_ROLLERS_PER_WHEEL, POLICY_PERIOD_S, WHEEL_JOINT_NAMES
 
+from ..d555_cfg import D555_MOUNT_ROT
 from .subgoal_drift import SubgoalDriftProcess
 from .tf_age import TfAgeProcess
 from .sensor_outage import SOURCES as OUTAGE_SOURCES, OutageAware, OutageProcess
@@ -652,8 +653,9 @@ def randomize_d555_mount_offset(
 
     The Intel RealSense D555 is bolted to a bracket on the chassis. Small
     mounting imprecision means the sensor frame differs slightly from the
-    nominal body frame. The IMU and the cameras share one housing, so one
-    random rotation is drawn for it; the perception camera does not take it.
+    measured mount (``D555_MOUNT_ROT``). The IMU and the cameras share one
+    housing, so one random rotation is drawn for it, about the housing's own
+    axes; the perception camera does not take it.
 
     This event samples a small random rotation (roll, pitch, yaw each
     within ±max_angle_deg) per environment and stores it as a quaternion
@@ -707,19 +709,22 @@ def d555_camera_mount_local_quat(
 ) -> torch.Tensor:
     """Camera-prim local orientation under a sampled mount misalignment.
 
-    ``randomize_d555_mount_offset`` stores the rotation that takes a body-frame
-    vector to its components in the misaligned sensor frame, so the housing's
-    own rotation — what the prim's frame orientation needs — is its inverse.
+    ``randomize_d555_mount_offset`` stores the rotation that takes a vector in
+    the measured mount's axes to its components in the misaligned sensor frame,
+    so the housing's own rotation — what the prim's frame orientation needs —
+    is its inverse, about those axes and not the body's.
 
     Args:
         mount_quat: (N, 4) sampled mount offset, XYZW.
-        nominal_quat: (N, 4) or (1, 4) nominal camera-prim local orientation
-            in the prim's own convention, XYZW.
+        nominal_quat: (N, 4) or (1, 4) camera-prim local orientation at the
+            measured mount, in the prim's own convention, XYZW.
 
     Returns:
         (N, 4) local orientation to author on the camera prim, XYZW.
     """
-    return quat_mul(quat_inv(mount_quat), nominal_quat.expand_as(mount_quat))
+    measured = mount_quat.new_tensor(D555_MOUNT_ROT).expand_as(mount_quat)
+    housing = quat_mul(measured, quat_inv(mount_quat))
+    return quat_mul(housing, quat_mul(quat_inv(measured), nominal_quat.expand_as(mount_quat)))
 
 
 # Only there to make each camera write a new value. A reset has to write every camera, or the pictures of the robots

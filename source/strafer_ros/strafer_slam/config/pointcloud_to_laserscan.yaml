@@ -6,8 +6,8 @@
 # min over a vertical row window produced a phantom arc at ~3.5 m wherever
 # the camera's downward FOV cone clipped the floor.
 #
-# Camera mount: CAMERA_OFFSET_Z = 0.25 m. Body height ~ 0.30 m. The
-# 0.05 → 0.30 m band keeps the camera's horizon-level returns without
+# The lens is CAMERA_OFFSET_Z over base_link, inside the 0.05 → 0.30 m
+# band, so the band keeps the returns at the lens's own height without
 # capturing the floor or the operator's head.
 
 pointcloud_to_laserscan:

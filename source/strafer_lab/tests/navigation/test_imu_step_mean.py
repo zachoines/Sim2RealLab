@@ -45,7 +45,7 @@ from strafer_lab.tasks.navigation.d555_cfg import (  # noqa: E402
     D555_CAMERA_OFFSET,
     D555_IMU_CLASS,
     D555_IMU_PRIM_PATH,
-    D555_IMU_ROT,
+    D555_MOUNT_ROT,
     make_d555_imu_cfg,
 )
 
@@ -120,7 +120,7 @@ class _Imu:
         self.ang_vel_b = wp.zeros(n, dtype=wp.vec3f, device=DEV)
         self.lin_acc_b = wp.zeros(n, dtype=wp.vec3f, device=DEV)
         self.offset_pos_b = _vec3([offset] * n)
-        self.offset_quat_b = wp.array(np.tile(D555_IMU_ROT, (n, 1)).astype(np.float32), dtype=wp.quatf, device=DEV)
+        self.offset_quat_b = wp.array(np.tile([0, 0, 0, 1.0], (n, 1)).astype(np.float32), dtype=wp.quatf, device=DEV)  # level
         self.gravity_bias_w = _vec3([GRAVITY_BIAS] * n)
         self.coms = wp.array(
             np.tile([*COM_B, 0, 0, 0, 1], (n, 1)).astype(np.float32), dtype=wp.transformf, device=DEV
@@ -348,7 +348,7 @@ def _assert_step_mean_imu(where, imu):
     assert imu.prim_path == D555_IMU_PRIM_PATH, where
     assert imu.update_period == IMU_UPDATE_PERIOD_S, where
     assert tuple(imu.offset.pos) == tuple(D555_CAMERA_OFFSET), where
-    assert tuple(imu.offset.rot) == tuple(D555_IMU_ROT), where
+    assert tuple(imu.offset.rot) == tuple(D555_MOUNT_ROT), where
 
 
 def test_every_composed_scene_builds_the_step_mean_imu_and_keeps_the_lazy_update():

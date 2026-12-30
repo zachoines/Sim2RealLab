@@ -13,10 +13,13 @@ same environment uses, and claims, writes and checks nothing.
 import argparse
 import datetime
 import json
+import math
 import os
 import re
 
-from strafer_shared.constants import CAMERA_OFFSET_X, CAMERA_OFFSET_Y, CAMERA_OFFSET_Z
+from strafer_shared.constants import (
+    CAMERA_OFFSET_X, CAMERA_OFFSET_Y, CAMERA_OFFSET_Z, CAMERA_PITCH, CAMERA_ROLL, CAMERA_YAW,
+)
 
 # Every caller in strafer_bringup spells its database_path default exactly like
 # this. Receiving this value, or an empty one, means nobody chose a path and the
@@ -30,9 +33,9 @@ SCENE_TOKEN_ENV = "STRAFER_SLAM_SCENE_TOKEN"
 # Sits beside the database so deleting the db (or its volume) takes both.
 SIDECAR_SUFFIX = ".scene.json"
 
-# base_link -> d555_link (m): the URDF's d555_mount origin, from the same
-# constants. Every database is keyed to it.
-CAMERA_MOUNT = (CAMERA_OFFSET_X, CAMERA_OFFSET_Y, CAMERA_OFFSET_Z)
+# base_link -> d555_link (m, then roll, pitch and yaw in rad): the URDF's
+# d555_mount origin, from the same constants. Every database is keyed to it.
+CAMERA_MOUNT = (CAMERA_OFFSET_X, CAMERA_OFFSET_Y, CAMERA_OFFSET_Z, CAMERA_ROLL, CAMERA_PITCH, CAMERA_YAW)
 
 
 def slug(value: str) -> str:
@@ -46,12 +49,10 @@ def scene_key(task_id: str, scene_token: str) -> str:
 
 
 def mount_tag(mount) -> str:
-    """``<x>_<y>_<z>``: a camera mount in millimetres to 0.1 mm, without ``.0``."""
-    def mm(metres):
-        tenths = round(metres * 10000)
-        whole, tenth = divmod(abs(tenths), 10)
-        return ("-" if tenths < 0 else "") + str(whole) + (f".{tenth}" if tenth else "")
-    return "_".join(mm(v) for v in mount)
+    """``<x>_<y>_<z>_<roll>_<pitch>_<yaw>``: a camera mount in millimetres to 0.1 mm and
+    degrees to 0.01, without trailing zeros."""
+    rounded = [round(v * 1000, 1) for v in mount[:3]] + [round(math.degrees(v), 2) for v in mount[3:]]
+    return "_".join(f"{v + 0.0:g}" for v in rounded)  # + 0.0: no negative zero
 
 
 def database_key(scene: str, mount) -> str:

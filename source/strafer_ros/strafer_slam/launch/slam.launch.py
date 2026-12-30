@@ -29,13 +29,14 @@ from another camera mount, whose features sit against that mount's camera pose.
 
 ``task_id`` / ``scene_key`` (env ``STRAFER_SLAM_TASK_ID`` /
 ``STRAFER_SLAM_SCENE_TOKEN``) form a scene key. A database's key is that scene
-key, ``@`` and the camera mount (``CAMERA_OFFSET_X/Y/Z`` in millimetres, the
-URDF's ``d555_mount``), so an empty scene key keys the database to the mount
-alone. Left at its default, ``database_path`` becomes
-``~/.ros/rtabmap_<key>.db``. A ``<db>.scene.json`` sidecar records the key, and
-an existing database loads only under the key it records: a launch that finds
-another key, or none, aborts. An explicit ``database_path:=`` chooses the file,
-not that check. The TF publisher must run on the same constants.
+key, ``@`` and the camera mount (``CAMERA_OFFSET_X/Y/Z`` in millimetres and
+``CAMERA_ROLL/PITCH/YAW`` in degrees, the URDF's ``d555_mount``), so an empty
+scene key keys the database to the mount alone. Left at its default,
+``database_path`` becomes ``~/.ros/rtabmap_<key>.db``. A ``<db>.scene.json``
+sidecar records the key, and an existing database loads only under the key it
+records: a launch that finds another key, or none, aborts. An explicit
+``database_path:=`` chooses the file, not that check. The TF publisher must run
+on the same constants.
 """
 
 import os

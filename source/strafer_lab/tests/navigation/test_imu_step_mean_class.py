@@ -25,15 +25,18 @@ import pytest
 wp = pytest.importorskip("warp")
 torch = pytest.importorskip("torch")
 
+from isaaclab.utils.math import matrix_from_quat  # noqa: E402
+
 from strafer_shared.constants import POLICY_DECIMATION, POLICY_SIM_DT  # noqa: E402
 
-from strafer_lab.tasks.navigation.d555_cfg import make_d555_imu_cfg  # noqa: E402
+from strafer_lab.tasks.navigation.d555_cfg import D555_MOUNT_ROT, make_d555_imu_cfg  # noqa: E402
 
 DEV = "cpu"
 DT = POLICY_SIM_DT
 G = np.array([0.0, 0.0, 9.81])
 ACC = np.array([1.0, -0.5, 0.25])  # the body's constant world acceleration, m/s^2
 COM_B = (0.0, 0.0, 0.084)
+MOUNT = matrix_from_quat(torch.tensor(D555_MOUNT_ROT, dtype=torch.float64)).numpy()  # the sensor's axes in the body's
 
 
 @pytest.fixture(scope="module")
@@ -112,7 +115,7 @@ def _physics(s, decimation, lazy):
 
 def _read(s):
     s.data  # noqa: B018  (the observation terms' read: the lazy fill)
-    return s._data._lin_acc_b.numpy().astype(float) - G
+    return s._data._lin_acc_b.numpy().astype(float) @ MOUNT.T - G  # in the body's axes, without gravity
 
 
 @pytest.mark.parametrize("decimation", [1, 2, POLICY_DECIMATION])
@@ -160,7 +163,7 @@ def test_a_reset_after_the_physics_loop_starts_a_new_span(classes, ids, read_bef
             continue
         np.testing.assert_allclose(acc[0], ACC, rtol=0, atol=2e-4, err_msg=f"env 0, step {step}")
         if step == 2:
-            np.testing.assert_array_equal(s._data._lin_acc_b.numpy()[1], G.astype(np.float32))
+            np.testing.assert_allclose(s._data._lin_acc_b.numpy()[1], G @ MOUNT, rtol=0, atol=2e-6)
             np.testing.assert_array_equal(s._data._ang_vel_b.numpy()[1], np.zeros(3, dtype=np.float32))
             np.testing.assert_array_equal(s._prev_quat_s.numpy()[1], np.zeros(4, dtype=np.float32))
         else:

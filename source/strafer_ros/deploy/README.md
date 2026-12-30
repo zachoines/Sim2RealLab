@@ -258,11 +258,11 @@ STRAFER_SLAM_SCENE_TOKEN=run4        # -> ~/.ros/rtabmap_run4@<mount>.db
 ```
 
 The camera mount is part of the key: `<mount>` is `CAMERA_OFFSET_X/Y/Z` in
-millimetres to 0.1 mm, joined by `_`. With neither a task id nor a token (the
-real robot) the database is `~/.ros/rtabmap_@<mount>.db`. It reloads on every
-boot of the same image. An image built with other mount constants derives that
-mount's name, so it maps fresh unless that mount was mapped before. The launch
-prints what it chose:
+millimetres to 0.1 mm and `CAMERA_ROLL/PITCH/YAW` in degrees to 0.01, joined by
+`_`. With neither a task id nor a token (the real robot) the database is
+`~/.ros/rtabmap_@<mount>.db`. It reloads on every boot of the same image. An
+image built with other mount constants derives that mount's name, so it maps
+fresh unless that mount was mapped before. The launch prints what it chose:
 `[strafer_slam] database=<path> key=<key>`, and
 `ros2 run strafer_slam database_path` prints the database a launch with the same
 environment uses.

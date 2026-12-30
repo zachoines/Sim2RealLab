@@ -140,8 +140,7 @@ class D555NoiseCfg:
 
     shape_grad_px: float = 0.3
     """The vertical disparity gradient, in px per row, at which T and S take their floor shapes in full: under the
-    floor's on the robot (B / h: 0.095 m over the camera's measured 0.279 m, 0.34) and the floor's in the render (the
-    lens 0.298 m up, 0.32)."""
+    floor's under a level camera (B / h: 0.095 m over the lens's 0.2775 m, 0.34)."""
 
     s_sigma0_px: float = 0.022
     """S's amplitude on a surface with no disparity gradient, in px."""
@@ -186,8 +185,8 @@ class D555NoiseCfg:
 
     hole_floor_grad_px: float = 0.17
     """The vertical disparity gradient, in px per row, from which a surface takes ``hole_p_floor`` in full; the share
-    rises linearly from ``hole_p_base`` at 0. Half the floor's gradient on the robot (B / h: 0.095 m over the camera's
-    measured 0.279 m), so a floor seen from up to twice that height takes it in full."""
+    rises linearly from ``hole_p_base`` at 0. Half the floor's gradient on the robot (B / h: 0.095 m over the lens's
+    0.2775 m), so a floor seen from up to twice that height takes it in full."""
 
     # Sides are named by where the pixel lies beside the near surface, not by where the edge lies from the pixel.
     # The rim, from the nearest depth edge on each side: each the share at the edge and its decay length, in px. Fitted

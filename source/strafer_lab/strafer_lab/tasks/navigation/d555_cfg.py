@@ -27,11 +27,12 @@ resolution (``PERCEPTION_WIDTH`` / ``PERCEPTION_HEIGHT``), lens specs
 (``CAMERA_HZ`` / ``CAMERA_UPDATE_PERIOD_S``), IMU rate (``IMU_HZ`` /
 ``IMU_UPDATE_PERIOD_S``), depth-sensor saturation limits
 (``DEPTH_CLIP_NEAR``, ``DEPTH_CLIP_FAR`` — applied in software in
-``observations.depth_image``), and mount offset (``CAMERA_OFFSET_X/Y/Z``)
-— lives in ``strafer_shared`` so the Jetson real-robot driver and the
-Isaac Sim cameras share one specification. Both factories build from the real
-unit's measured focal length (``D555_MEASURED_FOCAL_LENGTH_MM``: fx = fy =
-321.522 px at 640x360) over the datasheet aperture; the datasheet focal length
+``observations.depth_image``), and mount (``CAMERA_OFFSET_X/Y/Z``,
+``CAMERA_ROLL/PITCH/YAW``) — lives in ``strafer_shared`` so the Jetson
+real-robot stack and the Isaac Sim cameras share one specification. Both
+factories build from the real unit's measured focal length
+(``D555_MEASURED_FOCAL_LENGTH_MM``: fx = fy = 321.522 px at 640x360) over the
+datasheet aperture; the datasheet focal length
 (``D555_FOCAL_LENGTH_MM``, 335.652 px) stays beside it. The renderer
 frustum clip (``D555_RENDER_FAR_CLIP_M``) is sim-only and intentionally
 decoupled from the depth-sensor limit so RGB and other render-product
@@ -46,14 +47,20 @@ they differ only in prim path and channel set.
 
 from __future__ import annotations
 
+import torch
+
 import isaaclab.sim as sim_utils
 from isaaclab.sensors import ImuCfg, TiledCameraCfg
+from isaaclab.utils.math import quat_from_euler_xyz, quat_mul
 
 from strafer_shared.constants import (
     CAMERA_OFFSET_X,
     CAMERA_OFFSET_Y,
     CAMERA_OFFSET_Z,
+    CAMERA_PITCH,
+    CAMERA_ROLL,
     CAMERA_UPDATE_PERIOD_S,
+    CAMERA_YAW,
     D555_HORIZONTAL_APERTURE_MM,
     D555_MEASURED_FOCAL_LENGTH_MM,
     D555_RENDER_FAR_CLIP_M,
@@ -83,14 +90,15 @@ D555_IMU_PRIM_PATH = "{ENV_REGEX_NS}/Robot/strafer/body_link"
 # so strafer_lab scene configs can pass it directly to OffsetCfg(pos=...).
 D555_CAMERA_OFFSET = (CAMERA_OFFSET_X, CAMERA_OFFSET_Y, CAMERA_OFFSET_Z)
 
-# Isaac Sim camera-frame quaternion: rotates Isaac Sim's default camera
-# axes onto the ROS REP-103 optical frame (X-right, Y-down, Z-forward).
-# This is a sim-side transform, not a hardware property — the Jetson
-# executor's RealSense driver publishes frames directly in the ROS frame
-# convention, so no equivalent rotation is needed on the real robot.
-# Values use the XYZW convention required by Isaac Lab 3.0.
-D555_CAMERA_ROT_ROS = (-0.5, 0.5, -0.5, 0.5)
-D555_IMU_ROT = (0.0, 0.0, 0.0, 1.0)  # identity, XYZW
+# The housing's orientation in body_link, the URDF's d555_mount, which the IMU
+# reports in. Quaternions are XYZW, as Isaac Lab 3.0 has them.
+_MOUNT = quat_from_euler_xyz(*torch.tensor([CAMERA_ROLL, CAMERA_PITCH, CAMERA_YAW], dtype=torch.float64))
+D555_MOUNT_ROT = tuple(_MOUNT.tolist())
+
+# The ROS REP-103 optical frame (X-right, Y-down, Z-forward) in the housing's
+# axes (X-forward, Y-left, Z-up): the URDF's d555_color_optical_joint.
+D555_OPTICAL_AXES = (-0.5, 0.5, -0.5, 0.5)
+D555_CAMERA_ROT_ROS = tuple(quat_mul(_MOUNT, _MOUNT.new_tensor(D555_OPTICAL_AXES)).tolist())
 
 # The cameras' update period: half a physics step short of the frame period, at which they are read. A read gives a new
 # picture only once the update period has passed on the sensor's float32 clock, which runs from the last reset. Were
@@ -212,6 +220,6 @@ def make_d555_imu_cfg(*, stock: bool = False) -> ImuCfg:
         update_period=IMU_UPDATE_PERIOD_S,
         offset=ImuCfg.OffsetCfg(
             pos=D555_CAMERA_OFFSET,
-            rot=D555_IMU_ROT,
+            rot=D555_MOUNT_ROT,
         ),
     )

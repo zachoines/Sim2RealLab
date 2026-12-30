@@ -129,9 +129,16 @@ HEADING_SCALE = 1.0 / 3.141592653589793  # Heading error [-pi, pi] -> [-1, 1]
 # Camera (Intel RealSense D555)
 # =============================================================================
 
-CAMERA_OFFSET_X = 0.20  # meters forward from body_link
-CAMERA_OFFSET_Y = 0.0  # meters left from body_link
-CAMERA_OFFSET_Z = 0.25  # meters up from body_link
+# Where the lens sits and looks, measured on the robot: the left imager, whose view the depth picture is, from
+# body_link, which lies between the four wheels at the height of their axles. The simulated cameras, the simulated
+# IMU and the robot's URDF all take it from here.
+CAMERA_OFFSET_X = 0.216  # meters forward, to the depth's zero, 5 mm behind the front glass
+CAMERA_OFFSET_Y = 0.045  # meters left
+CAMERA_OFFSET_Z = 0.2295  # meters up: the lens is 0.2775 m over the floor
+# Its turn as a URDF's rpy, radians about body_link's x, y and z axes.
+CAMERA_ROLL = math.radians(0.18)  # leaning to its right
+CAMERA_PITCH = math.radians(-1.01)  # looking up
+CAMERA_YAW = math.radians(0.65)  # looking to the left, known to about 0.2 degrees
 
 # Policy depth input resolution (downsampled from the 640x360 perception
 # stream). 80x45 is 16:9, matching the real D555 / perception camera aspect.

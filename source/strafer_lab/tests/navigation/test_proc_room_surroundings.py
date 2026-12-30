@@ -25,17 +25,18 @@ import warp as wp
 
 import eval_cadence_emulation
 from isaaclab.managers import ObservationGroupCfg, ObservationManager, ObservationTermCfg
-from isaaclab.utils.math import quat_apply, quat_from_euler_xyz, quat_mul
+from isaaclab.utils.math import matrix_from_quat, quat_apply, quat_from_euler_xyz, quat_mul
 from strafer_lab.tasks.navigation import composed_env_cfg, strafer_env_cfg as _env_cfg
-from strafer_lab.tasks.navigation.d555_cfg import D555_CAMERA_ROT_ROS
+from strafer_lab.tasks.navigation.d555_cfg import D555_CAMERA_OFFSET, D555_OPTICAL_AXES
 from strafer_lab.tasks.navigation.mdp import surroundings
 from strafer_lab.tasks.navigation.mdp.proc_room import (
     FORM_SLOTS, GRID_RES, GRID_SIZE, NUM_OBJECTS, PIECES, SLOTS, WALLS, _part_poses, generate_proc_room,
 )
 from strafer_lab.tasks.navigation.sim_real_cfg import ROBUST_TRAINING_CONTRACT, get_depth_noise
 from strafer_shared.constants import (
-    CAMERA_OFFSET_X, CAMERA_OFFSET_Z, CHASSIS_COLLIDER_TOP, CHASSIS_GROUND_CLEARANCE, D555_BASELINE_M,
-    D555_MEASURED_FX_PX, D555_MIN_DEPTH_M, DEPTH_MAX, PERCEPTION_HEIGHT, PERCEPTION_WIDTH, WHEEL_RADIUS,
+    CAMERA_OFFSET_X, CAMERA_OFFSET_Z, CAMERA_PITCH, CAMERA_ROLL, CAMERA_YAW, CHASSIS_COLLIDER_TOP,
+    CHASSIS_GROUND_CLEARANCE, D555_BASELINE_M, D555_MEASURED_FX_PX, D555_MIN_DEPTH_M, DEPTH_MAX, PERCEPTION_HEIGHT,
+    PERCEPTION_WIDTH, WHEEL_RADIUS,
 )
 
 _DEVICES = ["cpu"] + ["cuda"] * torch.cuda.is_available()
@@ -184,7 +185,7 @@ def _poses(poses, device):
     """The body's pose and the camera's, as the simulator has them: position and XYZW quaternion."""
     x, y, yaw, pitch, roll = torch.tensor(poses, dtype=torch.float32, device=device).unbind(-1)
     body = quat_from_euler_xyz(yaw * 0, yaw * 0, yaw)
-    camera = quat_mul(quat_from_euler_xyz(roll, pitch, yaw), body.new_tensor(D555_CAMERA_ROT_ROS).expand_as(body))
+    camera = quat_mul(quat_from_euler_xyz(roll, pitch, yaw), body.new_tensor(D555_OPTICAL_AXES).expand_as(body))
     z = torch.full_like(x, WHEEL_RADIUS)
     mount = body.new_tensor((CAMERA_OFFSET_X, 0, CAMERA_OFFSET_Z)).expand(len(x), 3)
     lens = torch.stack([x, y, z], -1) + quat_apply(body, mount)
@@ -372,8 +373,17 @@ def test_a_tables_legs_end_at_the_floor_and_show_what_stands_behind_them():
     assert around.steps_since_shown[0, [23, 0]].tolist() == [0, 0]
 
 
+def _turn(axis, angle):
+    i, j = (axis + 1) % 3, (axis + 2) % 3
+    turn = np.eye(3)
+    turn[i, i] = turn[j, j] = math.cos(angle)
+    turn[i, j], turn[j, i] = -math.sin(angle), math.sin(angle)
+    return turn
+
+
 def test_the_camera_pose_follows_the_body_and_the_mount():
-    """A stored mount yaw of +3 degrees turns the camera by -3 degrees in the body; a translation moves its lens."""
+    """The measured mount rides the body. A stored mount yaw of +3 degrees turns the housing by -3 degrees about its own
+    upright, and a translation moves the lens."""
     yaw = torch.tensor([0.0, 1.0, -2.5, 3.0])
     at = _Scene.env_origins + torch.tensor([1.0, 2.0, WHEEL_RADIUS])
     body = torch.cat([at, quat_from_euler_xyz(yaw * 0, yaw * 0, yaw)], -1)
@@ -383,15 +393,14 @@ def test_the_camera_pose_follows_the_body_and_the_mount():
     env._d555_mount_quat = quat_from_euler_xyz(offset * 0, offset * 0, offset)
     env._d555_mount_translation = torch.tensor([[0.0, 0.0, 0.0], [0.01, 0.0, 0.0], [0.0, 0.0, 0.0], [0.0, 0.0, 0.02]])
     pose = surroundings.camera_pose(env)
-    ahead = quat_apply(pose[:, 3:], torch.tensor([0.0, 0.0, 1.0]).expand(4, 3))
-    assert torch.allclose(ahead, torch.stack([(yaw - offset).cos(), (yaw - offset).sin(), yaw * 0], -1), atol=1e-5)
-    down = quat_apply(pose[:, 3:], torch.tensor([0.0, 1.0, 0.0]).expand(4, 3))
-    assert torch.allclose(down, torch.tensor([0.0, 0.0, -1.0]).expand(4, 3), atol=1e-5)
-    forward = CAMERA_OFFSET_X + env._d555_mount_translation[:, 0]
-    lens = at[:, :2] + forward[:, None] * torch.stack([yaw.cos(), yaw.sin()], -1)
-    assert torch.allclose(pose[:, :2], lens, atol=1e-5)
-    height = WHEEL_RADIUS + CAMERA_OFFSET_Z + env._d555_mount_translation[:, 2]
-    assert torch.allclose(pose[:, 2], height, atol=1e-5), "heights are above the env's own floor"
+    axes = matrix_from_quat(pose[:, 3:]).numpy()
+    mount = _turn(2, CAMERA_YAW) @ _turn(1, CAMERA_PITCH) @ _turn(0, CAMERA_ROLL)
+    for n in range(4):
+        ahead, left, up = (_turn(2, yaw[n]) @ mount @ _turn(2, -offset[n])).T
+        np.testing.assert_allclose(axes[n].T, [-left, -up, ahead], atol=1e-5)
+        lens = _turn(2, yaw[n]) @ (np.array(D555_CAMERA_OFFSET) + env._d555_mount_translation[n].numpy())
+        np.testing.assert_allclose(pose[n, :2], at[n, :2] + lens[:2], atol=1e-5)
+        assert pose[n, 2].item() == pytest.approx(WHEEL_RADIUS + lens[2], abs=1e-5), "over the env's own floor"
 
 
 def test_the_body_heights_are_the_colliders():

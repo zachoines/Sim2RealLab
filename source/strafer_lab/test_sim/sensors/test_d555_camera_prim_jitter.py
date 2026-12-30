@@ -110,7 +110,7 @@ def test_reset_points_every_camera_through_its_own_offset(env):
     magnitudes = quats.abs()
     spread = magnitudes.max(dim=0).values - magnitudes.min(dim=0).values
     assert spread.max().item() > 1e-4, "every camera sits on the same orientation"
-    nominal = 0.5  # |components| of the nominal mount, before any offset
+    nominal = 0.5  # |components| of the optical axes; the measured mount moves them by under 0.01
     assert (magnitudes - nominal).abs().max().item() < 0.05, (
         "an offset far outside the mount band reached the prim"
     )

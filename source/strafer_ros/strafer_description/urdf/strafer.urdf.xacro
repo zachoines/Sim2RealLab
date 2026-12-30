@@ -34,10 +34,13 @@
   <xacro:arg name="chassis_height"           default="-1"/>
   <xacro:arg name="chassis_ground_clearance" default="-1"/>
 
-  <!-- Camera mount offsets from base_link -->
+  <!-- Camera mount from base_link: offsets, and its turn in radians -->
   <xacro:arg name="camera_x" default="-1"/>
   <xacro:arg name="camera_y" default="-1"/>
   <xacro:arg name="camera_z" default="-1"/>
+  <xacro:arg name="camera_roll"  default="-1"/>
+  <xacro:arg name="camera_pitch" default="-1"/>
+  <xacro:arg name="camera_yaw"   default="-1"/>
 
   <!-- Mass budget -->
   <xacro:arg name="mass_wheel_assembly" default="-1"/>
@@ -61,6 +64,9 @@
   <xacro:property name="camera_x"            value="$(arg camera_x)"/>
   <xacro:property name="camera_y"            value="$(arg camera_y)"/>
   <xacro:property name="camera_z"            value="$(arg camera_z)"/>
+  <xacro:property name="camera_roll"         value="$(arg camera_roll)"/>
+  <xacro:property name="camera_pitch"        value="$(arg camera_pitch)"/>
+  <xacro:property name="camera_yaw"          value="$(arg camera_yaw)"/>
   <xacro:property name="mass_wheel_assembly" value="$(arg mass_wheel_assembly)"/>
   <xacro:property name="mass_chassis"        value="$(arg mass_chassis)"/>
   <xacro:property name="mass_camera"         value="$(arg mass_camera)"/>
@@ -202,7 +208,8 @@
 
   <!-- ================================================================== -->
   <!-- Camera mount: Intel RealSense D555                                 -->
-  <!-- Offsets from CAMERA_OFFSET_X/Y/Z in constants.py                   -->
+  <!-- From CAMERA_OFFSET_X/Y/Z and CAMERA_ROLL/PITCH/YAW in constants.py -->
+  <!-- d555_link's origin is the left imager's lens                       -->
   <!-- ================================================================== -->
 
   <link name="d555_link">
@@ -233,7 +240,7 @@
   <joint name="d555_mount" type="fixed">
     <parent link="base_link"/>
     <child link="d555_link"/>
-    <origin xyz="${camera_x} ${camera_y} ${camera_z}" rpy="0 0 0"/>
+    <origin xyz="${camera_x} ${camera_y} ${camera_z}" rpy="${camera_roll} ${camera_pitch} ${camera_yaw}"/>
   </joint>
 
   <!-- Optical frame: camera convention (x=right, y=down, z=forward) rotated

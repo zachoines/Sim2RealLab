@@ -12,7 +12,7 @@ import math
 from typing import TYPE_CHECKING
 
 import torch
-from isaaclab.utils.math import quat_apply, quat_apply_inverse
+from isaaclab.utils.math import quat_apply, quat_apply_inverse, quat_mul
 
 if TYPE_CHECKING:
     from isaaclab.envs import ManagerBasedEnv
@@ -32,6 +32,7 @@ from strafer_shared.constants import (
 )
 from strafer_shared.mecanum_kinematics import INVERSE_KINEMATIC_MATRIX
 
+from ..d555_cfg import D555_MOUNT_ROT
 from .d555_sensor import sensor_frame
 from .subgoal_drift import drift_referent
 
@@ -331,15 +332,17 @@ def imu_angular_velocity(
 
 
 def _mount_lever_arm(env: ManagerBasedEnv, omega: torch.Tensor, translation: torch.Tensor) -> torch.Tensor:
-    """alpha x dr + omega x (omega x dr): the acceleration a housing moved by dr adds, in the body frame (the IMU's
-    frame is the body's), alpha the chassis body's angular acceleration and omega the IMU's rate."""
+    """alpha x dr + omega x (omega x dr): the acceleration a housing moved by dr, given in the body frame, adds in the
+    IMU's axes, the measured mount's; alpha the chassis body's angular acceleration and omega the IMU's rate."""
     robot = env.scene["robot"]
     index = getattr(env, "_d555_body_index", None)
     if index is None:
         index = robot.find_bodies("body_link")[0][0]
         env._d555_body_index = index
-    quat = wp.to_torch(robot.data.body_quat_w)[:, index]
+    mount = omega.new_tensor(D555_MOUNT_ROT).expand(len(omega), 4)
+    quat = quat_mul(wp.to_torch(robot.data.body_quat_w)[:, index], mount)
     alpha = quat_apply_inverse(quat, wp.to_torch(robot.data.body_ang_acc_w)[:, index])
+    translation = quat_apply_inverse(mount, translation)
     return torch.linalg.cross(alpha, translation) + torch.linalg.cross(omega, torch.linalg.cross(omega, translation))
 
 
@@ -352,7 +355,7 @@ def imu_linear_acceleration(
     Models the BMI055 accelerometer in the Intel RealSense D555:
     - Range: ±2g/±4g/±8g/±16g (we use ±16g = 156.96 m/s²)
     - Output: 3-axis linear acceleration including gravity
-    - When stationary and level: reads (0, 0, +9.81) m/s²
+    - When stationary: reads +9.81 m/s² upwards, in the mount's axes
 
     If ``env._d555_mount_quat`` exists (set by :func:`randomize_d555_mount_offset`),
     the reading is rotated into the slightly-misaligned mount frame, simulating

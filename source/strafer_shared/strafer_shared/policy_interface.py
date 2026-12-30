@@ -309,11 +309,14 @@ def interpret_action(action_normalized: np.ndarray) -> tuple[float, float, float
     """Denormalize [-1, 1] policy output to physical body velocities.
 
     Args:
-        action_normalized: Array of shape (3,) with values in [-1, 1].
+        action_normalized: Array of shape (3,). A Gaussian policy's mean can
+            lie beyond [-1, 1] and is clipped to it, as the simulator's
+            action term does before its caps.
 
     Returns:
         (vx, vy, omega) in (m/s, m/s, rad/s).
     """
+    action_normalized = np.clip(action_normalized, -1.0, 1.0)
     return (
         float(action_normalized[0]) * MAX_LINEAR_VEL,
         float(action_normalized[1]) * MAX_LINEAR_VEL,

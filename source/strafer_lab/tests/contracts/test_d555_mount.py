@@ -51,7 +51,7 @@ def _pose(rotation, position):
 
 @pytest.fixture
 def frames(monkeypatch):
-    """(d555_link, d555_color_optical_frame) in base_link, from the URDF's joints."""
+    """(d555_link, d555_depth_optical_frame) in base_link, from the URDF's joints."""
     if importlib.util.find_spec("xacro") is None:  # the arguments' module imports it only to fill in the whole file
         monkeypatch.setitem(sys.modules, "xacro", types.ModuleType("xacro"))
     mappings = runpy.run_path(str(DESCRIPTION / "strafer_description" / "xacro_args.py"))["xacro_mappings"]()
@@ -65,7 +65,7 @@ def frames(monkeypatch):
         return _pose(_turn(2, yaw) @ _turn(1, pitch) @ _turn(0, roll), (x, y, z))
 
     housing = joint("d555_mount")
-    return housing, housing @ joint("d555_color_optical_joint")
+    return housing, housing @ joint("d555_depth_optical_joint")
 
 
 def test_the_simulated_sensors_are_where_the_urdf_puts_the_camera(frames):

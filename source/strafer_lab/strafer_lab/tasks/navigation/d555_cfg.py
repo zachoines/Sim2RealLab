@@ -96,7 +96,7 @@ _MOUNT = quat_from_euler_xyz(*torch.tensor([CAMERA_ROLL, CAMERA_PITCH, CAMERA_YA
 D555_MOUNT_ROT = tuple(_MOUNT.tolist())
 
 # The ROS REP-103 optical frame (X-right, Y-down, Z-forward) in the housing's
-# axes (X-forward, Y-left, Z-up): the URDF's d555_color_optical_joint.
+# axes (X-forward, Y-left, Z-up): the URDF's d555_depth_optical_joint.
 D555_OPTICAL_AXES = (-0.5, 0.5, -0.5, 0.5)
 D555_CAMERA_ROT_ROS = tuple(quat_mul(_MOUNT, _MOUNT.new_tensor(D555_OPTICAL_AXES)).tolist())
 

@@ -347,4 +347,6 @@ TOPIC_CLOCK = "/clock"
 FRAME_ODOM = "odom"
 FRAME_BASE_LINK = "base_link"
 FRAME_D555_LINK = "d555_link"
-FRAME_D555_COLOR_OPTICAL = "d555_color_optical_frame"
+# The left imager's optical axes, which the raw depth names. The URDF carries this frame and not the colour lens's,
+# whose place only the camera's driver has.
+FRAME_D555_DEPTH_OPTICAL = "d555_depth_optical_frame"

@@ -276,7 +276,9 @@ that check. `rtabmap_args:=-d` wipes and remaps: the launch removes the database
 and its sidecar before it claims, so a launch that stops early leaves no map to
 adopt. The launch deletes or renames no other database: the others stay in the
 volume. Recreate the services on a rebuilt image together, so the TF and the key
-carry the same mount.
+carry the same mount. The sim bridge renders from the mount of its own commit
+while the TF is these images', so run it from a commit with the images' mount, for
+an older policy too; `ros2 run strafer_slam database_path` prints that mount.
 
 ### Zenoh / remote workstation
 `--profile remote` starts a Zenoh bridge exposing the ROS graph on

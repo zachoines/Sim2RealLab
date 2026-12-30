@@ -4,7 +4,7 @@ Publishes TF transforms for:
   - base_link → chassis_link              (static)
   - base_link → wheel_{1..4}_link         (from /strafer/joint_states)
   - base_link → d555_link                 (static)
-  - d555_link → d555_color_optical_frame  (static)
+  - d555_link → d555_depth_optical_frame  (static)
 
 The odom → base_link transform comes from the driver node (not this package).
 

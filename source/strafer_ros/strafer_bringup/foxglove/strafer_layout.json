@@ -106,7 +106,7 @@
         "frame:odom": {"visible": true},
         "frame:base_link": {"visible": true},
         "frame:d555_link": {"visible": true},
-        "frame:d555_color_optical_frame": {"visible": true}
+        "frame:d555_depth_optical_frame": {"visible": true}
       },
       "topics": {
         "/scan": {"visible": true, "colorField": "intensity"},

@@ -124,8 +124,8 @@ def l1_clamp_twist(
     half of the full ones or less the wheels never ask for more than the
     caps do.
 
-    Scalar form for single-tick callers (deployment-time inference
-    node, unit tests). Sim's num_envs-parallel path uses
+    Scalar form for single-tick callers (the robot's inference node and
+    motor driver, unit tests). Sim's num_envs-parallel path uses
     ``l1_clamp_twist_batched`` below; the two forms must produce
     identical outputs for identical inputs (asserted in
     strafer_lab/tests/contracts/test_action_clamp.py).

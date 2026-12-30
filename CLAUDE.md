@@ -132,6 +132,7 @@ Context modules; read those a brief's Context bundle names.
 Skills in `.claude/skills/`, each loaded when used:
 - `kit-free-suite`: the Kit-free strafer_lab tests, cfgs in plain Python, a worktree's imports.
 - `kit-launch`: one Kit run on a sim host, from the GPU read to the JUnit XML and the stop.
+- `film-drives`: a ProcRoom rollout recorded, its drives chosen and redrawn as a film without Kit.
 - `worktree-measure`: a before/after in worktrees, the same command per arm, the cleanup.
 - `refreeze-goldens`: re-freezing the composition goldens and re-anchoring training-realism.md.
 - `pr-body`: a PR's title and body in the register; edits through `gh api -X PATCH`.

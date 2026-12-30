@@ -58,6 +58,7 @@ from strafer_shared.constants import (
     WHEEL_JOINT_NAMES,
 )
 from strafer_shared.mecanum_kinematics import (
+    l1_clamp_twist,
     twist_to_wheel_velocities,
     wheel_vels_to_ticks_per_sec,
     encoder_ticks_to_body_velocity,
@@ -398,10 +399,13 @@ class RoboClawNode(Node):
         # ------------------------------------------------------------------
         # Convert Twist -> per-wheel ticks/sec
         # ------------------------------------------------------------------
-        vx = twist.linear.x
-        vy = twist.linear.y
-        omega = twist.angular.z
-
+        # A twist that asks a wheel for more than its rated speed is slowed as a
+        # whole, as in the simulator: cutting that wheel alone bends the curve.
+        vx, vy, omega = l1_clamp_twist(
+            twist.linear.x, twist.linear.y, twist.angular.z,
+            vel_cap_linear_m_s=MAX_LINEAR_VEL,
+            vel_cap_angular_rad_s=MAX_ANGULAR_VEL,
+        )
         wheel_vels_rad = twist_to_wheel_velocities(vx, vy, omega)
         wheel_ticks = wheel_vels_to_ticks_per_sec(wheel_vels_rad)
         # wheel_ticks: [FL, FR, RL, RR]

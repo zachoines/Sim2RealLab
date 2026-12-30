@@ -1047,11 +1047,9 @@ class TestRawDictDepthSubgoalVariant:
 
 class TestL1ClampVelocity:
     """Brief's safety bound: per-wheel motor cap means the chassis can't
-    reach max forward + max strafe simultaneously. The L1 clamp scales
-    (vx, vy) jointly so the commanded heading is preserved; clipping
-    each axis independently would skew it. omega clamps independently
-    because it routes through a different per-wheel sign-correction
-    pathway.
+    reach max forward + max strafe simultaneously. The clamp scales
+    (vx, vy, omega) by one factor, so the commanded heading and curve are
+    preserved; clipping each axis independently would skew both.
     """
 
     LIN_CAP = 1.0
@@ -1129,9 +1127,10 @@ class TestL1ClampVelocity:
     def test_zero_input_zero_output(self):
         assert self._clamp(0.0, 0.0, 0.0) == (0.0, 0.0, 0.0)
 
-    def test_l1_clamp_independent_of_omega(self):
-        """omega clamping does not modify (vx, vy)."""
-        vx, vy, omega = self._clamp(0.4, 0.5, 5.0)
-        assert vx == pytest.approx(0.4)
-        assert vy == pytest.approx(0.5)
-        assert omega == pytest.approx(self.ANG_CAP)
+    @pytest.mark.parametrize("asked,factor", [
+        ((0.4, -0.5, 5.0), 0.4),    # omega over its cap slows the driving
+        ((-1.5, 0.5, -1.0), 0.5),   # driving over its cap slows omega
+        ((2.0, 0.5, 2.5), 0.4),     # both over: the smaller factor
+    ])
+    def test_one_factor_slows_the_whole_twist(self, asked, factor):
+        assert self._clamp(*asked) == pytest.approx([factor * v for v in asked])

@@ -77,6 +77,17 @@ def _differ(one, other):
     return {name for name in one if not torch.equal(one[name], other[name])}
 
 
+def test_only_training_needs_the_group(steps):
+    alg = _algorithm([steps[0].exclude("surroundings")], 0.1)
+    alg.eval_mode()
+    with pytest.raises(ValueError, match="'surroundings'.* does not have.*RLDepth"):
+        alg.train_mode()
+    alg = _algorithm(steps, 0.1)
+    alg.eval_mode()
+    alg.train_mode()
+    assert alg.actor.training and alg.critic.training
+
+
 @pytest.mark.parametrize("weight", [0.0, 0.1])
 def test_without_its_weight_an_update_is_ppos_own(steps, weight):
     """And with it the critic's still is, and the actor's is not."""

@@ -108,12 +108,12 @@ def _camera_axes(yaw, pitch, roll):
     return np.array([cr * right + sr * down, cr * down - sr * right, [cp * c, cp * s, -sp]])
 
 
-def _visible(room, pose, points, part, grow):
+def _visible(room, pose, lens_z, points, part, grow):
     """(P,) whether any height of each point's part is in the image with nothing in front, all other parts ``grow``
     larger."""
     x, y, yaw, pitch, roll = pose
     ahead_x, ahead_y = CAMERA_OFFSET_X * math.cos(yaw), CAMERA_OFFSET_X * math.sin(yaw)
-    lens = np.array([x + ahead_x, y + ahead_y, WHEEL_RADIUS + CAMERA_OFFSET_Z])
+    lens = np.array([x + ahead_x, y + ahead_y, lens_z])
     heights = _BOTTOM[part] + np.linspace(0.0, 1.0, _HEIGHTS)[:, None] * (_TOP - _BOTTOM)[part]
     target = np.concatenate([np.broadcast_to(points, (_HEIGHTS, *points.shape)), heights[..., None]], axis=-1)
     right, down, ahead = np.moveaxis((target - lens) @ _camera_axes(yaw, pitch, roll).T, -1, 0)
@@ -228,14 +228,19 @@ def test_every_point_of_a_room_is_judged_as_by_the_marched_lines():
     poses[:, 0, 3:] = rng.uniform(-0.3, 0.3, (_ENVS, 2))
     parts = _parts(rooms, 0, "cpu")
     world, part = _outlines(parts)
-    got = surroundings.points_in_view(_poses(poses[:, 0], "cpu")[1], world, part, parts).numpy()
+    camera = _poses(poses[:, 0], "cpu")[1]
+    # Every lens has a height of its own. The first's is near the middle: taken for every env by mistake, it is too high
+    # for some and too low for others, and it takes both to notice the mistake in the tops and in the bottoms.
+    camera[:, 2] += torch.linspace(-0.1, 0.1, _ENVS).roll(_ENVS // 2)
+    got = surroundings.points_in_view(camera, world, part, parts).numpy()
     part = part.numpy()
     unsure = tried = 0
     for n in range(_ENVS):
         use = np.flatnonzero(rooms[n][0][2][part] & (_BOTTOM[part] < CHASSIS_COLLIDER_TOP))
         assert not np.delete(got[n], use).any()
         own = world[n, use].double().numpy()
-        may, must = (_visible(rooms[n][0], poses[n, 0], own, part[use], grow) for grow in (-_SLACK, _SLACK))
+        may, must = (_visible(rooms[n][0], poses[n, 0], camera[n, 2].item(), own, part[use], grow)
+                     for grow in (-_SLACK, _SLACK))
         assert (must <= got[n, use]).all() and (got[n, use] <= may).all()
         unsure, tried = unsure + (may != must).sum(), tried + may.sum()
     assert tried > 100 and unsure < 0.35 * tried, "the two sizes of the brute force leave too much open"

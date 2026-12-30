@@ -443,14 +443,14 @@ class MecanumWheelAction(ActionTerm):
         # [vx, vy, omega] in [m/s, m/s, rad/s]
         body_velocities = clamped_actions * self._velocity_scale
 
-        # L1 clamp on (vx, vy) to match the deployment-time command
-        # shaping: the chassis cannot deliver max-forward + max-strafe
-        # simultaneously (per-wheel motor cap), so the Jetson scales
-        # body-frame (vx, vy) jointly before publishing /cmd_vel. Without
-        # this clamp, sim's per-wheel torch.clamp below saturates each
-        # wheel independently and distorts the commanded heading on
-        # diagonal motions — a contract gap the Jetson side closes via
-        # strafer_inference.obs_pipeline.l1_clamp_velocity.
+        # One factor slows the whole twist to within both caps and the
+        # wheels' rated speed, as on the deployment node before /cmd_vel:
+        # a limit on (vx, vy) alone would leave the robot turning tighter
+        # than the policy asked, and cutting single wheels would bend the
+        # curve too. The per-wheel torch.clamp below stays as the motor's
+        # own limit, a field of its own (wheel_speed_limit). While that is
+        # the rated speed it cuts nothing but rounding; set lower, it
+        # bends the curve as the real motor would.
         if self._speed_scale_range is None:
             cap_linear, cap_angular = self._max_linear_vel, self._max_angular_vel
         else:

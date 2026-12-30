@@ -114,7 +114,7 @@ def outline_points(half: torch.Tensor, is_round: torch.Tensor) -> tuple[torch.Te
         else:
             corners, own = [(hx, -hy), (hx, hy), (-hx, hy), (-hx, -hy)], []
             for (ax, ay), (bx, by) in zip(corners, corners[1:] + corners[:1]):
-                n = math.ceil((abs(bx - ax) + abs(by - ay)) / POINT_SPACING_M - 1e-4)  # less the rounding of a float32
+                n = math.ceil(math.dist((ax, ay), (bx, by)) / POINT_SPACING_M - 1e-4)  # less the rounding of a float32
                 own += [(ax + (bx - ax) * i / n, ay + (by - ay) * i / n) for i in range(n)]
         points += own
         part += [k] * len(own)
@@ -124,6 +124,8 @@ def outline_points(half: torch.Tensor, is_round: torch.Tensor) -> tuple[torch.Te
 def _crossings(origin, direction, xy, axis, half, is_round) -> tuple[torch.Tensor, torch.Tensor]:
     """How far along each ray, or behind its origin, it enters and leaves each outline; it leaves first on a miss."""
     c, s = axis.unbind(-1)
+    # The ray's origin from the outline's centre, and its direction: (rx, ry) and (ux, uy) in the world's axes, (ox, oy)
+    # and (dx, dy) in the outline's own, where its sides are at -hx, hx, -hy and hy.
     rx, ry = (origin - xy).unbind(-1)
     ox, oy = c * rx + s * ry, c * ry - s * rx
     ux, uy = direction.unbind(-1)
@@ -131,12 +133,14 @@ def _crossings(origin, direction, xy, axis, half, is_round) -> tuple[torch.Tenso
     # A ray along a side: a tiny slope sends both crossings far to one side unless the ray runs between the two faces.
     ix, iy = (1.0 / torch.where(d.abs() < 1e-7, 1e-7, d) for d in (dx, dy))
     hx, hy = half.unbind(-1)
-    enter = torch.maximum(-ox * ix - hx * ix.abs(), -oy * iy - hy * iy.abs())
-    leave = torch.minimum(-ox * ix + hx * ix.abs(), -oy * iy + hy * iy.abs())
+    mid_x, half_x = -ox * ix, hx * ix.abs()
+    mid_y, half_y = -oy * iy, hy * iy.abs()
+    enter = torch.maximum(mid_x - half_x, mid_y - half_y)
+    leave = torch.minimum(mid_x + half_x, mid_y + half_y)
     middle, aside = -(ox * dx + oy * dy), ox * dy - oy * dx
-    chord = hx.square() - aside.square()
-    reach = chord.clamp(min=0.0).sqrt()
-    hit = chord >= 0.0
+    reach_squared = hx.square() - aside.square()
+    reach = reach_squared.clamp(min=0.0).sqrt()
+    hit = reach_squared >= 0.0
     return (torch.where(is_round, torch.where(hit, middle - reach, torch.inf), enter),
             torch.where(is_round, torch.where(hit, middle + reach, -torch.inf), leave))
 
@@ -147,10 +151,52 @@ def at_body_height(parts: Parts) -> torch.Tensor:
 
 
 def _heights_in_field(camera: torch.Tensor, rel: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-    """Per point ``rel`` (N, E, 2) from the lens, the lowest and highest height over the lens that is in the image.
+    r"""Per point ``rel`` (N, E, 2) from the lens, the lowest and highest height over the lens that is in the image.
 
-    In the optical frame a height moves a point along a line, so each edge of the image and each limit of the depth cuts
-    the heights once. The left edge is the right imager's, one baseline to the right of the lens.
+    How far down the image reaches at the depth z, seen from the side; y points down. Two triangles share the angle at
+    the lens, one inside the camera and one out in the room::
+
+        lens
+         o-----------+---------------+--> centre line (y = 0), depth z
+             \       | half height,  |
+                 \   | px            |
+                     \               | Y
+                         \           |
+                             \       |
+                                 \   |
+                                     \ lower edge of the view
+         |- fx, px --|               v +y
+         |------------ z ------------|
+
+        Y / z = half the image height / fx = tan_v,  so  Y = tan_v * z
+
+    A point is inside this edge if y <= tan_v * z, and ``tan_v * z - y`` is the room it has left. At the height h over
+    the lens it is at ``a + h * b``: ``a`` is where it is at the lens's height and ``b`` is 1 m straight up, both in the
+    camera's axes. Put in, and grouped by h::
+
+        room = tan_v * (az + h * bz) - (ay + h * by)
+             = (tan_v * az - ay)  +  h * (tan_v * bz - by)
+                    at_lens                  per_m
+
+    All six boundaries go this way, each with a room of its own::
+
+        boundary   inside if             room                at_lens               per_m
+        nearest    z >= near             z - near            az - near             bz
+        farthest   z <= far              far - z             far - az              -bz
+        right      x <= tan_h * z        tan_h * z - x       tan_h * az - ax       tan_h * bz - bx
+        left       x - B >= -tan_h * z   tan_h * z + x - B   tan_h * az + ax - B   tan_h * bz + bx
+        lower      y <= tan_v * z        tan_v * z - y       tan_v * az - ay       tan_v * bz - by
+        upper      y >= -tan_v * z       tan_v * z + y       tan_v * az + ay       tan_v * bz + by
+
+    ``per_m`` is the room with ``b`` in place of ``a`` and without the constants, which do not change on the way up:
+    near is ``D555_MIN_DEPTH_M``, far ``DEPTH_MAX`` and B ``D555_BASELINE_M``. The left edge is the right imager's. That
+    one sits at x = B, so it sees the point at x - B.
+
+    The ``cut`` is where the room left is exactly zero, so set it to zero and solve for h::
+
+        at_lens + h * per_m = 0,  so  h = -at_lens / per_m
+
+    The heights above the cut are inside if the room grows with the height (per_m > 0), those below it if it shrinks.
     """
     rot = matrix_from_quat(camera[:, 3:])
     (ax, ay, az), (bx, by, bz) = (rel @ rot[:, :2]).unbind(-1), rot[:, 2, None].unbind(-1)
@@ -177,33 +223,78 @@ def _not_all_hidden(low, high, hidden_low, hidden_high, least) -> torch.Tensor:
     return (next_start - covered > least[:, None]).any(dim=-1)
 
 
-def points_in_view(camera: torch.Tensor, points: torch.Tensor, part: torch.Tensor, parts: Parts) -> torch.Tensor:
-    """(N, E) whether a camera at ``camera`` (N, 7) sees any height of the surface at each point (N, E, 2)."""
-    rel = points - camera[:, None, :2]
-    bottom, top = parts.bottom - camera[:, 2:3], parts.top - camera[:, 2:3]  # over the lens
-    low, high = _heights_in_field(camera, rel)
-    low, high = torch.maximum(low, bottom[:, part]), torch.minimum(high, top[:, part])
-    env, point = ((low < high) & at_body_height(parts)[:, part]).nonzero(as_tuple=True)
+def _shadows(camera, rel, part_of_point, parts, env_ids, point_ids) -> tuple[torch.Tensor, torch.Tensor]:
+    """What each part hides at each of the points ``rel[env_ids, point_ids]``: the lowest and the highest height over
+    the lens, both (P, K); inf and -inf where it hides nothing.
 
-    rel, low, high = rel[env, point], low[env, point], high[env, point]
-    far = rel.norm(dim=-1)
-    enter, leave = _crossings(camera[env, None, :2], (rel / far[:, None])[:, None], parts.xy[env], parts.axis[env],
-                              parts.half, parts.is_round)
-    enter, leave = enter.clamp(min=1e-6), torch.minimum(leave, far[:, None])
+    The numbers are those of the drawing in :func:`points_in_view`. Each ratio says how many times bigger the shadow is
+    than the thing that casts it. One triangle at a time: take the sight line that just grazes the box's back top
+    corner. The small triangle ends at that corner and the big one at the pole, and they share the angle at the lens.
+    The big one is far / leave = 1.67 times as wide, so it is also 1.67 times as tall: ``far_ratio``. ``near_ratio`` is
+    the same for the box's front: far / enter = 2. Both ends of the shadow::
+
+        hidden_high = -0.10 * 1.67 = -0.17    the back top corner
+        hidden_low  = -0.30 * 2    = -0.60    the front bottom corner; here it is under the floor
+    """
+    to_point = rel[env_ids, point_ids]
+    far = to_point.norm(dim=-1, keepdim=True)
+    enter, leave = _crossings(camera[env_ids, None, :2], (to_point / far)[:, None], parts.xy[env_ids],
+                              parts.axis[env_ids], parts.half, parts.is_round)
+    enter, leave = enter.clamp(min=1e-6), torch.minimum(leave, far)
+    bottom, top = parts.bottom[env_ids] - camera[env_ids, 2:3], parts.top[env_ids] - camera[env_ids, 2:3]
     # The far side of a part lower than the lens shows its upper edge, over the part's top. It is taken as shown at
     # every height, which is too generous where the side of a tilted image, or a part with a gap under it that stands in
     # front, leaves only heights below that edge.
-    own = part[point, None] == torch.arange(len(parts.half), device=part.device)
-    edge_shows = own & (top < 0.0)[env]
-    hides = parts.standing[env] & (enter <= leave) & (enter < far[:, None] - TOUCH_M) & ~edge_shows
-    # What a part between ``enter`` and ``leave`` hides, as heights at the point.
-    near_ratio, far_ratio = far[:, None] / enter, far[:, None] / leave
-    bottom, top = bottom[env], top[env]
+    own = part_of_point[point_ids, None] == torch.arange(len(parts.half), device=part_of_point.device)
+    edge_shows = own & (top < 0.0)
+    hides = parts.standing[env_ids] & (enter <= leave) & (enter < far - TOUCH_M) & ~edge_shows
+    near_ratio, far_ratio = far / enter, far / leave
+    # Which corners matter is not known in advance, so front and back are tried for both ends and the widest shadow is
+    # kept. A top at -0.10 hides most with its back corner, a bottom at -0.30 with its front one, and the top of a
+    # taller box, at +0.10, with its front one.
     hidden_low = torch.where(hides, torch.minimum(bottom * near_ratio, bottom * far_ratio), torch.inf)
     hidden_high = torch.where(hides, torch.maximum(top * near_ratio, top * far_ratio), -torch.inf)
-    shown = torch.zeros(points.shape[:2], dtype=torch.bool, device=points.device)
+    return hidden_low, hidden_high
+
+
+def points_in_view(camera: torch.Tensor, points: torch.Tensor, part_of_point: torch.Tensor,
+                   parts: Parts) -> torch.Tensor:
+    """(N, E) whether a camera at ``camera`` (N, 7) sees any height of the surface at each point (N, E, 2).
+
+    For every outline point it asks: is any part of the surface here visible, or does something in front hide it all?
+    Think of an upright pole at the point, with shadows on it:
+
+    1. Take the stretch of the pole that is inside the picture (:func:`_heights_in_field`).
+    2. Trim it to the surface that really stands there.
+    3. Each object in front casts a shadow on the pole: a range of heights that it hides (:func:`_shadows`).
+    4. If a piece is left uncovered, the point was seen (:func:`_not_all_hidden`).
+
+    From the side, with a box on the floor in front of a wall, in metres::
+
+        height lens                                            the pole
+         0.00   o.___                                             |
+                     ''---..___                                   |  uncovered: the point was seen
+                               ''---..___                         |
+        -0.10                            +----+.___               |
+                                         |    |    ''---..___     |
+                                         |    |              ''---+  hidden_high = -0.17
+                                         |box |                   #
+                                         |    |                   #  in the box's shadow
+                                         |    |                   #
+        -0.30   =========================+----+===================#=== floor
+        distance               enter = 1.0    leave = 1.2         far = 2.0
+    """
+    rel = points - camera[:, None, :2]
+    bottom, top = parts.bottom - camera[:, 2:3], parts.top - camera[:, 2:3]  # over the lens
+    lowest, highest = _heights_in_field(camera, rel)
+    low, high = torch.maximum(lowest, bottom[:, part_of_point]), torch.minimum(highest, top[:, part_of_point])
+    env_ids, point_ids = ((low < high) & at_body_height(parts)[:, part_of_point]).nonzero(as_tuple=True)
+    hidden_low, hidden_high = _shadows(camera, rel, part_of_point, parts, env_ids, point_ids)
     # A stretch thinner than about one rendered pixel shows nothing; between two parts that touch it is only rounding.
-    shown[env, point] = _not_all_hidden(low, high, hidden_low, hidden_high, far / D555_MEASURED_FX_PX)
+    pixel = rel[env_ids, point_ids].norm(dim=-1) / D555_MEASURED_FX_PX
+    shown = torch.zeros(points.shape[:2], dtype=torch.bool, device=points.device)
+    shown[env_ids, point_ids] = _not_all_hidden(low[env_ids, point_ids], high[env_ids, point_ids],
+                                                hidden_low, hidden_high, pixel)
     return shown
 
 

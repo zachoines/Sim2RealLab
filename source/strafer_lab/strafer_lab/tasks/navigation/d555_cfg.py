@@ -155,10 +155,11 @@ def make_d555_camera_cfg(*, data_types: tuple[str, ...]) -> TiledCameraCfg:
     640x360 and 80x45 are both 16:9, so Isaac Sim's resolution-derived
     (square-pixel) vertical FOV is the same either way: 58.5 deg at this
     focal length, the real unit's measured fx = fy = 321.522 px at 640x360
-    (the datasheet's 1.93 mm gives 335.652 px, 56.4 deg). The principal point
-    stays at the image centre; the unit measures (318.441, 180.322). (RTX
-    ignores the authored ``vertical_aperture``; the aspect comes from the
-    resolution — see ``strafer_shared.constants.DEPTH_HEIGHT``.)
+    (the datasheet's 1.93 mm gives 335.652 px, 56.4 deg). The render keeps the
+    principal point at the image centre; its readers move the picture to the
+    unit's (``mdp.d555_sensor.at_the_units_centre``). (RTX ignores the authored
+    ``vertical_aperture``; the aspect comes from the resolution — see
+    ``strafer_shared.constants.DEPTH_HEIGHT``.)
     """
 
     return TiledCameraCfg(

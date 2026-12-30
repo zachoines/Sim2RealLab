@@ -76,7 +76,7 @@ from dataclasses import dataclass
 import torch
 import torch.nn.functional as F
 
-from strafer_shared.constants import D555_MEASURED_FX_PX, PERCEPTION_HEIGHT, PERCEPTION_WIDTH
+from strafer_shared.constants import D555_MEASURED_CENTRE_PX, D555_MEASURED_FX_PX, PERCEPTION_HEIGHT, PERCEPTION_WIDTH
 
 LATTICE_OCCUPANCY_LUT = (1, 2, 2, 4, 5, 7, 8, 9, 9, 10, 11, 12, 13, 13, 14, 14,
                          16, 16, 17, 17, 18, 19, 20, 21, 23, 24, 26, 27, 29, 29, 30, 31)
@@ -95,8 +95,8 @@ class D555NoiseCfg:
     focal_px: float = D555_MEASURED_FX_PX
     """Focal length of the 640-wide stream, in px (the back-projection for the normals)."""
 
-    principal_point_px: tuple[float, float] = (PERCEPTION_WIDTH / 2.0, PERCEPTION_HEIGHT / 2.0)
-    """The render's principal point (u, v), in px."""
+    principal_point_px: tuple[float, float] = D555_MEASURED_CENTRE_PX
+    """The picture's principal point (u, v), in px, a pixel's middle at its index."""
 
     cos_min: float = 0.05
     """Floor on the incidence cosine."""

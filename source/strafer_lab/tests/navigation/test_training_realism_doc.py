@@ -626,6 +626,9 @@ def _():
 
 @row("Camera lens", {"measured"})
 def _():
+    from strafer_lab.tasks.navigation.mdp.d555_sensor import at_the_units_centre
+    from strafer_shared.constants import D555_MEASURED_CENTRE_PX
+
     def cell(t):
         cam = _c(t).scene.d555_camera
         spawn = cam.spawn
@@ -633,8 +636,12 @@ def _():
         vertical = getattr(spawn, "vertical_aperture", None)
         if vertical is not None:
             assert cam.height * spawn.focal_length / vertical == pytest.approx(fx)
-        return [fx, cam.width, cam.height]
-    return {**_tiers(cell), "models": [], "basis": []}
+        lit = torch.zeros(1, cam.height, cam.width, 1)
+        lit[0, 200, 200] = 1.0
+        _, row, column, _ = at_the_units_centre(lit).nonzero()[0].tolist()
+        left, down = 200 - column, row - 200
+        return [fx, cam.width, cam.height, left, down, (cam.width - 1) / 2 - left, (cam.height - 1) / 2 + down]
+    return {**_tiers(cell), "models": [*D555_MEASURED_CENTRE_PX], "basis": []}
 
 
 @row("Re-render after reset", {"design"})
@@ -1091,8 +1098,8 @@ ANCHORS = {
     "noise_models.py#L208": "class IMUNoiseModel(", "noise_models.py#L380": "class EncoderNoiseModel(",
     "step_mean_imu_kernels.py#L38": "def step_mean_imu_update_kernel(",
     "noise_models.py#L511": "class DepthNoiseModel(", "d555_noise.py#L91": "class D555NoiseCfg",
-    "d555_sensor.py#L111": "def stereo_validity",
-    "observations.py#L48": "def reduce_depth_to_policy_grid", "d555_cfg.py#L171": "focal_length=",
+    "d555_sensor.py#L125": "def stereo_validity",
+    "observations.py#L48": "def reduce_depth_to_policy_grid", "d555_cfg.py#L172": "focal_length=",
     "d555_cfg.py#L97": "D555_MOUNT_ROT = ",
     "composed_env_cfg.py#L555": "num_rerenders_on_reset = 1", "planner.py#L340": "def perturb_waypoints(",
     "proc_room.py#L476": "def generate_proc_room", "sim_real_cfg.py#L884": "IDEAL_SIM_CONTRACT",

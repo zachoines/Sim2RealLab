@@ -232,6 +232,7 @@ import strafer_lab.tasks  # noqa: F401 — registers Strafer envs
 from isaaclab.envs.common import ViewerCfg
 from isaaclab_tasks.utils.parse_cfg import load_cfg_from_registry
 
+from strafer_lab.tasks.navigation.mdp.d555_sensor import at_the_units_centre
 from strafer_lab.tasks.navigation.mdp.observations import (
     reduce_depth_to_policy_grid,
 )
@@ -1299,16 +1300,16 @@ def main() -> int:
                 if policy_camera is not None:
                     if "depth_policy" in cameras_required:
                         # The policy camera renders the deploy resolution; the
-                        # capture records what the policy consumes, so it
-                        # reduces as the observation term does.
+                        # capture records what the policy consumes, so it moves
+                        # the picture and reduces it as the observation term does.
                         depth_policy_m = _depth_to_float32_hw(
-                            reduce_depth_to_policy_grid(
+                            reduce_depth_to_policy_grid(at_the_units_centre(
                                 _as_torch(
                                     policy_camera.data.output[
                                         "distance_to_image_plane"
                                     ]
                                 )
-                            ),
+                            )),
                         )
                 achieved = _achieved_vel(unwrapped)
                 pose_after, _ = _robot_pose(unwrapped)

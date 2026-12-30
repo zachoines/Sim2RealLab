@@ -30,7 +30,9 @@ from strafer_lab.tasks.navigation.mdp.d555_noise import (
     surface_geometry,
 )
 from strafer_lab.tasks.navigation.mdp.d555_sensor import D555SensorCfg, D555SensorProcess, sensor_frame, stereo_masks
-from strafer_shared.constants import D555_MEASURED_FX_PX, PERCEPTION_HEIGHT, PERCEPTION_WIDTH, POLICY_PERIOD_S
+from strafer_shared.constants import (
+    D555_MEASURED_CENTRE_PX, D555_MEASURED_FX_PX, PERCEPTION_HEIGHT, PERCEPTION_WIDTH, POLICY_PERIOD_S,
+)
 
 H, W = PERCEPTION_HEIGHT, PERCEPTION_WIDTH
 FB = D555SensorCfg().fb_px_m
@@ -56,11 +58,11 @@ def _process(n=1, seed=0, **noise):
 
 def test_the_geometry_reads_the_rays_incidence_on_a_wall_and_the_floors_grazing_cosine():
     _, cos_wall, grad_wall, grad_v_wall = surface_geometry(_wall(), torch.tensor([FB]), D555NoiseCfg())
-    u = (torch.arange(W) - 320.0) / D555_MEASURED_FX_PX
-    v = (torch.arange(H) - 180.0) / D555_MEASURED_FX_PX
+    u = (torch.arange(W) - D555_MEASURED_CENTRE_PX[0]) / D555_MEASURED_FX_PX
+    v = (torch.arange(H) - D555_MEASURED_CENTRE_PX[1]) / D555_MEASURED_FX_PX
     ray = 1.0 / torch.sqrt(1.0 + u[None, :] ** 2 + v[:, None] ** 2)  # a fronto-parallel wall: the ray's own angle
     assert float((cos_wall[0, 5:-5, 5:-5] - ray[5:-5, 5:-5]).abs().max()) < 1e-4
-    assert float(cos_wall[0, 180, 320]) == pytest.approx(1.0, abs=1e-6) and float(grad_wall[0, 5:-5, 5:-5].max()) < 1e-4
+    assert float(cos_wall[0, 180, 318]) == pytest.approx(1.0, abs=2e-6) and float(grad_wall[0, 5:-5, 5:-5].max()) < 1e-4
     assert float(grad_v_wall[0, 5:-5, 5:-5].abs().max()) < 1e-4
     z = _floor()
     _, cos_floor, grad_floor, grad_v_floor = surface_geometry(z, torch.tensor([FB]), D555NoiseCfg())

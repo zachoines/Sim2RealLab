@@ -73,6 +73,8 @@ from sensor_msgs.msg import CameraInfo, Image
 
 from strafer_lab.bridge.config import CameraStreamConfig
 from strafer_lab.bridge.depth_encoding import depth_to_z16
+from strafer_lab.tasks.navigation.mdp.d555_sensor import at_the_units_centre
+from strafer_shared.constants import D555_MEASURED_CENTRE_PX
 
 
 def _to_torch(arr: Any) -> torch.Tensor:
@@ -148,7 +150,8 @@ def _build_camera_info(
     ``opencvPinhole`` lens-distortion stamp authored by
     :func:`strafer_lab.tasks.navigation.mdp.events.stamp_d555_perception_opencv_pinhole`
     publishes a ``plumb_bob`` CameraInfo with zero distortion coefficients
-    and intrinsics derived from the camera prim's focal length / aperture.
+    and intrinsics derived from the camera prim's focal length / aperture,
+    with the real unit's principal point, where the published pictures have it.
     Reproduce the same fields so Jetson-side consumers (RTAB-Map,
     ``depthimage_to_laserscan``, ``goal_projection_node``) cannot tell the
     publisher swapped under them.
@@ -266,8 +269,7 @@ class StraferCameraAsyncPublisher:
         # intrinsics — depth and color are co-registered at the same
         # resolution by design.
         fx = fy = color_stream.width * float(focal_length_mm) / float(horizontal_aperture_mm)
-        cx = color_stream.width / 2.0
-        cy = color_stream.height / 2.0
+        cx, cy = D555_MEASURED_CENTRE_PX
         self._color_info_template = _build_camera_info(
             width=color_stream.width,
             height=color_stream.height,
@@ -319,10 +321,11 @@ class StraferCameraAsyncPublisher:
 
         Called from the bridge mainloop after each ``env.step()``. Pulls
         the rendered RGB / depth GPU tensors out of the TiledCamera output
-        dict, clones them (GPU→GPU, cheap) so the next ``env.step`` can
-        mutate the underlying TiledCamera buffer in place without
-        corrupting the in-flight publish, records a CUDA event for the
-        worker stream to wait on, and signals the worker.
+        dict, copies them (GPU→GPU, cheap) moved to the real unit's picture
+        centre, so the next ``env.step`` can mutate the underlying
+        TiledCamera buffer in place without corrupting the in-flight
+        publish, records a CUDA event for the worker stream to wait on,
+        and signals the worker.
 
         ``--camera-frame-skip`` semantics: every ``frame_skip + 1``-th tick
         actually queues a publish; intermediate ticks return immediately.
@@ -334,16 +337,13 @@ class StraferCameraAsyncPublisher:
             return
 
         try:
-            rgb_gpu = _to_torch(self._camera.data.output["rgb"])[0]
-            depth_gpu = _to_torch(self._camera.data.output["distance_to_image_plane"])[0]
+            rgb_gpu = at_the_units_centre(_to_torch(self._camera.data.output["rgb"]))[0]
+            depth_gpu = at_the_units_centre(_to_torch(self._camera.data.output["distance_to_image_plane"]))[0]
         except (KeyError, IndexError):
             # Camera data not ready yet (typically the first tick before
             # the sensor has rendered). Skip silently — the next call will
             # retry once the output dict is populated.
             return
-
-        rgb_clone = rgb_gpu.detach().clone()
-        depth_clone = depth_gpu.detach().clone()
 
         if self._worker_stream is not None:
             ready_event: Any = torch.cuda.Event()
@@ -354,8 +354,8 @@ class StraferCameraAsyncPublisher:
         with self._cv:
             self._pending = _PendingFrame(
                 sim_time_s=float(sim_time_s),
-                rgb_gpu=rgb_clone,
-                depth_gpu=depth_clone,
+                rgb_gpu=rgb_gpu.detach(),
+                depth_gpu=depth_gpu.detach(),
                 ready_event=ready_event,
             )
             self._cv.notify()

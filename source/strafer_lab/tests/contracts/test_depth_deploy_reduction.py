@@ -120,7 +120,9 @@ def _rendered_field(rng: np.random.Generator) -> np.ndarray:
 
 
 def test_the_reduction_is_byte_identical_to_the_deploy_pipeline():
-    """Training's reduced field equals deployment's, bit for bit.
+    """Training's reduced field equals deployment's, bit for bit, on the
+    picture that the robot's camera has: the render, one pixel to the left and
+    one down, where the real unit has its principal point.
 
     Run over independent random fields rather than one, because the operators
     only diverge on blocks whose middle two values differ and a single field
@@ -130,7 +132,7 @@ def test_the_reduction_is_byte_identical_to_the_deploy_pipeline():
     rng = np.random.default_rng(7919)
     for trial in range(_TRIALS):
         raw = _rendered_field(rng)
-        expected = obs_pipeline.downsample_depth(raw)
+        expected = obs_pipeline.downsample_depth(np.pad(raw, ((1, 0), (0, 1)), mode="edge")[:-1, 1:])
         got = _term(raw)
         assert got.shape == expected.shape, (
             f"trial {trial}: training reduced to {got.shape}, deployment to "

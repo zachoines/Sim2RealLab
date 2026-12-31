@@ -17,7 +17,7 @@ import it by module path.
 
 from .rsl_rl_ppo_cfg import STRAFER_PPO_RUNNER_CFG, STRAFER_PPO_RECURRENT_RUNNER_CFG, STRAFER_PPO_DEPTH_RUNNER_CFG
 from .distributions import AffineBetaDistribution, BetaDistributionCfg
-from .depth_rnn_model import StraferDepthRNNModel, StraferDepthRNNModelCfg
+from .depth_rnn_model import StraferDepthRNNModel
 from .depth_encoders import DeFMDepthEncoder
 
 
@@ -28,6 +28,5 @@ __all__ = [
     "AffineBetaDistribution",
     "BetaDistributionCfg",
     "StraferDepthRNNModel",
-    "StraferDepthRNNModelCfg",
     "DeFMDepthEncoder",
 ]

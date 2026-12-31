@@ -123,7 +123,7 @@ def _model(obs: TensorDict, obs_set: str) -> StraferDepthRNNModel:
 
 @pytest.fixture
 def stand_in_defm(monkeypatch):
-    monkeypatch.setattr(depth_rnn_model, "DeFMDepthEncoder", lambda size, model_name: _stand_in_defm_encoder(size))
+    monkeypatch.setattr(depth_rnn_model, "DeFMDepthEncoder", _stand_in_defm_encoder)
 
 
 def _padded_batch_get_latent(self, obs, masks=None, hidden_state=None):

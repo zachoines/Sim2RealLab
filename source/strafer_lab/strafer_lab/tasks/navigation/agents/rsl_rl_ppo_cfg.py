@@ -25,7 +25,6 @@ from isaaclab_rl.rsl_rl import (
 )
 
 from .distributions import BetaDistributionCfg
-from .depth_rnn_model import StraferDepthRNNModelCfg
 
 
 @configclass
@@ -170,7 +169,8 @@ STRAFER_PPO_DEPTH_RUNNER_CFG = RslRlOnPolicyRunnerCfg(
     experiment_name="strafer_navigation_depth",
     empirical_normalization=False,
     obs_groups={"actor": ["policy"], "critic": ["critic"]},
-    actor=StraferDepthRNNModelCfg(
+    actor=RslRlRNNModelCfg(
+        class_name="strafer_lab.tasks.navigation.agents.depth_rnn_model:StraferDepthRNNModel",
         hidden_dims=[256, 128],
         activation="elu",
         obs_normalization=True,
@@ -181,18 +181,15 @@ STRAFER_PPO_DEPTH_RUNNER_CFG = RslRlOnPolicyRunnerCfg(
         rnn_type="gru",
         rnn_hidden_dim=128,
         rnn_num_layers=1,
-        defm_model_name="efficientnet_b0",
-        depth_embedding_dim=128,
     ),
-    critic=StraferDepthRNNModelCfg(
+    critic=RslRlRNNModelCfg(
+        class_name="strafer_lab.tasks.navigation.agents.depth_rnn_model:StraferDepthRNNModel",
         hidden_dims=[256, 128],
         activation="elu",
         obs_normalization=True,
         rnn_type="gru",
         rnn_hidden_dim=128,
         rnn_num_layers=1,
-        defm_model_name="efficientnet_b0",
-        depth_embedding_dim=128,
     ),
     algorithm=SurroundingsPpoCfg(
         value_loss_coef=1.0,

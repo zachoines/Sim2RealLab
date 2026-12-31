@@ -21,17 +21,18 @@ from strafer_shared.constants import DEPTH_HEIGHT, DEPTH_SCALE, DEPTH_WIDTH
 
 _DEFM_INPUT_SIZE = 224
 
-# The DeFM code and weights the depth policies carry, both pinned (each
+# The DeFM backbone the depth policies carry, its code and weights pinned (each
 # repository's main moves): the GitHub commit torch.hub loads the model code
 # from, and the Hugging Face revision of the weights. A cached commit resolves
 # without a network request.
+_DEFM_MODEL = "efficientnet_b0"
 _DEFM_CODE_REPO = "leggedrobotics/defm"
 _DEFM_CODE_COMMIT = "d987df5c93b5b056b8c97b59fef18fce8d1af9cd"
 _DEFM_WEIGHTS_REPO = "leggedrobotics/defm"
 _DEFM_WEIGHTS_REVISION = "b6c9eb68ac833ccd93bf2571279235cb9b065251"
 
 
-def _load_defm_backbone(model_name: str) -> tuple[nn.Module, int]:
+def _load_defm_backbone() -> tuple[nn.Module, int]:
     """Load a frozen DeFM backbone via torch.hub, with the pinned weights.
 
     Returns (backbone_module, feature_dim).
@@ -39,19 +40,19 @@ def _load_defm_backbone(model_name: str) -> tuple[nn.Module, int]:
     from huggingface_hub import hf_hub_download
 
     print(
-        f"[DeFMDepthEncoder] Loading DeFM backbone: {model_name} "
+        f"[DeFMDepthEncoder] Loading DeFM backbone: {_DEFM_MODEL} "
         f"(code {_DEFM_CODE_COMMIT[:8]}, weights {_DEFM_WEIGHTS_REVISION[:8]})"
     )
     weights_path = hf_hub_download(
         repo_id=_DEFM_WEIGHTS_REPO,
-        filename=f"defm_{model_name}.pth",
+        filename=f"defm_{_DEFM_MODEL}.pth",
         revision=_DEFM_WEIGHTS_REVISION,
     )
     # torch.hub validates a ref only as a branch or tag tip, so a pinned commit
     # skips it; trust_repo avoids the interactive prompt on a fresh machine.
     model = torch.hub.load(
         f"{_DEFM_CODE_REPO}:{_DEFM_CODE_COMMIT}",
-        f"defm_{model_name}",
+        f"defm_{_DEFM_MODEL}",
         pretrained=True,
         pretrained_path=weights_path,
         skip_validation=True,
@@ -67,7 +68,7 @@ def _load_defm_backbone(model_name: str) -> tuple[nn.Module, int]:
         global_feat = out["global_backbone"]
         feature_dim = global_feat.shape[-1]
 
-    print(f"[DeFMDepthEncoder] Loaded: {model_name}, feature_dim={feature_dim}")
+    print(f"[DeFMDepthEncoder] Loaded: {_DEFM_MODEL}, feature_dim={feature_dim}")
     return model, feature_dim
 
 
@@ -113,9 +114,9 @@ class DeFMDepthEncoder(nn.Module):
     "meters" are off by the mis-scale factor.
     """
 
-    def __init__(self, output_dim: int = 128, model_name: str = "efficientnet_b0"):
+    def __init__(self, output_dim: int):
         super().__init__()
-        self.backbone, backbone_dim = _load_defm_backbone(model_name)
+        self.backbone, backbone_dim = _load_defm_backbone()
         self._preprocess = _get_defm_preprocess()
         self.projection = nn.Sequential(
             nn.Linear(backbone_dim, output_dim),

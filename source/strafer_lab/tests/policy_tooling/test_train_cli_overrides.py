@@ -90,7 +90,7 @@ class _StandInDeFM(nn.Module):
 
 @pytest.fixture
 def stand_in_defm(monkeypatch):
-    monkeypatch.setattr(depth_rnn_model, "DeFMDepthEncoder", lambda output_dim, model_name: _StandInDeFM(output_dim))
+    monkeypatch.setattr(depth_rnn_model, "DeFMDepthEncoder", _StandInDeFM)
 
 
 # -- The shipped configs -------------------------------------------------------------------------------------------

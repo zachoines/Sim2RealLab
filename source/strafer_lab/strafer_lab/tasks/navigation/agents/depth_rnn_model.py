@@ -22,9 +22,6 @@ from tensordict import TensorDict
 from rsl_rl.models.rnn_model import RNNModel
 from rsl_rl.modules import HiddenState
 
-from isaaclab.utils.configclass import configclass
-from isaaclab_rl.rsl_rl import RslRlRNNModelCfg
-
 from strafer_shared.constants import DEPTH_HEIGHT, DEPTH_SCALE, DEPTH_WIDTH
 
 from .depth_encoders import DeFMDepthEncoder
@@ -79,7 +76,6 @@ class StraferDepthRNNModel(RNNModel):
         rnn_hidden_dim: int = 256,
         rnn_num_layers: int = 1,
         # Depth encoder params
-        defm_model_name: str = "efficientnet_b0",
         depth_embedding_dim: int = 128,
         depth_obs_dim: int = _DEFAULT_DEPTH_OBS_DIM,
     ) -> None:
@@ -87,7 +83,6 @@ class StraferDepthRNNModel(RNNModel):
         # is called during parent construction and needs these values.
         self._depth_embedding_dim = depth_embedding_dim
         self._depth_obs_dim = depth_obs_dim
-        self._defm_model_name = defm_model_name
 
         # These are populated by _get_obs_dim() during super().__init__()
         self._raw_obs_dim: int = 0
@@ -113,7 +108,7 @@ class StraferDepthRNNModel(RNNModel):
 
         # Create depth encoder AFTER super().__init__() so all parent state exists
         if self._has_depth:
-            self.depth_encoder = DeFMDepthEncoder(self._depth_embedding_dim, self._defm_model_name)
+            self.depth_encoder = DeFMDepthEncoder(self._depth_embedding_dim)
         else:
             self.depth_encoder = None
 
@@ -565,26 +560,3 @@ class _OnnxDepthGRUModel(nn.Module):
     @property
     def output_names(self) -> list[str]:
         return ["actions", "h_out"]
-
-
-# ---------------------------------------------------------------------------
-# Isaac Lab config
-# ---------------------------------------------------------------------------
-
-
-@configclass
-class StraferDepthRNNModelCfg(RslRlRNNModelCfg):
-    """Configuration for the RNN model with integrated depth encoding."""
-
-    class_name: str = "strafer_lab.tasks.navigation.agents.depth_rnn_model:StraferDepthRNNModel"
-    """Fully-qualified class resolved by ``rsl_rl.utils.resolve_callable()``."""
-
-    defm_model_name: str = "efficientnet_b0"
-    """DeFM backbone variant.
-    Options: ``"efficientnet_b0"``, ``"efficientnet_b2"``, ``"resnet18"``."""
-
-    depth_embedding_dim: int = 128
-    """Output dimension of the depth encoder (fed to RNN alongside scalar obs)."""
-
-    depth_obs_dim: int = _DEFAULT_DEPTH_OBS_DIM
-    """Number of depth pixels in the flattened observation (default 80×45=3600)."""

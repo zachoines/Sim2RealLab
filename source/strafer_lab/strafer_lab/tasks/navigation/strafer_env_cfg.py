@@ -983,13 +983,15 @@ _RESET_ROBOT = EventTerm(
 )
 
 # D555 mount-tolerance band per realism tier. Every consumer of the sampled
-# offset — the IMU observation math and the rendered camera prim — reads the
-# one realization it produces, so the band is set here and nowhere else.
+# offset — the IMU and the rendered camera prim — reads the one realization
+# it produces, so the band is set here and nowhere else.
 _D555_MOUNT_ANGLE_REAL_DEG = 1.0
 _D555_MOUNT_ANGLE_ROBUST_DEG = 3.0
 # The housing's translation band per body axis, in metres; (0, 0, 0) draws nothing.
 _D555_MOUNT_TRANSLATION_REAL_M = (0.0, 0.0, 0.0)
-_D555_MOUNT_TRANSLATION_ROBUST_M = (0.0, 0.0, 0.0)
+# 1 cm is the allowance for another unit on the same bracket. It counts close by: 0.3 m from the lens it shifts a
+# thing by 1.3 cells of the 80x45 picture, where 3 degrees shift it by 2.1; at 1 m by 0.4 against 2.1.
+_D555_MOUNT_TRANSLATION_ROBUST_M = (0.01, 0.01, 0.01)
 
 # The payload on the chassis body: what the robot carries that the asset's mechanical chassis does not (the camera,
 # the motor controllers, the pack, the Jetson, the wiring). Its mass in kg, and the shift of body_link's centre of mass

@@ -675,7 +675,8 @@ def _():
         if p is None:
             return OFF
         assert getattr(_c(t).events, "jitter_d555_camera_prim", None) is not None  # the rendered camera follows it
-        return [p["max_angle_deg"]]
+        place, = set(p["max_translation_m"])  # one band on every axis
+        return [p["max_angle_deg"]] + ([100 * place] if place else [])
     return {**_tiers(cell), "models": [], "basis": []}
 
 
@@ -1094,12 +1095,12 @@ ANCHORS = {
     "actions.py#L459": "l1_clamp_twist_batched(", "actions.py#L580": "max_wheel_angular_vel",
     "events.py#L595": "def randomize_motor_strength", "events.py#L646": "def randomize_d555_mount_offset",
     "events.py#L432": "def randomize_subgoal_drift", "events.py#L185": "class randomize_wheel_grip(",
-    "events.py#L370": "def randomize_mass", "events.py#L801": "def reset_robot_proc_room",
+    "events.py#L370": "def randomize_mass", "events.py#L806": "def reset_robot_proc_room",
     "noise_models.py#L208": "class IMUNoiseModel(", "noise_models.py#L380": "class EncoderNoiseModel(",
     "step_mean_imu_kernels.py#L38": "def step_mean_imu_update_kernel(",
     "noise_models.py#L511": "class DepthNoiseModel(", "d555_noise.py#L91": "class D555NoiseCfg",
     "d555_sensor.py#L125": "def stereo_validity",
-    "observations.py#L48": "def reduce_depth_to_policy_grid", "d555_cfg.py#L172": "focal_length=",
+    "observations.py#L47": "def reduce_depth_to_policy_grid", "d555_cfg.py#L172": "focal_length=",
     "d555_cfg.py#L97": "D555_MOUNT_ROT = ",
     "composed_env_cfg.py#L555": "num_rerenders_on_reset = 1", "planner.py#L340": "def perturb_waypoints(",
     "proc_room.py#L476": "def generate_proc_room", "sim_real_cfg.py#L884": "IDEAL_SIM_CONTRACT",

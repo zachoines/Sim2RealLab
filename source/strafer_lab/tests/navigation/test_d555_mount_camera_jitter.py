@@ -7,8 +7,10 @@ The mount offset is sampled once per episode and consumed twice: the IMU
 observation rotates its readings through it, and the depth variants also
 point the rendered camera prim through it. These pin the composition sense
 that makes those two the same misalignment, pin which variants carry the
-term (the camera-free ones have no camera prim to point), and pin that each
-reset gives every camera a new value without moving it off its own angle.
+term (the camera-free ones have no camera prim to point), pin that each
+reset gives every camera a new value without moving it off its own angle,
+and pin that the picture, the truth of what it has shown and the IMU's
+sensor point move by one draw of the housing's place.
 
 Config construction and pure quaternion math only — no Kit / GPU.
 """
@@ -21,20 +23,23 @@ import pytest
 import torch
 import warp as wp
 
+from isaaclab.managers import SceneEntityCfg
 from isaaclab.utils.math import (
     convert_camera_frame_orientation_convention, quat_apply, quat_apply_inverse, quat_error_magnitude,
-    quat_from_euler_xyz, quat_inv, quat_mul,
+    quat_from_euler_xyz, quat_inv, quat_mul, random_orientation,
 )
 
 import strafer_lab.tasks.navigation.composed_env_cfg as composed
 from strafer_lab.tasks.navigation.d555_cfg import (
-    D555_CAMERA_ROT_ROS, D555_MOUNT_ROT, D555_OPTICAL_AXES, make_d555_camera_cfg,
+    D555_CAMERA_OFFSET, D555_CAMERA_ROT_ROS, D555_IMU_OFFSET, D555_MOUNT_ROT, D555_OPTICAL_AXES, make_d555_camera_cfg,
 )
 from strafer_lab.tasks.navigation.mdp.events import (
     d555_camera_mount_local_quat,
     jitter_d555_camera_prim_pose,
     randomize_d555_mount_offset,
 )
+from strafer_lab.tasks.navigation.mdp.observations import imu_linear_acceleration
+from strafer_lab.tasks.navigation.mdp.surroundings import camera_pose
 from strafer_shared.constants import D555_MEASURED_FX_PX, DEPTH_WIDTH, PERCEPTION_WIDTH
 
 _TERM = "jitter_d555_camera_prim"
@@ -90,11 +95,11 @@ def test_the_term_runs_after_the_offset_is_sampled(name):
 
 def test_both_arms_read_one_band_per_realism_tier():
     """The IMU and the render must not be able to drift onto different bands."""
-    for realism, expected in (("Real", 1.0), ("Robust", 3.0)):
+    for realism, angle, place in (("Real", 1.0, 0.0), ("Robust", 3.0, 0.01)):
         events = _events(f"RLDepth_{realism}")
-        assert events.randomize_d555_mount.params["max_angle_deg"] == expected
+        assert events.randomize_d555_mount.params == {"max_angle_deg": angle, "max_translation_m": (place,) * 3}
         # The rendered arm takes no band of its own — it consumes the draw.
-        assert "max_angle_deg" not in getattr(events, _TERM).params
+        assert set(getattr(events, _TERM).params) == {"sensor_name"}
 
 
 # ---------------------------------------------------------------------------
@@ -203,13 +208,18 @@ _NOMINAL = convert_camera_frame_orientation_convention(torch.tensor([D555_CAMERA
 
 
 class _HeldPoses:
-    """A camera view that keeps the orientation each prim holds."""
+    """A camera view that keeps the local pose each prim holds."""
 
     held = _NOMINAL.repeat(_NUM_ENVS, 1)
+    held_at = torch.tensor([D555_CAMERA_OFFSET]).repeat(_NUM_ENVS, 1)
 
     def set_local_poses(self, translations=None, orientations=None, indices=None):
+        rows = slice(None) if indices is None else wp.to_torch(indices).long()
         self.held = self.held.clone()
-        self.held[slice(None) if indices is None else wp.to_torch(indices).long()] = wp.to_torch(orientations)
+        self.held[rows] = wp.to_torch(orientations)
+        if translations is not None:
+            self.held_at = self.held_at.clone()
+            self.held_at[rows] = wp.to_torch(translations)
 
 
 def _reset(env, env_ids):
@@ -260,3 +270,60 @@ def test_resets_in_a_row_never_repeat_a_value_nor_turn_a_camera_away(running_env
     sampled = d555_camera_mount_local_quat(running_env._d555_mount_quat, _NOMINAL)
     off = 2.0 * quat_mul(quat_inv(sampled.double()), after.double())[:, :3].norm(dim=1)
     assert off.max().item() < 0.01 * depth_cell_rad
+
+
+# ---------------------------------------------------------------------------
+# The housing's place: one draw for the picture, the truth of what it has
+# shown and the point the accelerometer sits at
+# ---------------------------------------------------------------------------
+
+
+class _RobotScene(dict):
+    """A robot at a random pose with the scene's IMU and cameras; the perception camera must not be touched."""
+
+    def __init__(self, imu_cfg):
+        self.env_origins = 8.0 * torch.rand(_NUM_ENVS, 3)
+        body = torch.cat([self.env_origins + torch.rand(_NUM_ENVS, 3), random_orientation(_NUM_ENVS, "cpu")], dim=-1)
+        super().__init__(robot=SimpleNamespace(data=SimpleNamespace(root_link_pose_w=wp.from_torch(body))))
+        camera = make_d555_camera_cfg(data_types=("distance_to_image_plane",))
+        points = torch.tensor([D555_IMU_OFFSET]).repeat(_NUM_ENVS, 1)
+        self.reading = torch.randn(_NUM_ENVS, 3)
+        self.sensors = {
+            "d555_camera": SimpleNamespace(cfg=camera, _view=_HeldPoses()),
+            "d555_camera_perception": _ExplodingCamera(),
+            "d555_imu": SimpleNamespace(cfg=imu_cfg, _offset_pos_b=wp.from_torch(points, dtype=wp.vec3f),
+                                        data=SimpleNamespace(lin_acc_b=wp.from_torch(self.reading))),
+        }
+
+
+@pytest.mark.parametrize("name", [n for n in _DEPTH if "PLAY" not in n] + ["BridgeAutonomy_ProcRoom"])
+def test_the_picture_the_truth_and_the_imu_move_by_one_draw(name):
+    """What the composition's own terms do at a reset of all robots, then of two."""
+    cfg = getattr(composed, f"StraferNavCfg_{name}")()
+    torch.manual_seed(0)
+    scene = _RobotScene(cfg.scene.d555_imu)
+    env = SimpleNamespace(scene=scene, num_envs=_NUM_ENVS, device="cpu")
+    body = wp.to_torch(scene["robot"].data.root_link_pose_w)
+
+    def moved_at_a_reset(env_ids):
+        for term in (cfg.events.randomize_d555_mount, getattr(cfg.events, _TERM)):
+            term.func(env, env_ids, **term.params)
+        picture = scene.sensors["d555_camera"]._view.held_at - torch.tensor(D555_CAMERA_OFFSET)
+        lens = camera_pose(env)[:, :3]
+        lens[:, 2] += scene.env_origins[:, 2]
+        truth = quat_apply_inverse(body[:, 3:], lens - body[:, :3]) - torch.tensor(D555_CAMERA_OFFSET)
+        imu = wp.to_torch(scene.sensors["d555_imu"]._offset_pos_b) - torch.tensor(D555_IMU_OFFSET)
+        assert torch.allclose(truth, picture, atol=3e-6) and torch.allclose(imu, picture, atol=1e-6)
+        return picture
+
+    first = moved_at_a_reset(torch.arange(_NUM_ENVS))
+    band = 0.01 if "Robust" in name else 0.0
+    assert first.abs().max() <= band + 1e-6 and (first.abs().amax(dim=0) >= 0.5 * band).all()
+    second = moved_at_a_reset(torch.tensor([2, 5]))
+    stayed = [0, 1, 3, 4, 6, 7]
+    assert torch.equal(second[stayed], first[stayed])
+    assert bool((second != first)[[2, 5]].all()) is (band > 0.0)
+
+    # The moved point is the sensor's own, so the observation only turns the reading
+    seen = imu_linear_acceleration(env, SceneEntityCfg("d555_imu"))
+    assert torch.allclose(seen, quat_apply(env._d555_mount_quat, scene.reading), atol=1e-6)

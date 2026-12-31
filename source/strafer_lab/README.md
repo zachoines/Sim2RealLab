@@ -91,7 +91,7 @@ stack only adds cameras.
 
 The realism tier, `ideal` (nothing), `real` (the realistic tier) or `robust`, sets every perturbation training applies to
 the actuation, the sensors and the world. The action term, the sensor noise and the subgoal-frame drift come from the
-contracts in `tasks/navigation/sim_real_cfg.py`; the world's draws, the motor strength, the mount angle and the
+contracts in `tasks/navigation/sim_real_cfg.py`; the world's draws, the motor strength, the camera mount and the
 lookahead bands are per-tier values in `tasks/navigation/strafer_env_cfg.py`. What each
 perturbation models on the deployed robot, its value per tier and its basis are in
 [`docs/context/training-realism.md`](../../docs/context/training-realism.md).

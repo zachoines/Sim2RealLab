@@ -105,7 +105,7 @@ def test_the_loss_teaches_the_recurrent_unit_and_what_feeds_it(steps):
     _collect(alg, steps)
     batch = next(alg.storage.recurrent_mini_batch_generator(1, 1))
     alg.actor(batch.observations, masks=batch.masks, hidden_state=batch.hidden_states[0], stochastic_output=True)
-    alg.symmetry.compute_loss(alg.actor, batch, 0).backward()
+    alg.symmetry["distances"](alg.actor, batch).backward()
     reached = {name for name, p in alg.actor.named_parameters() if p.grad is not None and p.grad.any()}
     assert reached == {name for name, p in alg.actor.named_parameters()
                        if p.requires_grad and name.startswith(("rnn.", "depth_encoder.projection."))}
@@ -243,9 +243,38 @@ def test_each_update_logs_its_loss_and_both_gradients_on_the_unit(steps, monkeyp
             assert bool(log["distances_gradient"]) == bool(weight)
             own = {f"distances_{age}_{what}" for age in ("now", "in_update", "older")
                    for what in ("relative_error", "skill")}
-            own |= {"distances", "distances_gradient", "distances_gradient_policy"}
+            own |= {"distances", "distances_gradient", "distances_gradient_policy", "kl", "kl_last_epoch"}
             assert log.keys() == plain.keys() | own
             assert all(math.isfinite(value) for value in log.values())
+
+
+def _chances(mean, std):
+    """The logarithm of a command's chance to fall into each of 2,000 equal parts of -1 to 1, by the mean and the spread
+    of its Beta distribution."""
+    mean, std = mean.double()[..., None], std.double()[..., None]
+    total = (1 - mean**2) / std**2 - 1
+    parts = (torch.arange(2000, dtype=torch.float64) + 0.5) / 2000
+    return torch.distributions.Beta((1 + mean) / 2 * total, (1 - mean) / 2 * total).log_prob(parts) - math.log(2000)
+
+
+def test_each_update_logs_how_far_it_moves_the_policy(steps):
+    """The KL by its definition, a sum over all chances, from the means and spreads of the policy that drove and of the
+    one that each mini-batch finds. At ten times the usual learning rate the KL's two directions differ enough."""
+    alg, seen = _algorithm(steps, 0.1), []
+    alg.num_learning_epochs = 3  # as many as mini-batches would not show one count in place of the other
+    for group in alg.optimizer.param_groups:
+        group["lr"] = 3e-3
+    alg.actor.register_forward_hook(lambda *_: seen.append((alg.actor.output_mean, alg.actor.output_std)))
+    for window in (steps, steps[STEPS:]):
+        seen.clear()
+        _collect(alg, window)
+        drove = _chances(*(torch.stack(values) for values in zip(*seen))).chunk(2, dim=1)  # the robots by mini-batch
+        seen.clear()
+        log = alg.update()
+        kls = [(old.exp() * (old - _chances(*found))).sum((-1, -2)).mean().item()
+               for old, found in zip(3 * drove, seen, strict=True)]
+        assert log["kl"] == pytest.approx(sum(kls) / 6, rel=1e-3)
+        assert log["kl_last_epoch"] == pytest.approx(sum(kls[4:]) / 2, rel=1e-3)
 
 
 @pytest.mark.parametrize("before", [False, True], ids=["from nothing", "from a run without the head"])

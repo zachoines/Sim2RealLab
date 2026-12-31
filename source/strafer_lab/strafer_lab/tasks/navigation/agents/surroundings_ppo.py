@@ -98,7 +98,9 @@ class SurroundingsLoss(nn.Module):
 
 class FurtherLosses(nn.ModuleDict):
     """Losses beside PPO's own, each by its name in a checkpoint and in the log. Together they take the place of
-    rsl_rl's mirror loss, the one slot that ``PPO.update`` has for more, and that names the attributes."""
+    rsl_rl's mirror loss, the one slot that ``PPO.update`` has for more, and that names the attributes. The slot sees
+    each mini-batch before its step, so the log's KL is taken here too, from the policy that drove to the one the
+    mini-batch finds: ``PPO.update`` works it out only to adapt the learning rate."""
 
     use_mirror_loss, mirror_loss_coeff = True, 1.0  # each loss has a weight of its own
 
@@ -106,6 +108,9 @@ class FurtherLosses(nn.ModuleDict):
         pass
 
     def compute_loss(self, actor, batch, original_batch_size):
+        with torch.no_grad():
+            kl = actor.get_kl_divergence(batch.old_distribution_params, actor.output_distribution_params)
+        self.kls.append(kl.mean())
         return sum(loss.weigh(loss(actor, batch)) for loss in self.values())
 
 
@@ -129,8 +134,11 @@ class SurroundingsPPO(PPO):
         super().train_mode()
 
     def update(self):
+        self.symmetry.kls = []  # by mini-batch
         losses = super().update()
         del losses["symmetry"]  # the sum; each has its own line
+        kls = torch.stack(self.symmetry.kls)
+        losses |= {"kl": kls.mean().item(), "kl_last_epoch": kls[-self.num_mini_batches :].mean().item()}
         for name, loss in self.symmetry.items():
             losses |= loss.take_log(name)
         return losses

@@ -667,8 +667,8 @@ def randomize_d555_mount_offset(
     With a nonzero ``max_translation_m`` it also draws, after the angles, a
     per-env translation of the housing in the body frame, uniform within
     ±max_translation_m per axis, stored on ``env._d555_mount_translation``;
-    the IMU observation adds its lever arm; the camera prim moves by it on
-    the variants that carry it. At (0, 0, 0) nothing is drawn or stored.
+    the IMU's sensor point moves by it here, and the camera prim on the
+    variants that carry it. At (0, 0, 0) nothing is drawn, stored or moved.
 
     Args:
         env: The environment instance.
@@ -701,7 +701,12 @@ def randomize_d555_mount_offset(
         if not hasattr(env, "_d555_mount_translation"):
             env._d555_mount_translation = torch.zeros(env.num_envs, 3, device=device)
         span = torch.tensor(max_translation_m, dtype=torch.float32, device=device)
-        env._d555_mount_translation[env_ids] = (torch.rand(num_resets, 3, device=device) * 2.0 - 1.0) * span
+        translation = (torch.rand(num_resets, 3, device=device) * 2.0 - 1.0) * span
+        env._d555_mount_translation[env_ids] = translation
+        # An accelerometer feels a turn by the place it sits at, so the sensor itself moves: its reading stays the mean
+        # over the control step, where the body's angular acceleration would give the last physics step's alone.
+        imu = env.scene.sensors["d555_imu"]
+        wp.to_torch(imu._offset_pos_b)[env_ids] = translation.new_tensor(imu.cfg.offset.pos) + translation
 
 
 def d555_camera_mount_local_quat(

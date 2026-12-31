@@ -5,8 +5,8 @@
 
 The payload is added once at startup to the chassis body through Isaac Lab's own mass and centre-of-mass terms, and at
 no payload no term is installed. The mount offset can draw a translation of the D555 housing after its angles; the
-IMU's acceleration then gains the moved housing's lever arm and the rendered camera prim moves by the same draw, and at
-a zero band nothing is drawn. The IMU's white noise can be set per sample in place of the density form.
+IMU's sensor point and the rendered camera prim then move by the same draw, and at a zero band nothing is drawn. The
+IMU's white noise can be set per sample in place of the density form.
 
 No Kit / GPU. Run with the pure-Python lab tests.
 """
@@ -41,10 +41,15 @@ def test_a_zero_translation_band_draws_nothing_and_stores_nothing():
 
 
 def test_the_translation_draws_per_env_inside_its_band_after_the_angles():
+    import warp as wp
+
+    from strafer_lab.tasks.navigation.d555_cfg import make_d555_imu_cfg
     from strafer_lab.tasks.navigation.mdp import events
 
     band = (0.02, 0.02, 0.01)
     plain, moved = SimpleNamespace(num_envs=N, device="cpu"), SimpleNamespace(num_envs=N, device="cpu")
+    imu = SimpleNamespace(cfg=make_d555_imu_cfg(), _offset_pos_b=wp.zeros(N, dtype=wp.vec3f, device="cpu"))
+    moved.scene = SimpleNamespace(sensors={"d555_imu": imu})
     ids = torch.arange(N)
     torch.manual_seed(9)
     events.randomize_d555_mount_offset(plain, ids, 3.0)
@@ -55,62 +60,11 @@ def test_the_translation_draws_per_env_inside_its_band_after_the_angles():
     assert t.shape == (N, 3)
     for axis, m in enumerate(band):
         assert float(t[:, axis].abs().max()) <= m and float(t[:, axis].std()) > 0.2 * m, axis
+    assert (t / torch.tensor(band)).unique().numel() == 3 * N  # each axis has its own draw
     before = t.clone()
     events.randomize_d555_mount_offset(moved, torch.tensor([2, 5]), 3.0, band)
     changed = (moved._d555_mount_translation != before).any(dim=1)
     assert changed[[2, 5]].all() and not changed[[0, 1, 3, 4]].any()
-
-
-class _Robot:
-    def __init__(self, n):
-        self.data = SimpleNamespace(body_quat_w=torch.tensor([[0.0, 0.0, 0.3826834, 0.9238795]]).repeat(n, 3, 1),
-                                    body_ang_acc_w=torch.tensor([[0.4, -1.2, 2.5]]).repeat(n, 3, 1))
-
-    def find_bodies(self, names):
-        return [1], ["body_link"]
-
-
-def _imu_env(n, translation=None):
-    import warp as wp
-
-    sensor = SimpleNamespace(data=SimpleNamespace(lin_acc_b=wp.from_torch(torch.tensor([[0.3, -0.1, 9.81]]).repeat(n, 1)),
-                                                  ang_vel_b=wp.from_torch(torch.tensor([[0.2, 0.1, -3.0]]).repeat(n, 1))))
-    robot = _Robot(n)
-    robot.data = SimpleNamespace(body_quat_w=wp.from_torch(robot.data.body_quat_w.contiguous()),
-                                 body_ang_acc_w=wp.from_torch(robot.data.body_ang_acc_w.contiguous()))
-    env = SimpleNamespace(scene=SimpleNamespace(sensors={"imu": sensor}, __getitem__=None), num_envs=n, device="cpu")
-    env.scene = _Scene({"robot": robot}, {"imu": sensor})
-    if translation is not None:
-        env._d555_mount_translation = translation
-    return env
-
-
-class _Scene(dict):
-    def __init__(self, entities, sensors):
-        super().__init__(entities)
-        self.sensors = sensors
-
-
-def test_the_imu_gains_the_moved_housings_lever_arm_and_nothing_without_one():
-    from isaaclab.managers import SceneEntityCfg
-    from isaaclab.utils.math import quat_apply, quat_apply_inverse
-
-    from strafer_lab.tasks.navigation.d555_cfg import D555_MOUNT_ROT
-    from strafer_lab.tasks.navigation.mdp import observations as o
-
-    n = 4
-    cfg = SceneEntityCfg("imu")
-    base = o.imu_linear_acceleration(_imu_env(n), cfg)
-    assert torch.allclose(base, torch.tensor([[0.3, -0.1, 9.81]]).repeat(n, 1))  # no translation: the sensor's reading
-    dr = torch.tensor([[0.02, -0.01, 0.005]]).repeat(n, 1)
-    moved = o.imu_linear_acceleration(_imu_env(n, dr), cfg)
-    # Worked out in the body's axes, then turned into the IMU's
-    mount = torch.tensor(D555_MOUNT_ROT).repeat(n, 1)
-    omega = quat_apply(mount, torch.tensor([[0.2, 0.1, -3.0]]).repeat(n, 1))
-    quat = torch.tensor([[0.0, 0.0, 0.3826834, 0.9238795]]).repeat(n, 1)
-    alpha = quat_apply_inverse(quat, torch.tensor([[0.4, -1.2, 2.5]]).repeat(n, 1))
-    arm = torch.linalg.cross(alpha, dr) + torch.linalg.cross(omega, torch.linalg.cross(omega, dr))
-    assert torch.allclose(moved, base + quat_apply_inverse(mount, arm), atol=2e-6)
 
 
 class _CamView:

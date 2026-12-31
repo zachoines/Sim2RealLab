@@ -481,6 +481,8 @@ Windows equivalents use `.\IsaacLab\isaaclab.bat` and the `C:\Workspace` paths. 
 tensorboard --logdir logs/rsl_rl/strafer_navigation
 ```
 
+On the RLDepth tasks the log also says how far each update moves the policy from the one that drove its rollout. `Loss/kl` is the KL divergence between the two, the mean over the update's mini-batches as each finds the policy before its own step. `Loss/kl_last_epoch` is the mean over the last pass only, the nearest reading to where the update ends. Nothing in training acts on them. A `Loss/kl` above 0.02 is a reason to look closer, not a fault. rsl_rl's adaptive schedule, which these tasks do not use, by default lowers the learning rate at every mini-batch above that.
+
 ### Evaluate a policy
 
 ```bash

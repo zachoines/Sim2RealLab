@@ -33,8 +33,9 @@ TEST_WALL_DISTANCE = 2.0   # meters - distance from camera to wall surface
 
 # Wall dimensions - sized to fill camera FOV
 # At 2.0m distance with 87° horizontal FOV:
-#   visible_width = 2 * 2.0 * tan(87°/2) ≈ 4.0m
-TEST_WALL_WIDTH = 4.0
+#   visible_width = 2 * 2.0 * tan(87°/2) ≈ 4.0m, about a lens that sits a little
+#   to the left of the wall's middle and looks a little to the left
+TEST_WALL_WIDTH = 4.4
 TEST_WALL_HEIGHT = 2.0
 TEST_WALL_THICKNESS = 0.1
 
@@ -42,8 +43,8 @@ TEST_WALL_THICKNESS = 0.1
 CAMERA_X_OFFSET = D555_CAMERA_OFFSET[0]
 CAMERA_Z_OFFSET = D555_CAMERA_OFFSET[2]
 
-# Environment spacing must be large enough to prevent wall overlap
-# Each wall is 4m wide, so spacing should be > 4m
+# Environment spacing must be large enough to prevent wall overlap: more than
+# the wall's width
 # Also account for wall distance (2m) in front of each robot
 ENV_SPACING = 8.0
 
@@ -73,15 +74,15 @@ class DepthNoiseTestSceneCfg(InteractiveSceneCfg):
     )
 
     # Single wall in front of the camera
-    # The camera faces +X direction from its mount on the robot
+    # The camera faces the +X direction, to within its mount's angles
     # Wall is positioned so its front surface is at TEST_WALL_DISTANCE from camera
     #
     # Camera world position when robot at origin:
-    #   camera_X = robot_X (0) + CAMERA_X_OFFSET (0.20) = 0.20
+    #   camera_X = CAMERA_X_OFFSET
     # Wall front surface should be TEST_WALL_DISTANCE away from camera:
-    #   wall_front_X = camera_X + TEST_WALL_DISTANCE = 0.20 + 2.0 = 2.20
+    #   wall_front_X = camera_X + TEST_WALL_DISTANCE
     # Wall center (accounting for thickness):
-    #   wall_center_X = wall_front_X + TEST_WALL_THICKNESS/2 = 2.20 + 0.05 = 2.25
+    #   wall_center_X = wall_front_X + TEST_WALL_THICKNESS/2
     test_wall: RigidObjectCfg = RigidObjectCfg(
         prim_path="{ENV_REGEX_NS}/TestWall",
         spawn=sim_utils.CuboidCfg(

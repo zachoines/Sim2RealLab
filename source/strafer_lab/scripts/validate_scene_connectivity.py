@@ -139,9 +139,9 @@ try:
         CHASSIS_GROUND_CLEARANCE + CHASSIS_HEIGHT + CAMERA_OFFSET_Z + CAMERA_HEIGHT
     )
 except Exception:  # pragma: no cover - strafer_shared always present in lab env
-    _ROBOT_TOP_M = 0.34
+    _ROBOT_TOP_M = 0.32
 _DEFAULT_Z_LO_M = 0.05
-_DEFAULT_Z_HI_M = round(_ROBOT_TOP_M, 3)  # ~0.34 m above the floor
+_DEFAULT_Z_HI_M = round(_ROBOT_TOP_M, 3)  # ~0.32 m above the floor
 
 # Occupancy bounds are padded past the floor-mesh AABBs so the room walls (which
 # sit at / just outside the floor edge) land inside the grid rather than being

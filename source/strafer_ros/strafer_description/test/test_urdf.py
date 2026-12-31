@@ -12,9 +12,9 @@ import xacro
 from strafer_description.xacro_args import robot_description, xacro_mappings
 from strafer_shared.constants import (
     WHEEL_BASE, TRACK_WIDTH,
-    CAMERA_OFFSET_X, CAMERA_OFFSET_Y, CAMERA_OFFSET_Z,
+    CAMERA_OFFSET_X, CAMERA_OFFSET_Y, CAMERA_OFFSET_Z, CAMERA_ROLL, CAMERA_PITCH, CAMERA_YAW,
     MASS_WHEEL_ASSEMBLY, MASS_CHASSIS, MASS_CAMERA,
-    FRAME_BASE_LINK, FRAME_D555_LINK, FRAME_D555_COLOR_OPTICAL,
+    FRAME_BASE_LINK, FRAME_D555_LINK, FRAME_D555_DEPTH_OPTICAL,
 )
 
 
@@ -122,7 +122,7 @@ def test_expected_links(urdf_root):
         "wheel_3_link",
         "wheel_4_link",
         "d555_link",
-        "d555_color_optical_frame",
+        "d555_depth_optical_frame",
     }
     assert expected == link_names
 
@@ -185,27 +185,27 @@ def test_camera_mount_joint(urdf_root):
 
 
 def test_camera_mount_position(urdf_root):
-    """d555_mount's origin is exactly CAMERA_OFFSET_X/Y/Z, with no rotation.
+    """d555_mount's origin is exactly CAMERA_OFFSET_X/Y/Z and CAMERA_ROLL/PITCH/YAW.
 
-    The SLAM database key reads this origin from the same three constants, so a
-    rotation or another input here needs the key extended in the same change.
+    The SLAM database key reads this origin from the same six constants, so
+    another input here needs the key extended in the same change.
     """
     xyz, rpy = _origin(urdf_root, "d555_mount")
     assert xyz == [CAMERA_OFFSET_X, CAMERA_OFFSET_Y, CAMERA_OFFSET_Z]
-    assert rpy == [0.0, 0.0, 0.0]
+    assert rpy == [CAMERA_ROLL, CAMERA_PITCH, CAMERA_YAW]
 
 
-def test_color_optical_joint(urdf_root):
-    """d555_color_optical_frame sits on d555_link, turned to x right, y down, z forward.
+def test_depth_optical_joint(urdf_root):
+    """d555_depth_optical_frame sits on d555_link, turned to x right, y down, z forward.
 
     The SLAM database key does not cover this joint, so an offset or rotation here
     needs the key extended in the same change.
     """
-    joint = urdf_root.find(".//joint[@name='d555_color_optical_joint']")
+    joint = urdf_root.find(".//joint[@name='d555_depth_optical_joint']")
     assert joint.attrib["type"] == "fixed"
     assert joint.find("parent").attrib["link"] == FRAME_D555_LINK
-    assert joint.find("child").attrib["link"] == FRAME_D555_COLOR_OPTICAL
-    xyz, rpy = _origin(urdf_root, "d555_color_optical_joint")
+    assert joint.find("child").attrib["link"] == FRAME_D555_DEPTH_OPTICAL
+    xyz, rpy = _origin(urdf_root, "d555_depth_optical_joint")
     assert xyz == pytest.approx([0.0, 0.0, 0.0])
     assert rpy == pytest.approx([-math.pi / 2, 0.0, -math.pi / 2])
 

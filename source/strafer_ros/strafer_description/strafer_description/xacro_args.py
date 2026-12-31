@@ -5,7 +5,7 @@ import xacro
 from strafer_shared.constants import (
     WHEEL_RADIUS, WHEEL_WIDTH, WHEEL_BASE, TRACK_WIDTH,
     CHASSIS_LENGTH, CHASSIS_WIDTH, CHASSIS_HEIGHT, CHASSIS_GROUND_CLEARANCE,
-    CAMERA_OFFSET_X, CAMERA_OFFSET_Y, CAMERA_OFFSET_Z,
+    CAMERA_OFFSET_X, CAMERA_OFFSET_Y, CAMERA_OFFSET_Z, CAMERA_ROLL, CAMERA_PITCH, CAMERA_YAW,
     CAMERA_LENGTH, CAMERA_WIDTH, CAMERA_HEIGHT,
     MASS_WHEEL_ASSEMBLY, MASS_CHASSIS, MASS_CAMERA,
 )
@@ -25,6 +25,9 @@ def xacro_mappings() -> dict[str, str]:
         "camera_x": str(CAMERA_OFFSET_X),
         "camera_y": str(CAMERA_OFFSET_Y),
         "camera_z": str(CAMERA_OFFSET_Z),
+        "camera_roll": str(CAMERA_ROLL),
+        "camera_pitch": str(CAMERA_PITCH),
+        "camera_yaw": str(CAMERA_YAW),
         "camera_length": str(CAMERA_LENGTH),
         "camera_width": str(CAMERA_WIDTH),
         "camera_height": str(CAMERA_HEIGHT),

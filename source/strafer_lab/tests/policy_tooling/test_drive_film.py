@@ -18,7 +18,7 @@ import warp as wp
 import film_drives
 from isaaclab.utils.math import matrix_from_quat, quat_from_euler_xyz, quat_mul
 from isaaclab_tasks.utils.parse_cfg import load_cfg_from_registry
-from strafer_lab.tasks.navigation.d555_cfg import D555_CAMERA_ROT_ROS
+from strafer_lab.tasks.navigation.d555_cfg import D555_OPTICAL_AXES
 from strafer_lab.tasks.navigation.mdp import surroundings
 from strafer_lab.tasks.navigation.mdp.proc_room import NUM_OBJECTS, generate_proc_room
 from strafer_lab.tasks.navigation.path_planner import PathCursor
@@ -165,7 +165,7 @@ _OUTSIDE = {
 
 def _lens(x, y, z, yaw=0.0, pitch=0.0, roll=0.0):
     turn = quat_from_euler_xyz(*torch.tensor([[roll], [pitch], [yaw]]))
-    return np.float32([x, y, z]), quat_mul(turn, torch.tensor([D555_CAMERA_ROT_ROS]))[0].numpy()
+    return np.float32([x, y, z]), quat_mul(turn, torch.tensor([D555_OPTICAL_AXES]))[0].numpy()
 
 
 @pytest.mark.parametrize("shape", _OUTSIDE)

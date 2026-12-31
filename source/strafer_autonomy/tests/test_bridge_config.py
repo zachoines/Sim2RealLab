@@ -18,7 +18,7 @@ from strafer_lab.bridge.config import (
 )
 from strafer_shared.constants import (
     FRAME_BASE_LINK,
-    FRAME_D555_COLOR_OPTICAL,
+    FRAME_D555_DEPTH_OPTICAL,
     FRAME_D555_LINK,
     FRAME_ODOM,
     PERCEPTION_HEIGHT,
@@ -88,11 +88,11 @@ class TestDefaultBridgeFrameIds:
         assert default_cfg.imu_frame_id == FRAME_D555_LINK
 
     def test_both_cameras_use_optical_frame(self, default_cfg):
-        """Color and depth both publish in the D555 color optical frame —
-        matches the real robot where the aligned depth stream is warped
-        into the color optical frame by the RealSense driver."""
-        assert default_cfg.color_camera.frame_id == FRAME_D555_COLOR_OPTICAL
-        assert default_cfg.depth_camera.frame_id == FRAME_D555_COLOR_OPTICAL
+        """Color and depth both publish in the depth lens's optical frame:
+        the one simulated camera that renders both sits there, and the
+        description places that frame."""
+        assert default_cfg.color_camera.frame_id == FRAME_D555_DEPTH_OPTICAL
+        assert default_cfg.depth_camera.frame_id == FRAME_D555_DEPTH_OPTICAL
 
 
 class TestDefaultBridgePrimPaths:

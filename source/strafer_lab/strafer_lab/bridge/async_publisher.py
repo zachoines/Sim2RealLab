@@ -33,6 +33,7 @@ from dataclasses import dataclass
 import rclpy
 import warp as wp
 from geometry_msgs.msg import TransformStamped, Twist
+from isaaclab.utils.math import quat_mul
 from nav_msgs.msg import Odometry
 from rclpy.executors import SingleThreadedExecutor
 from rclpy.node import Node
@@ -40,6 +41,8 @@ from rclpy.time import Time
 from rosgraph_msgs.msg import Clock
 from sensor_msgs.msg import Imu, JointState
 from tf2_ros import TransformBroadcaster
+
+from strafer_lab.tasks.navigation.d555_cfg import D555_MOUNT_ROT
 
 from .cmd_watchdog import CmdVelWatchdog
 from .proprio import WHEEL_JOINT_NAMES, motor_frame_wheel_values, odom_twist_from_wheel_rates, resolve_wheel_indices
@@ -345,13 +348,14 @@ class StraferAsyncPublisher:
 
         # ── D555 IMU ───────────────────────────────────────────────────
         # Read the same body-frame accel/gyro the training obs uses so the
-        # policy sees an in-distribution IMU. lin_acc_b includes gravity
-        # (reads ~(0,0,9.81) at rest); orientation is set from the base
-        # pose for completeness (the policy consumes accel/gyro only).
+        # policy sees an in-distribution IMU. lin_acc_b includes gravity.
+        # The orientation is the housing's, which frame_id names: the base's
+        # turned by the mount (the policy consumes accel/gyro only).
         if self._imu_pub is not None:
             idata = self._imu_sensor.data
             acc = _to_torch(idata.lin_acc_b)[0]
             gyr = _to_torch(idata.ang_vel_b)[0]
+            housing = quat_mul(quat, quat.new_tensor(D555_MOUNT_ROT)).tolist()
             imu = Imu()
             imu.header.stamp = stamp
             imu.header.frame_id = self._imu_frame_id
@@ -361,10 +365,7 @@ class StraferAsyncPublisher:
             imu.angular_velocity.x = float(gyr[0])
             imu.angular_velocity.y = float(gyr[1])
             imu.angular_velocity.z = float(gyr[2])
-            imu.orientation.x = qx
-            imu.orientation.y = qy
-            imu.orientation.z = qz
-            imu.orientation.w = qw
+            imu.orientation.x, imu.orientation.y, imu.orientation.z, imu.orientation.w = housing
             self._imu_pub.publish(imu)
 
     # ------------------------------------------------------------------

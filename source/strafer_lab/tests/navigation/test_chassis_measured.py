@@ -93,8 +93,9 @@ class _Scene(dict):
 
 def test_the_imu_gains_the_moved_housings_lever_arm_and_nothing_without_one():
     from isaaclab.managers import SceneEntityCfg
-    from isaaclab.utils.math import quat_apply_inverse
+    from isaaclab.utils.math import quat_apply, quat_apply_inverse
 
+    from strafer_lab.tasks.navigation.d555_cfg import D555_MOUNT_ROT
     from strafer_lab.tasks.navigation.mdp import observations as o
 
     n = 4
@@ -103,11 +104,13 @@ def test_the_imu_gains_the_moved_housings_lever_arm_and_nothing_without_one():
     assert torch.allclose(base, torch.tensor([[0.3, -0.1, 9.81]]).repeat(n, 1))  # no translation: the sensor's reading
     dr = torch.tensor([[0.02, -0.01, 0.005]]).repeat(n, 1)
     moved = o.imu_linear_acceleration(_imu_env(n, dr), cfg)
-    omega = torch.tensor([[0.2, 0.1, -3.0]]).repeat(n, 1)
+    # Worked out in the body's axes, then turned into the IMU's
+    mount = torch.tensor(D555_MOUNT_ROT).repeat(n, 1)
+    omega = quat_apply(mount, torch.tensor([[0.2, 0.1, -3.0]]).repeat(n, 1))
     quat = torch.tensor([[0.0, 0.0, 0.3826834, 0.9238795]]).repeat(n, 1)
     alpha = quat_apply_inverse(quat, torch.tensor([[0.4, -1.2, 2.5]]).repeat(n, 1))
-    want = base + torch.linalg.cross(alpha, dr) + torch.linalg.cross(omega, torch.linalg.cross(omega, dr))
-    assert torch.allclose(moved, want, atol=1e-6)
+    arm = torch.linalg.cross(alpha, dr) + torch.linalg.cross(omega, torch.linalg.cross(omega, dr))
+    assert torch.allclose(moved, base + quat_apply_inverse(mount, arm), atol=2e-6)
 
 
 class _CamView:
@@ -122,9 +125,10 @@ class _CamView:
 
 
 def _cam_env(n, translation=None):
+    from strafer_lab.tasks.navigation.d555_cfg import make_d555_camera_cfg
+
     view = _CamView()
-    offset = SimpleNamespace(pos=(0.20, 0.0, 0.25), rot=(0.5, -0.5, 0.5, -0.5), convention="ros")
-    camera = SimpleNamespace(cfg=SimpleNamespace(offset=offset), _view=view)
+    camera = SimpleNamespace(cfg=make_d555_camera_cfg(data_types=("distance_to_image_plane",)), _view=view)
     env = SimpleNamespace(scene=SimpleNamespace(sensors={"d555_camera": camera}), num_envs=n, device="cpu")
     env._d555_mount_quat = torch.tensor([[0.01, -0.02, 0.005, 0.99973]]).repeat(n, 1)
     if translation is not None:
@@ -133,6 +137,7 @@ def _cam_env(n, translation=None):
 
 
 def test_the_camera_prims_move_by_the_same_draw_and_keep_their_orientation():
+    from strafer_lab.tasks.navigation.d555_cfg import D555_CAMERA_OFFSET
     from strafer_lab.tasks.navigation.mdp import events
 
     n, ids = 4, torch.tensor([0, 2])
@@ -144,7 +149,7 @@ def test_the_camera_prims_move_by_the_same_draw_and_keep_their_orientation():
     events.jitter_d555_camera_prim_pose(env2, ids)
     translations, orientations, indices = view2.calls[0]
     assert indices is None  # every camera, also of the envs that drive on
-    assert torch.allclose(translations, torch.tensor([[0.20, 0.0, 0.25]]) + dr)
+    assert torch.allclose(translations, torch.tensor([D555_CAMERA_OFFSET]) + dr)
     assert torch.equal(orientations, view.calls[0][1])
 
 

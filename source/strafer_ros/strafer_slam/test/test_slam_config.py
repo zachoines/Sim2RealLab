@@ -2,6 +2,7 @@
 
 import datetime
 import json
+import math
 import os
 import shutil
 import subprocess
@@ -11,8 +12,8 @@ import pytest
 import yaml
 from ament_index_python.packages import get_package_share_directory
 from strafer_shared.constants import (
-    CAMERA_OFFSET_X, CAMERA_OFFSET_Y, CAMERA_OFFSET_Z, DEPTH_MIN, DEPTH_MAX,
-    FRAME_BASE_LINK, FRAME_D555_LINK, MAP_RESOLUTION,
+    CAMERA_OFFSET_X, CAMERA_OFFSET_Y, CAMERA_OFFSET_Z, CAMERA_PITCH, CAMERA_ROLL, CAMERA_YAW,
+    DEPTH_MIN, DEPTH_MAX, FRAME_BASE_LINK, FRAME_D555_LINK, MAP_RESOLUTION,
 )
 from strafer_slam import database
 
@@ -426,9 +427,9 @@ class TestSceneKeyedDatabase:
 
     @pytest.mark.parametrize("dz", [0.02, 0.0001], ids=["20mm", "0.1mm"])
     def test_a_db_from_another_mount_is_refused(self, tmp_path, dz):
-        x, y, z = database.CAMERA_MOUNT
+        x, y, z, *turn = database.CAMERA_MOUNT
         db = str(tmp_path / "rtabmap_run4.db")
-        there = database.database_key("run4", (x, y, z + dz))
+        there = database.database_key("run4", (x, y, z + dz, *turn))
         here = database.database_key("run4", database.CAMERA_MOUNT)
         database.claim_database(db, there, deleting=False)
         _write(db)
@@ -495,31 +496,34 @@ class TestCameraMount:
     name and its record change whenever the description's mount does.
     """
 
-    def test_mount_derives_a_distinct_default_path(self):
-        x, y, z = database.CAMERA_MOUNT
-        here = database.resolve_database_path(
-            database.DEFAULT_DB_ARG, database.database_key("", database.CAMERA_MOUNT)
-        )
-        other = database.resolve_database_path(
-            database.DEFAULT_DB_ARG, database.database_key("", (x, y, z + 0.02))
+    @pytest.mark.parametrize("moved", range(6), ids=["x", "y", "z", "roll", "pitch", "yaw"])
+    def test_mount_derives_a_distinct_default_path(self, moved):
+        mount = list(database.CAMERA_MOUNT)
+        mount[moved] += 0.01
+        here, other = (
+            database.resolve_database_path(database.DEFAULT_DB_ARG, database.database_key("", m))
+            for m in (database.CAMERA_MOUNT, mount)
         )
         assert here != other
         assert os.path.expanduser(database.DEFAULT_DB_ARG) not in (here, other)
 
-    def test_mount_is_written_in_millimetres_to_a_tenth(self):
-        assert database.mount_tag((0.1, -0.0123, 0.3)) == "100_-12.3_300"
-        assert database.database_key("run4", (0.1, -0.0123, 0.3)) == "run4@100_-12.3_300"
+    def test_mount_is_written_in_millimetres_to_a_tenth_and_degrees_to_a_hundredth(self):
+        level = (0.0, 0.0, 0.0)
+        turned = tuple(math.radians(a) for a in (0.5, -1.25, 0.0))
+        assert database.mount_tag((0.1, -0.0123, 0.3, *turned)) == "100_-12.3_300_0.5_-1.25_0"
+        assert database.database_key("run4", (0.1, -0.0123, 0.3, *level)) == "run4@100_-12.3_300_0_0_0"
         # Float noise either side and negative zero round away; one quantum re-keys.
-        assert database.mount_tag((0.1, -0.0, 0.3 + 1e-9)) == "100_0_300"
-        assert database.mount_tag((0.1, 0.0, 0.3 - 1e-9)) == "100_0_300"
-        assert database.mount_tag((0.1, 0.0, 0.3001)) == "100_0_300.1"
-        assert database.mount_tag((-1e-5, 0.0, 0.0)) == "0_0_0"
+        assert database.mount_tag((0.1, -0.0, 0.3 + 1e-9, *level)) == "100_0_300_0_0_0"
+        assert database.mount_tag((0.1, 0.0, 0.3 - 1e-9, *level)) == "100_0_300_0_0_0"
+        assert database.mount_tag((0.1, 0.0, 0.3001, *level)) == "100_0_300.1_0_0_0"
+        assert database.mount_tag((-1e-5, 0.0, 0.0, -1e-5, 0.0, math.radians(0.01))) == "0_0_0_0_0_0.01"
 
     def test_mount_is_the_camera_joint_origin(self):
         # The key's mount is d555_mount's whole origin and the joint reads no
         # other value; an input the key left out would reload a map made from
         # another mount.
-        assert database.CAMERA_MOUNT == (CAMERA_OFFSET_X, CAMERA_OFFSET_Y, CAMERA_OFFSET_Z)
+        assert database.CAMERA_MOUNT == (
+            CAMERA_OFFSET_X, CAMERA_OFFSET_Y, CAMERA_OFFSET_Z, CAMERA_ROLL, CAMERA_PITCH, CAMERA_YAW)
         joints = [
             j for j in ET.parse(XACRO_PATH).getroot().iter("joint")
             if j.find("child") is not None
@@ -531,7 +535,7 @@ class TestCameraMount:
         assert joint.find("parent").get("link") == FRAME_BASE_LINK
         origin = joint.find("origin")
         assert origin.get("xyz").split() == ["${camera_x}", "${camera_y}", "${camera_z}"]
-        assert origin.get("rpy").split() == ["0", "0", "0"]
+        assert origin.get("rpy").split() == ["${camera_roll}", "${camera_pitch}", "${camera_yaw}"]
 
 
 class TestSceneKeyedLaunch:
@@ -604,8 +608,8 @@ class TestSceneKeyedLaunch:
         _run_launch_setup(mod, monkeypatch, tmp_path)
         assert _read(sidecar) == record
 
-        x, y, z = database.CAMERA_MOUNT
-        monkeypatch.setattr(database, "CAMERA_MOUNT", (x, y, z + 0.01))
+        x, y, z, *turn = database.CAMERA_MOUNT
+        monkeypatch.setattr(database, "CAMERA_MOUNT", (x, y, z + 0.01, *turn))
         other_key = database.database_key("", database.CAMERA_MOUNT)
         other_db = str(tmp_path / ".ros" / f"rtabmap_{other_key}.db")
         notice = _notice(_run_launch_setup(mod, monkeypatch, tmp_path))
@@ -646,14 +650,14 @@ class TestSceneKeyedLaunch:
         # The launch claims, then loads RTAB-Map's parameters. One that stops
         # there with -d has removed the other mount's map already, so the next
         # launch without -d finds no map under the record to adopt.
-        x, y, z = database.CAMERA_MOUNT
+        x, y, z, *turn = database.CAMERA_MOUNT
         key = database.database_key("", database.CAMERA_MOUNT)
         ros = tmp_path / ".ros"
         ros.mkdir()
         db = str(ros / f"rtabmap_{key}.db")
         _write(db, b"another mount's map")
         database.write_sidecar(
-            db + database.SIDECAR_SUFFIX, {"key": database.database_key("", (x, y, z + 0.02))}
+            db + database.SIDECAR_SUFFIX, {"key": database.database_key("", (x, y, z + 0.02, *turn))}
         )
 
         def stop(stream):

@@ -21,9 +21,15 @@ import pytest
 import torch
 import warp as wp
 
-from isaaclab.utils.math import quat_apply, quat_from_euler_xyz, quat_inv, quat_mul
+from isaaclab.utils.math import (
+    convert_camera_frame_orientation_convention, quat_apply, quat_apply_inverse, quat_error_magnitude,
+    quat_from_euler_xyz, quat_inv, quat_mul,
+)
 
 import strafer_lab.tasks.navigation.composed_env_cfg as composed
+from strafer_lab.tasks.navigation.d555_cfg import (
+    D555_CAMERA_ROT_ROS, D555_MOUNT_ROT, D555_OPTICAL_AXES, make_d555_camera_cfg,
+)
 from strafer_lab.tasks.navigation.mdp.events import (
     d555_camera_mount_local_quat,
     jitter_d555_camera_prim_pose,
@@ -97,28 +103,38 @@ def test_both_arms_read_one_band_per_realism_tier():
 
 
 def test_camera_prim_takes_the_inverse_of_the_observation_rotation():
-    """``_d555_mount_quat`` maps a body vector to its components in the
-    misaligned sensor frame, so the housing's own rotation — what the prim's
-    frame orientation carries — is the inverse. Getting this backwards doubles
-    the misalignment between the two sensors instead of matching them."""
+    """``_d555_mount_quat`` maps a vector in the measured mount's axes to its
+    components in the misaligned sensor frame, so the housing's own rotation —
+    what the prim's frame orientation carries — is the inverse. Getting this
+    backwards doubles the misalignment between the two sensors instead of
+    matching them."""
     mount = quat_from_euler_xyz(
         torch.tensor([math.radians(1.0)]),
         torch.tensor([math.radians(-2.0)]),
         torch.tensor([math.radians(3.0)]),
     )
-    nominal = torch.tensor([[-0.5, 0.5, -0.5, 0.5]])
-    local = d555_camera_mount_local_quat(mount, nominal)
+    local = d555_camera_mount_local_quat(mount, torch.tensor([D555_CAMERA_ROT_ROS]))
+    housing = quat_mul(local, quat_inv(torch.tensor([D555_OPTICAL_AXES])))
 
-    housing = quat_mul(local, quat_inv(nominal))
-    assert _quat_close(housing, quat_inv(mount))
-    assert not _quat_close(housing, mount), "a nonzero offset must not be symmetric"
-
-    # The reading the IMU reports is the body vector resolved on the rotated
-    # housing's axes — the same statement, read off the prim.
+    # The reading the IMU reports, the sensor's at the measured mount turned by
+    # the draw, is the body vector resolved on the rotated housing's axes.
     v = torch.tensor([[0.3, -0.7, 0.2]])
-    assert torch.allclose(
-        quat_apply(mount, v), quat_apply(quat_inv(housing), v), atol=1e-6
-    )
+    at_the_measured_mount = quat_apply_inverse(torch.tensor([D555_MOUNT_ROT]), v)
+    seen_from_the_housing = quat_apply_inverse(housing, v)
+    assert torch.allclose(quat_apply(mount, at_the_measured_mount), seen_from_the_housing, atol=1e-6)
+    assert not torch.allclose(quat_apply_inverse(mount, at_the_measured_mount), seen_from_the_housing, atol=1e-2)
+
+
+def test_the_draws_lie_around_the_measured_mount():
+    env = _Env()
+    env.num_envs, env.device = 4096, "cpu"
+    torch.manual_seed(0)
+    randomize_d555_mount_offset(env, torch.arange(4096), max_angle_deg=3.0)
+    camera = d555_camera_mount_local_quat(env._d555_mount_quat, torch.tensor([D555_CAMERA_ROT_ROS]))
+    housing = quat_mul(camera, quat_inv(torch.tensor([D555_OPTICAL_AXES])).expand_as(camera))
+    off = 2.0 * torch.rad2deg(quat_mul(quat_inv(torch.tensor([D555_MOUNT_ROT])).expand_as(housing), housing)[:, :3])
+    assert off.mean(dim=0).abs().max() < 0.1
+    assert (off.amax(dim=0) > 2.9).all() and (off.amin(dim=0) < -2.9).all() and off.abs().max() < 3.2
 
 
 def test_zero_offset_leaves_the_camera_at_its_nominal_mount():
@@ -183,7 +199,7 @@ def test_no_op_when_the_scene_has_no_such_camera():
 # ---------------------------------------------------------------------------
 
 _NUM_ENVS = 8
-_NOMINAL = torch.tensor([[-0.5, 0.5, -0.5, 0.5]])
+_NOMINAL = convert_camera_frame_orientation_convention(torch.tensor([D555_CAMERA_ROT_ROS]), origin="ros", target="opengl")
 
 
 class _HeldPoses:
@@ -208,8 +224,8 @@ def _reset(env, env_ids):
 @pytest.fixture
 def running_env():
     """Environments under way: every offset sampled, every camera pointed."""
-    offset = SimpleNamespace(rot=tuple(_NOMINAL[0].tolist()), convention="opengl")
-    env = _Env({"d555_camera": SimpleNamespace(cfg=SimpleNamespace(offset=offset), _view=_HeldPoses())})
+    cfg = make_d555_camera_cfg(data_types=("distance_to_image_plane",))
+    env = _Env({"d555_camera": SimpleNamespace(cfg=cfg, _view=_HeldPoses())})
     env.num_envs, env.device = _NUM_ENVS, "cpu"
     torch.manual_seed(0)
     _reset(env, torch.arange(_NUM_ENVS))
@@ -218,6 +234,14 @@ def running_env():
 
 def _unchanged(before, after):
     return (before == after).all(dim=1).nonzero().flatten().tolist()
+
+
+def test_a_reset_points_each_camera_where_the_truth_has_it(running_env):
+    """The write replaces the cfg's orientation, so it alone decides where the policy's camera looks."""
+    held = running_env.scene.sensors["d555_camera"]._view.held
+    written = convert_camera_frame_orientation_convention(held, origin="opengl", target="ros")
+    truth = d555_camera_mount_local_quat(running_env._d555_mount_quat, torch.tensor([D555_CAMERA_ROT_ROS]))
+    assert quat_error_magnitude(written, truth).max() < 1e-3
 
 
 def test_one_reset_writes_every_camera(running_env):

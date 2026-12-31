@@ -32,7 +32,7 @@ from strafer_shared.constants import (
 )
 from strafer_shared.mecanum_kinematics import INVERSE_KINEMATIC_MATRIX
 
-from .d555_sensor import sensor_frame
+from .d555_sensor import at_the_units_centre, sensor_frame
 from .subgoal_drift import drift_referent
 
 # XYZW quaternion component indices (Isaac Lab 3.0 convention)
@@ -695,8 +695,8 @@ def depth_image(
     1. Noise is applied to physical depth values (enables depth-dependent noise)
     2. Normalization happens via ObsTermCfg.scale parameter (Isaac Lab standard)
 
-    Pipeline: RAW meters → block median → nearfield fill → noise → scale
-    (1/max_depth) → [0, 1]
+    Pipeline: RAW meters → the unit's picture centre → block median →
+    nearfield fill → noise → scale (1/max_depth) → [0, 1]
 
     The camera renders at the deploy stream's resolution and this term
     reduces it to the policy grid with the deploy node's block median, so
@@ -735,7 +735,7 @@ def depth_image(
     sensor: TiledCamera | Camera = env.scene.sensors[sensor_cfg.name]
 
     # Get depth image: shape (num_envs, height, width, 1)
-    depth = _to_torch(sensor.data.output["distance_to_image_plane"]).clone()
+    depth = at_the_units_centre(_to_torch(sensor.data.output["distance_to_image_plane"]))
 
     # Replace inf/nan values with max_depth (nothing in range)
     depth = torch.where(

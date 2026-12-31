@@ -42,6 +42,7 @@ from __future__ import annotations
 from typing import Any, Callable, Sequence
 
 from strafer_lab.sim_in_the_loop.harness import EnvAdapter, FrameBundle
+from strafer_lab.tasks.navigation.mdp.d555_sensor import at_the_units_centre
 from strafer_lab.tasks.navigation.mdp.observations import (
     reduce_depth_to_policy_grid,
 )
@@ -238,14 +239,14 @@ class IsaacLabEnvAdapter(EnvAdapter):
                 rgb_policy_np = self._to_uint8_hwc(policy_camera.data.output["rgb"])
             if "depth_policy" in self._cameras_required:
                 # The policy camera renders the deploy resolution; the capture
-                # records what the policy consumes, so it reduces the same way
-                # the observation term does.
+                # records what the policy consumes, so it moves the picture and
+                # reduces it the same way the observation term does.
                 depth_policy_np = self._to_float32_hw(
-                    reduce_depth_to_policy_grid(
+                    reduce_depth_to_policy_grid(at_the_units_centre(
                         self._to_torch(
                             policy_camera.data.output["distance_to_image_plane"]
                         )
-                    ),
+                    )),
                 )
 
         lin_b = self._to_torch(robot.data.root_lin_vel_b)[0].detach().cpu().tolist()

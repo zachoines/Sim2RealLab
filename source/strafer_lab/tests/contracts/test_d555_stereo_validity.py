@@ -29,13 +29,14 @@ from strafer_lab.tasks.navigation.mdp.d555_sensor import (
     STEREO_OCCLUSION_TOL_PX,
     D555SensorCfg,
     D555SensorProcess,
+    at_the_units_centre,
     sensor_frame,
     stereo_validity,
 )
 from strafer_lab.tasks.navigation.mdp.observations import depth_image
 from strafer_shared.constants import (
-    D555_BASELINE_M, D555_MEASURED_FX_PX, D555_MIN_DEPTH_M, D555_RENDER_FAR_CLIP_M, DEPTH_MAX, PERCEPTION_HEIGHT,
-    PERCEPTION_WIDTH,
+    D555_BASELINE_M, D555_MEASURED_CENTRE_PX, D555_MEASURED_FX_PX, D555_MIN_DEPTH_M, D555_RENDER_FAR_CLIP_M, DEPTH_MAX,
+    PERCEPTION_HEIGHT, PERCEPTION_WIDTH,
 )
 
 H, W = PERCEPTION_HEIGHT, PERCEPTION_WIDTH
@@ -91,13 +92,26 @@ def _rescued(z):
     return torch.where(torch.isfinite(z), z, torch.full_like(z, DEPTH_MAX))
 
 
+def test_the_moved_render_has_the_units_principal_point_to_within_half_a_pixel():
+    # Each pixel holds how far its ray points to the right and down, in px off the axis, which the renderer has in the
+    # picture's middle
+    v, u = torch.meshgrid(torch.arange(H), torch.arange(W), indexing="ij")
+    render = torch.stack([u - (W - 1) / 2, v - (H - 1) / 2], dim=-1)[None]
+    moved = at_the_units_centre(render)[0]
+    unit = torch.stack([u - D555_MEASURED_CENTRE_PX[0], v - D555_MEASURED_CENTRE_PX[1]], dim=-1)
+    assert (render[0] - unit).abs().amin() > 0.5
+    assert (moved - unit)[1:, :-1].abs().amax() < 0.5
+    assert torch.equal(moved[0], moved[1]) and torch.equal(moved[:, -1], moved[:, -2])  # what the move leaves empty
+
+
 @pytest.mark.parametrize("seed", range(6))
 def test_the_perceived_term_is_the_nodes_reduction_of_the_sensor_frame(seed):
     raw = _scene(seed)
     process = D555SensorProcess(1, "cpu", D555SensorCfg())
     got = _term(_env(raw[..., None].clone(), process))
-    _, valid = sensor_frame(_rescued(raw), process)
-    want = obs_pipeline.downsample_depth(raw[0].numpy(), valid_mask=valid[0].numpy())
+    moved = at_the_units_centre(raw[..., None])[..., 0]
+    _, valid = sensor_frame(_rescued(moved), process)
+    want = obs_pipeline.downsample_depth(moved[0].numpy(), valid_mask=valid[0].numpy())
     assert np.array_equal(got[0].numpy(), want)
     assert not bool(valid[0, :, :8].any())  # the band is there
 

@@ -668,7 +668,8 @@ def _():
         if p is None:
             return OFF
         assert getattr(_c(t).events, "jitter_d555_camera_prim", None) is not None  # the rendered camera follows it
-        return [p["max_angle_deg"]]
+        place, = set(p["max_translation_m"])  # one band on every axis
+        return [p["max_angle_deg"]] + ([100 * place] if place else [])
     return {**_tiers(cell), "models": [], "basis": []}
 
 

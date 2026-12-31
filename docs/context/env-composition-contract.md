@@ -61,7 +61,7 @@ Two families, prefix `Isaac-Strafer-Nav-`:
   harness` to resolve.
 
 The runner cfg pairs with the observation profile: a depth-image obs uses the
-CNN depth runner, a proprioceptive obs the MLP runner.
+depth runner, a proprioceptive obs the MLP runner.
 
 The `-RLDepth-` variants carry a third observation group, `surroundings`: the
 simulator's truth about what stands around the robot. A loss of the depth

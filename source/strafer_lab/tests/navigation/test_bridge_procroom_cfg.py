@@ -8,7 +8,7 @@
 training-distribution scene that isolates the scene axis of the drive-fault
 matrix so the same artifact and Jetson stack can be driven against it.
 
-These tests pin that the env registers, resolves to the CNN depth runner, and
+These tests pin that the env registers, resolves to the depth runner, and
 composes its two cameras + contact sensor + ProcRoom geometry / spawn /
 managers. Config construction only — no Kit / GPU (env cfgs build in ~3s with
 ``LD_PRELOAD`` libgomp, which ``env_setup.sh`` sets on aarch64).
@@ -46,7 +46,7 @@ def test_resolves_to_procroom_bridge_cfg_and_depth_runner():
     assert kwargs["env_cfg_entry_point"].endswith(
         ":StraferNavCfg_BridgeAutonomy_ProcRoom"
     )
-    # Depth obs profile → the CNN depth runner.
+    # Depth obs profile → the depth runner.
     assert kwargs["rsl_rl_cfg_entry_point"].endswith(":STRAFER_PPO_DEPTH_RUNNER_CFG")
 
 

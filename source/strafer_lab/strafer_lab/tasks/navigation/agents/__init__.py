@@ -10,7 +10,7 @@ with integrated depth encoding) and ``AffineBetaDistribution`` for bounded
 registration is needed.
 
 Exported here: the three runner configs, the bounded-action distribution, the
-depth-RNN model, and the depth encoders.  ``demo_buffer`` is deliberately not
+depth-RNN model, and the depth encoder.  ``demo_buffer`` is deliberately not
 re-exported — it pulls in ``h5py``, which nothing else in this package needs;
 import it by module path.
 """
@@ -18,13 +18,7 @@ import it by module path.
 from .rsl_rl_ppo_cfg import STRAFER_PPO_RUNNER_CFG, STRAFER_PPO_RECURRENT_RUNNER_CFG, STRAFER_PPO_DEPTH_RUNNER_CFG
 from .distributions import AffineBetaDistribution, BetaDistributionCfg
 from .depth_rnn_model import StraferDepthRNNModel, StraferDepthRNNModelCfg
-from .depth_encoders import (
-    SpatialSoftArgmax,
-    DeFMDepthEncoder,
-    DepthEncoder,
-    DepthEncoderUnavailableError,
-    create_depth_encoder,
-)
+from .depth_encoders import DeFMDepthEncoder
 
 
 __all__ = [
@@ -35,9 +29,5 @@ __all__ = [
     "BetaDistributionCfg",
     "StraferDepthRNNModel",
     "StraferDepthRNNModelCfg",
-    "SpatialSoftArgmax",
     "DeFMDepthEncoder",
-    "DepthEncoder",
-    "DepthEncoderUnavailableError",
-    "create_depth_encoder",
 ]

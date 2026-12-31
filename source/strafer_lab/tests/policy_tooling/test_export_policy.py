@@ -722,9 +722,7 @@ def _make_stub_defm_encoder(
 
     The real ``DeFMDepthEncoder.__init__`` downloads ~100 MB from torch.hub
     on first call; that's wrong-shaped overhead for a unit test. We skip
-    the parent init and slot the stub backbone + a fresh projection so
-    ``isinstance(stub, DeFMDepthEncoder)`` is still True (the conditional
-    swap in ``_DepthGRUExportModel.__init__`` keys on that).
+    the parent init and slot in the stub backbone + a fresh projection.
     """
     from strafer_lab.tasks.navigation.agents.depth_encoders import DeFMDepthEncoder
 
@@ -804,24 +802,6 @@ def test_torch_safe_defm_encoder_matches_eager_within_trace_tolerance() -> None:
     assert torch.equal(traced_out, eager_out), (
         "traced and eager DeFM pipelines diverge -- the trace captured a "
         "different graph than the eager forward expects"
-    )
-
-
-def test_torch_safe_defm_encoder_only_used_for_defm_subclass() -> None:
-    """The substitution in ``_DepthGRUExportModel.__init__`` keys on
-    ``isinstance(model.depth_encoder, DeFMDepthEncoder)``. A non-DeFM
-    encoder (e.g. the legacy CNN) must NOT be wrapped -- it scripts as
-    a plain ``nn.Module`` and a needless trace would burn build time
-    plus pin the artifact to a single batch size unnecessarily."""
-    from strafer_lab.tasks.navigation.agents.depth_encoders import (
-        DeFMDepthEncoder,
-        DepthEncoder,
-    )
-
-    plain = DepthEncoder()
-    assert not isinstance(plain, DeFMDepthEncoder), (
-        "legacy DepthEncoder must not be a DeFMDepthEncoder subclass; "
-        "the substitution conditional would over-fire and trace it"
     )
 
 

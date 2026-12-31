@@ -68,7 +68,7 @@ def _register_nav_env(env_id: str, env_cfg_name: str, runner_cfg_name: str) -> N
 
 
 # The runner cfg pairs with the observation profile: a depth-image obs needs
-# the CNN depth runner; a proprioceptive (no-image) obs uses the MLP runner.
+# the depth runner; a proprioceptive (no-image) obs uses the MLP runner.
 _ENV_REGISTRATIONS = [
     # RL training variants (fixed stack)
     ("Isaac-Strafer-Nav-RLDepth-Real-v0", "StraferNavCfg_RLDepth_Real", _DEPTH_RUNNER_CFG),
@@ -87,7 +87,7 @@ _ENV_REGISTRATIONS = [
     ("Isaac-Strafer-Nav-RLNoCam-Subgoal-Real-Play-GRU-v0", "StraferNavCfg_RLNoCamSubgoal_Real_PLAY", _RECURRENT_RUNNER_CFG),
     # Depth-camera rolling-subgoal path tracking — the hybrid corner: rolling
     # subgoal obs + depth so the policy can leave the path around a sensed
-    # obstacle. Depth-image obs → the CNN depth runner (already recurrent).
+    # obstacle. Depth-image obs → the depth runner (already recurrent).
     ("Isaac-Strafer-Nav-RLDepth-Subgoal-Real-v0", "StraferNavCfg_RLDepthSubgoal_Real", _DEPTH_RUNNER_CFG),
     ("Isaac-Strafer-Nav-RLDepth-Subgoal-Real-Play-v0", "StraferNavCfg_RLDepthSubgoal_Real_PLAY", _DEPTH_RUNNER_CFG),
     ("Isaac-Strafer-Nav-RLDepth-Subgoal-Robust-v0", "StraferNavCfg_RLDepthSubgoal_Robust", _DEPTH_RUNNER_CFG),

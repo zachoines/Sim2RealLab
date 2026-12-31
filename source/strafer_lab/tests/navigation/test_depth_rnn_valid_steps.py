@@ -130,11 +130,7 @@ def _padded_batch_get_latent(self, obs, masks=None, hidden_state=None):
     """The padded-batch reference: every row of the mini-batch, padding included, goes through the encoder."""
     obs_list = [obs[obs_group] for obs_group in self.obs_groups]
     raw = torch.cat(obs_list, dim=-1)
-    if self._has_depth and self.depth_encoder is not None:
-        encoded = self._encode_depth(raw)
-    else:
-        encoded = raw
-    encoded = self.obs_normalizer(encoded)
+    encoded = self.obs_normalizer(self._encode_depth(raw))
     encoded = self.rnn(encoded, masks, hidden_state).squeeze(0)
     return encoded
 

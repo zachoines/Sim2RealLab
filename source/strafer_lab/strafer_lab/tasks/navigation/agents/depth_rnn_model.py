@@ -4,9 +4,6 @@ Extends ``rsl_rl.models.RNNModel`` to add a depth-encoder stage between
 observation concatenation and the RNN.  Depth pixels are split from the
 flat observation, compressed through a frozen DeFM backbone, then
 concatenated with the scalar features before normalization and the RNN.
-
-When no depth is present (obs dim ≤ ``depth_obs_dim``), the model falls
-through to plain ``RNNModel`` behavior.
 """
 
 from __future__ import annotations
@@ -84,11 +81,6 @@ class StraferDepthRNNModel(RNNModel):
         self._depth_embedding_dim = depth_embedding_dim
         self._depth_obs_dim = depth_obs_dim
 
-        # These are populated by _get_obs_dim() during super().__init__()
-        self._raw_obs_dim: int = 0
-        self._scalar_obs_dim: int = 0
-        self._has_depth: bool = False
-
         # Parent chain: RNNModel → MLPModel
         # MLPModel.__init__ calls _get_obs_dim() (our override) and sets up
         # normalizer, MLP.  RNNModel.__init__ sets up RNN with obs_dim as input.
@@ -107,10 +99,7 @@ class StraferDepthRNNModel(RNNModel):
         )
 
         # Create depth encoder AFTER super().__init__() so all parent state exists
-        if self._has_depth:
-            self.depth_encoder = DeFMDepthEncoder(self._depth_embedding_dim)
-        else:
-            self.depth_encoder = None
+        self.depth_encoder = DeFMDepthEncoder(self._depth_embedding_dim)
 
     # -- Override obs dim computation -----------------------------------------
 
@@ -119,22 +108,12 @@ class StraferDepthRNNModel(RNNModel):
     ) -> tuple[list[str], int]:
         """Compute the *compressed* observation dimension.
 
-        If the raw observation contains depth pixels (``raw_dim > depth_obs_dim``),
-        returns ``scalar_dim + depth_embedding_dim`` so that the normalizer, RNN,
-        and MLP all operate on the compressed representation.
+        The normalizer, RNN and MLP all operate on the compressed representation.
         """
         active_obs_groups, raw_dim = super()._get_obs_dim(obs, obs_groups, obs_set)
-        self._raw_obs_dim = raw_dim
-
-        if raw_dim > self._depth_obs_dim:
-            self._scalar_obs_dim = raw_dim - self._depth_obs_dim
-            self._has_depth = True
-            compressed_dim = self._scalar_obs_dim + self._depth_embedding_dim
-            return active_obs_groups, compressed_dim
-        else:
-            self._scalar_obs_dim = raw_dim
-            self._has_depth = False
-            return active_obs_groups, raw_dim
+        self._raw_obs_dim = raw_dim  # the policy export checks its variant against this width
+        self._scalar_obs_dim = raw_dim - self._depth_obs_dim
+        return active_obs_groups, self.encoded_obs_dim
 
     # -- Override latent computation ------------------------------------------
 
@@ -146,15 +125,9 @@ class StraferDepthRNNModel(RNNModel):
         obs_list = [obs[obs_group] for obs_group in self.obs_groups]
         raw = torch.cat(obs_list, dim=-1)
 
-        # Step 2: Encode depth if present. In the recurrent update (masks given)
-        # the encoder sees only the valid steps.
-        if self._has_depth and self.depth_encoder is not None:
-            if masks is not None:
-                encoded = self._encode_valid_steps(raw, masks)
-            else:
-                encoded = self._encode_depth(raw)
-        else:
-            encoded = raw
+        # Step 2: Encode depth. In the recurrent update (masks given) the encoder
+        # sees only the valid steps.
+        encoded = self._encode_depth(raw) if masks is None else self._encode_valid_steps(raw, masks)
 
         # Step 3: Normalize
         encoded = self.obs_normalizer(encoded)
@@ -171,41 +144,16 @@ class StraferDepthRNNModel(RNNModel):
         if self.obs_normalization:
             obs_list = [obs[obs_group] for obs_group in self.obs_groups]
             raw = torch.cat(obs_list, dim=-1)
-            if self._has_depth and self.depth_encoder is not None:
-                with torch.no_grad():
-                    encoded = self._encode_depth(raw)
-            else:
-                encoded = raw
+            with torch.no_grad():
+                encoded = self._encode_depth(raw)
             self.obs_normalizer.update(encoded)  # type: ignore
 
     # -- Depth encoding -------------------------------------------------------
 
     @property
     def encoded_obs_dim(self) -> int:
-        """Dimension of the encoded observation (after depth compression).
-
-        Returns the scalar_dim + depth_embedding_dim when depth is present,
-        otherwise the raw obs dim.
-        """
-        if self._has_depth:
-            return self._scalar_obs_dim + self._depth_embedding_dim
-        return self._raw_obs_dim
-
-    def encode_obs(self, obs_flat: torch.Tensor) -> torch.Tensor:
-        """Encode flat observations through the depth encoder (no RNN/MLP).
-
-        Takes a raw concatenated observation tensor and returns the encoded
-        representation (scalar features + depth embedding).
-
-        Args:
-            obs_flat: (B, raw_obs_dim) flat observations.
-
-        Returns:
-            (B, encoded_obs_dim) encoded observations.
-        """
-        if self._has_depth and self.depth_encoder is not None:
-            return self._encode_depth(obs_flat)
-        return obs_flat
+        """Dimension of the encoded observation (after depth compression)."""
+        return self._scalar_obs_dim + self._depth_embedding_dim
 
     def _encode_depth(self, raw: torch.Tensor) -> torch.Tensor:
         """Split scalar/depth from flat obs, encode depth, concat back.
@@ -241,8 +189,6 @@ class StraferDepthRNNModel(RNNModel):
 
     def as_jit(self) -> nn.Module:
         """Return a JIT-exportable version of this model."""
-        if not self._has_depth:
-            return super().as_jit()
         if isinstance(self.rnn.rnn, nn.GRU):
             return _DepthGRUExportModel(self)
         raise NotImplementedError(
@@ -252,8 +198,6 @@ class StraferDepthRNNModel(RNNModel):
 
     def as_onnx(self, verbose: bool = False) -> nn.Module:
         """Return an ONNX-exportable version of this model."""
-        if not self._has_depth:
-            return super().as_onnx(verbose)
         if isinstance(self.rnn.rnn, nn.GRU):
             return _OnnxDepthGRUModel(self, verbose)
         raise NotImplementedError(

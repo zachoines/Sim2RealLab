@@ -9,17 +9,22 @@ Isaac Lab attribute surface (``unwrapped.scene[...]``, ``data.output``,
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from types import SimpleNamespace
 from typing import Any
 
 import numpy as np
 import pytest
+import torch
 
 from strafer_lab.sim_in_the_loop.runtime_env import IsaacLabEnvAdapter
+from strafer_lab.tasks.navigation.mdp.observations import depth_image
 from strafer_shared.constants import (
     DEPTH_HEIGHT,
     DEPTH_WIDTH,
     MAX_ANGULAR_VEL,
     MAX_LINEAR_VEL,
+    PERCEPTION_HEIGHT,
+    PERCEPTION_WIDTH,
 )
 
 
@@ -34,6 +39,7 @@ class FakeTensor:
     def __init__(self, data: np.ndarray) -> None:
         self.data = np.asarray(data)
         self.shape = self.data.shape
+        self.device = "cpu"
 
     def dim(self) -> int:
         return self.data.ndim
@@ -336,6 +342,14 @@ class TestCapture:
         assert bundle.depth_policy is not None
         assert bundle.depth_policy.shape == (DEPTH_HEIGHT, DEPTH_WIDTH)
         assert bundle.rgb_policy is None  # rgb_policy not in the stack
+
+    def test_policy_depth_is_what_the_observation_term_gives(self):
+        env = _build_env()
+        render = 1.0 + 4.0 * torch.rand(1, PERCEPTION_HEIGHT, PERCEPTION_WIDTH, 1)
+        env.unwrapped.scene.sensors["d555_camera"].data.output["distance_to_image_plane"] = render
+        bundle = _build_adapter(env, cameras_required=("depth_policy",)).capture()
+        term = depth_image(env.unwrapped, SimpleNamespace(name="d555_camera"))
+        assert np.array_equal(bundle.depth_policy.ravel(), term[0].numpy())
 
     def test_undeclared_channels_stay_none(self):
         env = _build_env()

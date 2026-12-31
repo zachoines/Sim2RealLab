@@ -141,9 +141,9 @@ def _normalize_cameras_required(
     ``rgb_policy`` folds into ``rgb_full``. Both cameras render the deploy
     resolution and share mount, intrinsics and clipping, so the policy camera's
     colour channel is the perception camera's image; only the depth channel
-    still differs, by the reduction the observation term applies. Folding
-    rather than refusing keeps the deprecated flag and any stored stack
-    working.
+    still differs, by the move to the unit's principal point and the reduction
+    that the observation term applies. Folding rather than refusing keeps the
+    deprecated flag and any stored stack working.
     """
     if capture_policy_cam is not None and cameras_required is None:
         cameras_required = ("rgb_full",)

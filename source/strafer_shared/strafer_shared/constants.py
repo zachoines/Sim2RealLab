@@ -195,6 +195,10 @@ D555_HORIZONTAL_APERTURE_MM = 3.68
 D555_MEASURED_FX_PX = 321.522
 D555_MEASURED_FOCAL_LENGTH_MM = D555_MEASURED_FX_PX * D555_HORIZONTAL_APERTURE_MM / PERCEPTION_WIDTH
 
+# The real unit's principal point at 640x360, (column, row) in px with a pixel's
+# middle at its index, from the same factory calibration as fx.
+D555_MEASURED_CENTRE_PX = (318.441, 180.322)
+
 # The D555's stereo baseline: 95 mm.
 D555_BASELINE_M = 0.095
 

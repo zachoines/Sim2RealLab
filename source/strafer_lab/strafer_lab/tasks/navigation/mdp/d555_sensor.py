@@ -31,8 +31,8 @@ from dataclasses import dataclass
 import torch
 
 from strafer_shared.constants import (
-    D555_BASELINE_M, D555_MEASURED_FX_PX, D555_MIN_DEPTH_M, D555_RENDER_FAR_CLIP_M, DEPTH_MAX, PERCEPTION_HEIGHT,
-    POLICY_PERIOD_S,
+    D555_BASELINE_M, D555_MEASURED_CENTRE_PX, D555_MEASURED_FX_PX, D555_MIN_DEPTH_M, D555_RENDER_FAR_CLIP_M, DEPTH_MAX,
+    PERCEPTION_HEIGHT, PERCEPTION_WIDTH, POLICY_PERIOD_S,
 )
 
 from .d555_noise import D555NoiseCfg, D555NoiseProcess
@@ -48,6 +48,20 @@ STEREO_OCCLUSION_TOL_PX = 0.5
 BAND_FLICKER_WHITE_SHARE = 0.25
 BAND_FLICKER_LENGTH_ROWS = 2.5
 BAND_FLICKER_SD_LENGTH_ROWS = 1.5
+
+
+def at_the_units_centre(picture: torch.Tensor) -> torch.Tensor:
+    """Rendered ``(N, H, W, C)`` pictures moved by whole pixels to where the real unit has its principal point.
+
+    The renderer keeps the principal point in the picture's middle and takes no other. The top row and the right column,
+    which the move leaves without a value, repeat their neighbours. Returns a new tensor.
+    """
+    height, width = picture.shape[1:3]
+    left = round(width * (0.5 - (D555_MEASURED_CENTRE_PX[0] + 0.5) / PERCEPTION_WIDTH))
+    down = round(height * ((D555_MEASURED_CENTRE_PX[1] + 0.5) / PERCEPTION_HEIGHT - 0.5))
+    rows = (torch.arange(height, device=picture.device) - down).clamp(min=0)
+    columns = (torch.arange(width, device=picture.device) + left).clamp(max=width - 1)
+    return picture[:, rows][:, :, columns]
 
 
 @dataclass(frozen=True)

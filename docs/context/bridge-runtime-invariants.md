@@ -123,7 +123,10 @@ into the frustum (as the original code did) blackens RGB beyond
 6 m too. Don't conflate the two.
 
 The bridge's `/d555/depth/image_rect_raw` stream comes straight
-off the rendered camera with no sensor model, encoded as the D555's
+off the rendered camera with no sensor model, moved with the colour
+picture to the real unit's principal point as the policy's depth is
+(`mdp/d555_sensor.py:at_the_units_centre`; `CameraInfo` carries the
+unit's), encoded as the D555's
 driver encodes its own depth: `16UC1` millimetres, 0 for a pixel
 with no return
 ([`bridge/depth_encoding.py`](../../source/strafer_lab/strafer_lab/bridge/depth_encoding.py)).

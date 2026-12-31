@@ -19,26 +19,25 @@ from strafer_shared.constants import DEPTH_MAX
 from ..mdp.surroundings import N_SECTORS
 
 GROUP = "surroundings"  # the observation group of ``mdp.SurroundingsTruth``
-# A head tells distances up to FAR (m), and whether one is under NEAR: the surfaces that a robot can hit next, for which
-# an error in metres counts no more than for a far one.
-FAR, NEAR = 2.5, 0.5
-# (m) A head's first N_SECTORS numbers are told from here, so an untrained one says it: the mean distance, up to FAR,
-# over a trained policy's drives in the training rooms.
-USUAL = 1.66
 AGES = ("now", "in_update", "older")  # shown now, within the steps of one update, before them
 
 
 class SurroundingsLoss(nn.Module):
     """A head that tells what stands around the robot from ``hears`` numbers, and the loss that teaches it and all of
     the actor that these numbers come from. At ``taught``, the parameters that give them, the log compares the loss's
-    gradient with the policy's: no third loss may reach those."""
+    gradient with the policy's: no third loss may reach those.
+
+    The head tells the logarithm of a distance, and the loss is that number's squared error. So an error counts by its
+    share of the distance: 10 cm at 0.5 m cost as much as 50 cm at 2.5 m. In metres 10 cm would cost as much far away as
+    near, where the robot may touch, and larger rooms would make a stronger loss. A share is the same in rooms of any
+    size, so no number here belongs to the rooms."""
 
     def __init__(self, hears, taught, weight):
         super().__init__()
-        self.head = nn.Sequential(nn.Linear(hears, 128), nn.ELU(), nn.Linear(128, 2 * N_SECTORS))
+        self.head = nn.Sequential(nn.Linear(hears, 128), nn.ELU(), nn.Linear(128, N_SECTORS))
         self.taught, self.weight = list(taught), weight
         # For the log, summed over an update's mini-batches: the loss, and for each age and direction the count, the
-        # squared error, the distance and its square. The squares of two gradients are from the first one.
+        # squared error, the true logarithm and its square. The squares of two gradients are from the first one.
         self.batches = 0
         for name, shape in dict(loss=(), by_age=(4, len(AGES), N_SECTORS), own=(), policy=()).items():
             self.register_buffer(f"sum_{name}", torch.zeros(shape), persistent=False)
@@ -49,21 +48,16 @@ class SurroundingsLoss(nn.Module):
 
     def error(self, heard, truth, steps):
         """``truth`` holds each direction's distance (m) and the steps since the camera showed it, -1 for never. A
-        surface never shown counts a tenth: it can only be guessed. A direction with none in reach does not count."""
+        direction counts once the camera has shown its surface, if that is in the camera's reach: before, the head could
+        only guess."""
         distance, since = truth.chunk(2, -1)
-        far, near = self.head(heard).chunk(2, -1)
-        counts, told = distance < DEPTH_MAX, distance.clamp(max=FAR)
-        square = (far + USUAL - told) ** 2
-        # An untrained head says "seldom near", as it is: 1 in 20 against 1 in 30 on the drives of USUAL.
-        miss = square + nn.functional.binary_cross_entropy_with_logits(
-            near - 3.0, (distance < NEAR).float(), reduction="none"
-        )
-        weight = torch.where(since >= 0, 1.0, 0.1) * counts
+        counts, true = (distance < DEPTH_MAX) & (since >= 0), distance.log()
+        square = (self.head(heard) - true) ** 2
         with torch.no_grad():
             ages = torch.stack([since == 0, (since > 0) & (since < steps), since >= steps]) & counts
-            sums = [(ages * x).flatten(1, -2).sum(1) for x in (torch.ones_like(told), square, told, told**2)]
+            sums = [(ages * x).flatten(1, -2).sum(1) for x in (torch.ones_like(true), square, true, true**2)]
             self.sum_by_age += torch.stack(sums)
-        return (miss * weight).sum() / weight.sum()
+        return (square * counts).sum() / counts.sum().clamp(min=1)
 
     def weigh(self, loss):
         """The loss by its weight. An update's first mini-batch also measures two gradients on ``taught``, this one's
@@ -85,15 +79,15 @@ class SurroundingsLoss(nn.Module):
         handle = parameter.register_hook(hook)
 
     def take_log(self, name):
-        """The log of the update that has ended; the next one starts from zero. Each age has its error (m) and its
-        skill: 1 for an exact head, 0 for one no better than each direction's mean. The error alone also moves with the
-        rooms and with where the robots are in them."""
+        """The log of the update that has ended; the next one starts from zero. Each age has its relative error, 0.3 for
+        a head that is typically off by a factor of 1.3, and its skill: 1 for an exact head, 0 for one no better than
+        each direction's mean logarithm. The error alone also moves with how much the distances vary."""
         log = {name: self.sum_loss / self.batches}
         log |= {f"{name}_gradient": self.sum_own.sqrt(), f"{name}_gradient_policy": self.sum_policy.sqrt()}
-        for age, (count, square, told, told_square) in zip(AGES, self.sum_by_age.unbind(1)):
-            spread = (told_square - told**2 / count.clamp(min=1)).sum()
+        for age, (count, square, true, true_square) in zip(AGES, self.sum_by_age.unbind(1)):
+            spread = (true_square - true**2 / count.clamp(min=1)).sum()
             if spread > 0:  # in a launch's first update nothing was shown before it
-                log[f"{name}_{age}_m"] = (square.sum() / count.sum()).sqrt()
+                log[f"{name}_{age}_relative_error"] = (square.sum() / count.sum()).sqrt().expm1()
                 log[f"{name}_{age}_skill"] = 1 - square.sum() / spread
         log = {key: value.item() for key, value in log.items()}
         self.batches = 0

@@ -2,11 +2,8 @@
 
 Extends ``rsl_rl.models.RNNModel`` to add a depth-encoder stage between
 observation concatenation and the RNN.  Depth pixels are split from the
-flat observation, compressed through a CNN or frozen DeFM backbone, then
+flat observation, compressed through a frozen DeFM backbone, then
 concatenated with the scalar features before normalization and the RNN.
-
-When no depth is present (obs dim ≤ ``depth_obs_dim``), the model falls
-through to plain ``RNNModel`` behavior.
 """
 
 from __future__ import annotations
@@ -22,12 +19,9 @@ from tensordict import TensorDict
 from rsl_rl.models.rnn_model import RNNModel
 from rsl_rl.modules import HiddenState
 
-from isaaclab.utils.configclass import configclass
-from isaaclab_rl.rsl_rl import RslRlRNNModelCfg
-
 from strafer_shared.constants import DEPTH_HEIGHT, DEPTH_SCALE, DEPTH_WIDTH
 
-from .depth_encoders import create_depth_encoder, DeFMDepthEncoder
+from .depth_encoders import DeFMDepthEncoder
 
 # DeFM normalization stats — must mirror ``DEFM_MEAN`` / ``DEFM_STD`` in
 # ``defm.utils.utils`` so the ONNX-safe preprocessing replacement below
@@ -79,8 +73,6 @@ class StraferDepthRNNModel(RNNModel):
         rnn_hidden_dim: int = 256,
         rnn_num_layers: int = 1,
         # Depth encoder params
-        depth_encoder_type: str = "defm",
-        defm_model_name: str = "efficientnet_b0",
         depth_embedding_dim: int = 128,
         depth_obs_dim: int = _DEFAULT_DEPTH_OBS_DIM,
     ) -> None:
@@ -88,13 +80,6 @@ class StraferDepthRNNModel(RNNModel):
         # is called during parent construction and needs these values.
         self._depth_embedding_dim = depth_embedding_dim
         self._depth_obs_dim = depth_obs_dim
-        self._depth_encoder_type = depth_encoder_type
-        self._defm_model_name = defm_model_name
-
-        # These are populated by _get_obs_dim() during super().__init__()
-        self._raw_obs_dim: int = 0
-        self._scalar_obs_dim: int = 0
-        self._has_depth: bool = False
 
         # Parent chain: RNNModel → MLPModel
         # MLPModel.__init__ calls _get_obs_dim() (our override) and sets up
@@ -114,14 +99,7 @@ class StraferDepthRNNModel(RNNModel):
         )
 
         # Create depth encoder AFTER super().__init__() so all parent state exists
-        if self._has_depth:
-            self.depth_encoder = create_depth_encoder(
-                self._depth_encoder_type,
-                self._depth_embedding_dim,
-                self._defm_model_name,
-            )
-        else:
-            self.depth_encoder = None
+        self.depth_encoder = DeFMDepthEncoder(self._depth_embedding_dim)
 
     # -- Override obs dim computation -----------------------------------------
 
@@ -130,22 +108,12 @@ class StraferDepthRNNModel(RNNModel):
     ) -> tuple[list[str], int]:
         """Compute the *compressed* observation dimension.
 
-        If the raw observation contains depth pixels (``raw_dim > depth_obs_dim``),
-        returns ``scalar_dim + depth_embedding_dim`` so that the normalizer, RNN,
-        and MLP all operate on the compressed representation.
+        The normalizer, RNN and MLP all operate on the compressed representation.
         """
         active_obs_groups, raw_dim = super()._get_obs_dim(obs, obs_groups, obs_set)
-        self._raw_obs_dim = raw_dim
-
-        if raw_dim > self._depth_obs_dim:
-            self._scalar_obs_dim = raw_dim - self._depth_obs_dim
-            self._has_depth = True
-            compressed_dim = self._scalar_obs_dim + self._depth_embedding_dim
-            return active_obs_groups, compressed_dim
-        else:
-            self._scalar_obs_dim = raw_dim
-            self._has_depth = False
-            return active_obs_groups, raw_dim
+        self._raw_obs_dim = raw_dim  # the policy export checks its variant against this width
+        self._scalar_obs_dim = raw_dim - self._depth_obs_dim
+        return active_obs_groups, self.encoded_obs_dim
 
     # -- Override latent computation ------------------------------------------
 
@@ -157,16 +125,9 @@ class StraferDepthRNNModel(RNNModel):
         obs_list = [obs[obs_group] for obs_group in self.obs_groups]
         raw = torch.cat(obs_list, dim=-1)
 
-        # Step 2: Encode depth if present. In the recurrent update (masks given)
-        # the DeFM encoder sees only the valid steps; the CNN encoder's
-        # BatchNorm normalizes over its batch, so it keeps the padded batch.
-        if self._has_depth and self.depth_encoder is not None:
-            if masks is not None and isinstance(self.depth_encoder, DeFMDepthEncoder):
-                encoded = self._encode_valid_steps(raw, masks)
-            else:
-                encoded = self._encode_depth(raw)
-        else:
-            encoded = raw
+        # Step 2: Encode depth. In the recurrent update (masks given) the encoder
+        # sees only the valid steps.
+        encoded = self._encode_depth(raw) if masks is None else self._encode_valid_steps(raw, masks)
 
         # Step 3: Normalize
         encoded = self.obs_normalizer(encoded)
@@ -183,47 +144,16 @@ class StraferDepthRNNModel(RNNModel):
         if self.obs_normalization:
             obs_list = [obs[obs_group] for obs_group in self.obs_groups]
             raw = torch.cat(obs_list, dim=-1)
-            if self._has_depth and self.depth_encoder is not None:
-                with torch.no_grad():
-                    encoded = self._encode_depth(raw)
-            else:
-                encoded = raw
+            with torch.no_grad():
+                encoded = self._encode_depth(raw)
             self.obs_normalizer.update(encoded)  # type: ignore
 
     # -- Depth encoding -------------------------------------------------------
 
     @property
-    def depth_encoder_type(self) -> str:
-        """The encoder type its config names (``depth_encoder_type``), handed to ``create_depth_encoder`` when its
-        observation carries depth."""
-        return self._depth_encoder_type
-
-    @property
     def encoded_obs_dim(self) -> int:
-        """Dimension of the encoded observation (after depth compression).
-
-        Returns the scalar_dim + depth_embedding_dim when depth is present,
-        otherwise the raw obs dim.
-        """
-        if self._has_depth:
-            return self._scalar_obs_dim + self._depth_embedding_dim
-        return self._raw_obs_dim
-
-    def encode_obs(self, obs_flat: torch.Tensor) -> torch.Tensor:
-        """Encode flat observations through the depth encoder (no RNN/MLP).
-
-        Takes a raw concatenated observation tensor and returns the encoded
-        representation (scalar features + depth embedding).
-
-        Args:
-            obs_flat: (B, raw_obs_dim) flat observations.
-
-        Returns:
-            (B, encoded_obs_dim) encoded observations.
-        """
-        if self._has_depth and self.depth_encoder is not None:
-            return self._encode_depth(obs_flat)
-        return obs_flat
+        """Dimension of the encoded observation (after depth compression)."""
+        return self._scalar_obs_dim + self._depth_embedding_dim
 
     def _encode_depth(self, raw: torch.Tensor) -> torch.Tensor:
         """Split scalar/depth from flat obs, encode depth, concat back.
@@ -259,8 +189,6 @@ class StraferDepthRNNModel(RNNModel):
 
     def as_jit(self) -> nn.Module:
         """Return a JIT-exportable version of this model."""
-        if not self._has_depth:
-            return super().as_jit()
         if isinstance(self.rnn.rnn, nn.GRU):
             return _DepthGRUExportModel(self)
         raise NotImplementedError(
@@ -270,8 +198,6 @@ class StraferDepthRNNModel(RNNModel):
 
     def as_onnx(self, verbose: bool = False) -> nn.Module:
         """Return an ONNX-exportable version of this model."""
-        if not self._has_depth:
-            return super().as_onnx(verbose)
         if isinstance(self.rnn.rnn, nn.GRU):
             return _OnnxDepthGRUModel(self, verbose)
         raise NotImplementedError(
@@ -292,13 +218,8 @@ class _DepthGRUExportModel(nn.Module):
         super().__init__()
         self.scalar_obs_dim = model._scalar_obs_dim
         self.depth_obs_dim = model._depth_obs_dim
-        # Swap DeFM's un-scriptable backbone (BiFPN's sum-generator) for a
-        # pre-traced pipeline when the underlying encoder is DeFM; pure-tensor
-        # CNNs script as-is. Mirrors the ONNX-side conditional below.
-        if isinstance(model.depth_encoder, DeFMDepthEncoder):
-            self.depth_encoder = _TorchSafeDeFMDepthEncoder(model.depth_encoder)
-        else:
-            self.depth_encoder = copy.deepcopy(model.depth_encoder)
+        # DeFM's backbone (BiFPN's sum-generator) cannot be scripted, so a pre-traced pipeline stands in.
+        self.depth_encoder = _TorchSafeDeFMDepthEncoder(model.depth_encoder)
         self.obs_normalizer = copy.deepcopy(model.obs_normalizer)
         self.rnn = copy.deepcopy(model.rnn.rnn)
         self.mlp = copy.deepcopy(model.mlp)
@@ -529,12 +450,8 @@ class _OnnxDepthGRUModel(nn.Module):
         self.verbose = verbose
         self.scalar_obs_dim = model._scalar_obs_dim
         self.depth_obs_dim = model._depth_obs_dim
-        # Swap DeFM's antialiased resize for an ONNX-traceable equivalent
-        # when the underlying encoder uses DeFM; pure-tensor CNNs trace as-is.
-        if isinstance(model.depth_encoder, DeFMDepthEncoder):
-            self.depth_encoder = _OnnxSafeDeFMDepthEncoder(model.depth_encoder)
-        else:
-            self.depth_encoder = copy.deepcopy(model.depth_encoder)
+        # DeFM's antialiased resize has no ONNX form, so an equivalent stands in.
+        self.depth_encoder = _OnnxSafeDeFMDepthEncoder(model.depth_encoder)
         self.obs_normalizer = copy.deepcopy(model.obs_normalizer)
         self.rnn = copy.deepcopy(model.rnn.rnn)
         self.mlp = copy.deepcopy(model.mlp)
@@ -587,30 +504,3 @@ class _OnnxDepthGRUModel(nn.Module):
     @property
     def output_names(self) -> list[str]:
         return ["actions", "h_out"]
-
-
-# ---------------------------------------------------------------------------
-# Isaac Lab config
-# ---------------------------------------------------------------------------
-
-
-@configclass
-class StraferDepthRNNModelCfg(RslRlRNNModelCfg):
-    """Configuration for the RNN model with integrated depth encoding."""
-
-    class_name: str = "strafer_lab.tasks.navigation.agents.depth_rnn_model:StraferDepthRNNModel"
-    """Fully-qualified class resolved by ``rsl_rl.utils.resolve_callable()``."""
-
-    depth_encoder_type: str = "defm"
-    """Depth encoder type: ``"defm"`` (pretrained, recommended) or ``"cnn"``
-    (lightweight, trained from scratch)."""
-
-    defm_model_name: str = "efficientnet_b0"
-    """DeFM backbone variant.  Only used when ``depth_encoder_type="defm"``.
-    Options: ``"efficientnet_b0"``, ``"efficientnet_b2"``, ``"resnet18"``."""
-
-    depth_embedding_dim: int = 128
-    """Output dimension of the depth encoder (fed to RNN alongside scalar obs)."""
-
-    depth_obs_dim: int = _DEFAULT_DEPTH_OBS_DIM
-    """Number of depth pixels in the flattened observation (default 80×45=3600)."""

@@ -114,7 +114,7 @@ def test_env_spec_has_env_cfg(env_id: str):
 @pytest.mark.parametrize("env_id", EXPECTED_ENVS)
 def test_env_spec_runner_matches_obs_profile(env_id: str):
     """Proprioceptive (no-image obs) variants use the MLP runner; depth-image
-    variants use the CNN depth runner; the recurrent (GRU) subgoal arm uses the
+    variants use the depth runner; the recurrent (GRU) subgoal arm uses the
     recurrent runner over the same proprioceptive obs."""
     spec = gym.envs.registry[env_id]
     runner = (spec.kwargs or {}).get("rsl_rl_cfg_entry_point", "")

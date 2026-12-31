@@ -13,9 +13,8 @@ Video recording (overhead view):
 
 Each run directory (``<log_dir>/run_<timestamp>``) gets ``train_manifest.json`` before the first iteration: the
 task ID, the git SHA and a dirty flag, the seed, env count and iterations, the wheel frame the weights trained in,
-the command line, the resume chain, and the depth encoder the actor and the critic each built (written again once the
-runner has built them). A resume keeps the wheel frame only from a checkpoint in its own run directory, beside its
-manifest: a copied checkpoint resumes with none.
+the command line and the resume chain. A resume keeps the wheel frame only from a checkpoint in its own run directory,
+beside its manifest: a copied checkpoint resumes with none.
 
 Usage:
     $ISAACLAB -p source/strafer_lab/scripts/train_strafer_navigation.py --num_envs 512
@@ -122,24 +121,6 @@ def attach_lr_schedule(runner, schedule, lr_init, lr_min, num_iterations):
     runner.alg.update = scheduled_update
 
 
-def select_depth_encoder(agent_dict, encoder_type):
-    """Set the depth encoder in the model configs the runner builds the actor and the critic from.
-
-    RSL-RL passes every key of ``agent_dict["actor"]`` and ``agent_dict["critic"]`` to the model it builds for
-    each, and reads no ``policy`` entry. Only the depth model takes ``depth_encoder_type``; the MLP and GRU models
-    would refuse the keyword when built. A config that does not already carry the key on both is refused here,
-    before anything is written, rather than given it.
-    """
-    missing = [name for name in ("actor", "critic") if "depth_encoder_type" not in (agent_dict.get(name) or {})]
-    if missing:
-        raise ValueError(
-            f"--depth_encoder {encoder_type}: the {' and '.join(missing)} model config has no depth_encoder_type, "
-            "so this runner builds no depth encoder to select. The flag applies to depth policy environments."
-        )
-    for name in ("actor", "critic"):
-        agent_dict[name]["depth_encoder_type"] = encoder_type
-
-
 def match_agent_to_env(agent_cfg, env_cfg):
     """Give the agent config the environment's device and seed.
 
@@ -204,13 +185,6 @@ def main():
     parser.add_argument(
         "--video_interval", type=int, default=2000,
         help="Steps between video recordings (default: 2000)",
-    )
-    # Network overrides
-    parser.add_argument(
-        "--depth_encoder", type=str, default=None, choices=["defm", "cnn"],
-        help="Depth encoder type for the actor and the critic (default: from network config, typically 'defm'). "
-             "'cnn' uses a lightweight trainable CNN instead of the frozen DeFM backbone. "
-             "Depth policy environments only; any other environment refuses it.",
     )
     # Learning rate schedule
     parser.add_argument(
@@ -281,19 +255,9 @@ def main():
         agent_cfg.num_steps_per_env = args.num_steps
     match_agent_to_env(agent_cfg, env_cfg)
 
-    # Built before the environment, so an override this config cannot take stops the run before the scene loads.
     # The runner is constructed from this dict.
     agent_cfg = handle_deprecated_rsl_rl_cfg(agent_cfg, _rsl_rl_version)
     agent_dict = agent_cfg.to_dict()
-    if args.depth_encoder is not None:
-        try:
-            select_depth_encoder(agent_dict, args.depth_encoder)
-        except ValueError as refusal:
-            # Kit's fast shutdown ends the process with status 0 unless close() is handed another, and with one it
-            # exits at once: the message goes out first, and the raise covers only a shutdown that returns.
-            print(f"[ERROR] {refusal}", file=sys.stderr, flush=True)
-            simulation_app.close(exit_code=2)
-            raise
 
     print("\n" + "=" * 60)
     print("Strafer Navigation Training - RSL-RL PPO")
@@ -306,11 +270,6 @@ def main():
     print(f"Device: {agent_cfg.device}")
     if args.video:
         print(f"Video: every {args.video_interval} steps, {args.video_length} frames/clip")
-    if args.depth_encoder is not None:
-        print(
-            f"[Override] depth encoder = {agent_dict['actor']['depth_encoder_type']} (actor), "
-            f"{agent_dict['critic']['depth_encoder_type']} (critic)"
-        )
     print("=" * 60 + "\n")
 
     # Create environment (with render_mode for video if needed)
@@ -387,13 +346,7 @@ def main():
         log_dir = os.path.join(log_root, f"run_{timestamp}")
         os.makedirs(log_dir, exist_ok=True)
     print(f"Logging to: {log_dir}")
-    from strafer_lab.tasks.navigation.agents.depth_encoders import DepthEncoderUnavailableError
-    from strafer_lab.tools.train_manifest import (
-        build_train_manifest,
-        built_depth_encoders,
-        warn_if_wheel_frame_unknown,
-        write_train_manifest,
-    )
+    from strafer_lab.tools.train_manifest import build_train_manifest, warn_if_wheel_frame_unknown, write_train_manifest
 
     manifest = build_train_manifest(
         task_id=env_name,
@@ -416,18 +369,12 @@ def main():
     lr_cfg = agent_dict["algorithm"]["learning_rate"]
     try:
         runner = OnPolicyRunner(env, agent_dict, log_dir=log_dir, device=agent_cfg.device)
-    except DepthEncoderUnavailableError as refusal:
-        # As for a refused --depth_encoder above: the message goes out first, then a failing status. A non-zero
-        # close exits inside close(), so the traceback, with the cause chained, is printed here or never.
-        print("[ERROR] The runner could not build its depth encoder:", file=sys.stderr, flush=True)
-        traceback.print_exception(refusal, file=sys.stderr)
-        sys.stderr.flush()
+    except Exception:  # above all a frozen depth encoder that is neither cached nor downloadable
+        # Kit's fast shutdown ends the process with status 0 unless close() is handed another, and with one it exits
+        # inside close(): the traceback is printed here or never.
+        traceback.print_exc()
         simulation_app.close(exit_code=2)
         raise
-    # The networks exist only now: the manifest gets the depth encoder each one built.
-    manifest["depth_encoders"] = built_depth_encoders(runner.alg.actor, runner.alg.critic)
-    write_train_manifest(log_dir, manifest)
-    print(f"Depth encoders built: {manifest['depth_encoders']}")
 
     if args.lr_schedule is not None:
         attach_lr_schedule(

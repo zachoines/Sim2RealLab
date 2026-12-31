@@ -4,7 +4,7 @@ Three config tiers:
   - STRAFER_PPO_RUNNER_CFG: Standard MLP for NoCam variants (fast iteration)
   - STRAFER_PPO_RECURRENT_RUNNER_CFG: GRU actor-critic for the NoCam
     rolling-subgoal task (corner anticipation)
-  - STRAFER_PPO_DEPTH_RUNNER_CFG: CNN-MLP hybrid for Depth variants, with a loss
+  - STRAFER_PPO_DEPTH_RUNNER_CFG: depth encoder, GRU and MLP for Depth variants, with a loss
     that teaches the GRU the distances around the robot
 
 All use asymmetric actor-critic: the actor sees noisy policy observations
@@ -25,7 +25,6 @@ from isaaclab_rl.rsl_rl import (
 )
 
 from .distributions import BetaDistributionCfg
-from .depth_rnn_model import StraferDepthRNNModelCfg
 
 
 @configclass
@@ -144,7 +143,7 @@ STRAFER_PPO_RECURRENT_RUNNER_CFG = RslRlOnPolicyRunnerCfg(
 
 
 # =============================================================================
-# Depth: CNN-GRU-MLP Hybrid (3619-dim obs = 19 scalar + 3600 = 80x45 depth pixels)
+# Depth: encoder, GRU and MLP (3619-dim obs = 19 scalar + 3600 = 80x45 depth pixels)
 #
 # GRU enables online system identification — the policy can infer latent
 # dynamics (friction, motor delay, payload) from temporal context, improving
@@ -170,7 +169,8 @@ STRAFER_PPO_DEPTH_RUNNER_CFG = RslRlOnPolicyRunnerCfg(
     experiment_name="strafer_navigation_depth",
     empirical_normalization=False,
     obs_groups={"actor": ["policy"], "critic": ["critic"]},
-    actor=StraferDepthRNNModelCfg(
+    actor=RslRlRNNModelCfg(
+        class_name="strafer_lab.tasks.navigation.agents.depth_rnn_model:StraferDepthRNNModel",
         hidden_dims=[256, 128],
         activation="elu",
         obs_normalization=True,
@@ -181,20 +181,15 @@ STRAFER_PPO_DEPTH_RUNNER_CFG = RslRlOnPolicyRunnerCfg(
         rnn_type="gru",
         rnn_hidden_dim=128,
         rnn_num_layers=1,
-        depth_encoder_type="defm",
-        defm_model_name="efficientnet_b0",
-        depth_embedding_dim=128,
     ),
-    critic=StraferDepthRNNModelCfg(
+    critic=RslRlRNNModelCfg(
+        class_name="strafer_lab.tasks.navigation.agents.depth_rnn_model:StraferDepthRNNModel",
         hidden_dims=[256, 128],
         activation="elu",
         obs_normalization=True,
         rnn_type="gru",
         rnn_hidden_dim=128,
         rnn_num_layers=1,
-        depth_encoder_type="defm",
-        defm_model_name="efficientnet_b0",
-        depth_embedding_dim=128,
     ),
     algorithm=SurroundingsPpoCfg(
         value_loss_coef=1.0,

@@ -139,7 +139,7 @@ def test_eval_mode_is_unchanged(hub):
 
 
 def test_the_loader_requests_the_pinned_weights(hub):
-    backbone, dim = depth_encoders._load_defm_backbone("efficientnet_b0")
+    backbone, dim = depth_encoders._load_defm_backbone()
     assert hub["hf"] == [{
         "repo_id": "leggedrobotics/defm",
         "filename": "defm_efficientnet_b0.pth",
@@ -161,7 +161,7 @@ def test_the_loader_requests_the_pinned_code(hub, tmp_path, monkeypatch):
     and the depth preprocessing is imported from that commit's cache directory, not from main's."""
     import sys
 
-    depth_encoders._load_defm_backbone("efficientnet_b0")
+    depth_encoders._load_defm_backbone()
     (repo, entry, kwargs), = hub["hub"]
     assert (repo, entry) == (f"leggedrobotics/defm:{_CODE_COMMIT}", "defm_efficientnet_b0")
     assert kwargs["skip_validation"] is True and kwargs["trust_repo"] is True

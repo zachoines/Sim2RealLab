@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: BSD-3-Clause
 
 """PPO with the memory's lesson: what the lesson compares and what it teaches, how far a strip looks, that a held memory
-changes nothing in the driving, and that a saved run goes on as it would have.
+changes nothing in the driving, what a release does, and that a saved run goes on as it would have.
 
 Small networks, random observations and a stand-in for the frozen encoder. No Kit, no GPU needed."""
 
@@ -16,7 +16,7 @@ from rsl_rl.storage import RolloutStorage
 
 import train_strafer_navigation as train_script
 from strafer_lab.tasks.navigation.agents.store_policy import StorePolicy, motion_of, picture_place
-from strafer_lab.tasks.navigation.agents.store_ppo import StoreLoss, StorePPO, along_strips
+from strafer_lab.tasks.navigation.agents.store_ppo import RELEASED_PACE, StoreLoss, StorePPO, along_strips
 from strafer_lab.tasks.navigation.agents.surroundings_ppo import SurroundingsLoss
 from strafer_lab.tasks.navigation.agents.view_store import POINTS, STRIPS, Strips, ViewStore
 from strafer_lab.tasks.navigation.mdp.surroundings import N_SECTORS
@@ -29,15 +29,15 @@ from .test_surroundings_ppo import ENVS, STEPS, _collect, _differ, _encoder, _ne
 RATE = 3e-4
 
 
-def _algorithm(steps):
+def _algorithm(steps, released=False):
     """The memory has few places, so that it is full within a window, and every further view takes another's."""
     torch.manual_seed(0)
     actor, critic = _model(steps[0], "actor", StorePolicy), _model(steps[0], "critic")
     torch.nn.init.normal_(actor.mlp[-2].weight, std=0.3)  # it starts at zero and would hide everything before it
     actor.store.entries = 5
     storage = RolloutStorage("rl", ENVS, STEPS, steps[0], [3], "cpu")
-    return StorePPO(actor, critic, storage, distances_weight=0.1, store_weight=0.25, num_learning_epochs=2,
-                    num_mini_batches=2, learning_rate=RATE, schedule="fixed", max_grad_norm=0.5)
+    return StorePPO(actor, critic, storage, distances_weight=0.1, store_weight=0.25, store_released=released,
+                    num_learning_epochs=2, num_mini_batches=2, learning_rate=RATE, schedule="fixed", max_grad_norm=0.5)
 
 
 def _window(alg, steps):
@@ -145,10 +145,11 @@ def test_point_1_of_every_strip_is_held_to_the_surface(ahead, left, cost):
     assert loss.surface(direction, view.flatten(), place, distance).item() == pytest.approx(cost, abs=1e-5)
 
 
-def test_training_teaches_every_part_and_logs_the_lesson(steps):
-    """Over two updates. The memory feels no pull of the reward's, and its door stays. The lesson's pull is shortened to
-    the limit."""
-    alg, pulls = _algorithm(steps), []
+@pytest.mark.parametrize("released", [False, True])
+def test_training_teaches_every_part_and_logs_the_lesson(steps, released):
+    """Over two updates, since the door is still at zero where the first one measures the reward's pull on the memory. A
+    held memory feels none, and its door stays. The lesson's own pull is shortened to the limit."""
+    alg, pulls = _algorithm(steps, released), []
     alg.optimizer.register_step_pre_hook(
         lambda *_: pulls.append(torch.cat([p.grad.flatten() for p in alg.actor.store.parameters()]).norm().item()))
     parts = [*alg.actor.named_parameters(), *alg.critic.named_parameters("critic"), *alg.symmetry.named_parameters()]
@@ -156,7 +157,7 @@ def test_training_teaches_every_part_and_logs_the_lesson(steps):
     _window(alg, steps)
     _, log = _window(alg, steps[STEPS:])
     stayed = {name for name, p in parts if torch.equal(p, before[name]) and "backbone" not in name}
-    assert stayed == {"mlp.0.door.weight"}
+    assert stayed == (set() if released else {"mlp.0.door.weight"})
 
     own = {"store", "store_surface", "store_gradient", "store_gradient_policy", "length_unit", "length_store"}
     own |= {f"store_{age}_{what}" for age in ("now", "in_update", "older") for what in ("relative_error", "skill")}
@@ -164,7 +165,8 @@ def test_training_teaches_every_part_and_logs_the_lesson(steps):
     assert all(math.isfinite(log[name]) for name in own)
     assert log["store"] > log["store_surface"] > 0 and log["length_unit"] > 0
     assert log["store_gradient"] > 0.5 and max(pulls) < 0.5001
-    assert log["length_store"] == 0 and log["store_gradient_policy"] < 1e-5  # a difference, so it has rounding
+    assert bool(log["length_store"]) == released
+    assert (log["store_gradient_policy"] > 1e-5) == released  # a difference of two: where there is none, it is rounding
     assert "view_tags" not in alg.storage.observations
 
 
@@ -183,6 +185,17 @@ def test_a_held_memory_learns_and_leaves_the_driving_as_it_is(steps):
     assert _differ(held.critic.state_dict(), other.critic.state_dict()) == set()
 
 
+def test_a_release_changes_no_command_until_the_door_has_learned(steps):
+    held = _algorithm(steps)
+    _window(held, steps)
+    released = _go_on(_algorithm(steps, released=True), held.save())
+    door = released.actor.mlp[0].door.weight
+    assert not door.any()
+    (commands, _), (others, _) = (_window(alg, steps[STEPS:]) for alg in (released, held))
+    assert torch.equal(commands, others)
+    assert 0 < door.abs().max() < 4.1 * RATE  # four steps, and without a history none is longer than the rate
+
+
 @pytest.fixture
 def one_order():
     """With several threads, PyTorch adds up the gradients of a view that many steps read in any order."""
@@ -191,11 +204,26 @@ def one_order():
     torch.use_deterministic_algorithms(False)
 
 
-def test_a_saved_run_goes_on_as_it_would_have(steps, one_order):
-    alg = _algorithm(steps)
+@pytest.mark.parametrize("released", [False, True])
+def test_a_saved_run_goes_on_as_it_would_have(steps, one_order, released):
+    """Exactly, and at the same rates: a tenth of the policy's for a released memory and its head."""
+    alg = _algorithm(steps, released)
     _window(alg, steps)
-    again = _go_on(_algorithm(steps), alg.save())
+    again = _go_on(_algorithm(steps, released), alg.save())
     for run in (alg, again):
         _window(run, steps[STEPS:])
+        rates = [group["lr"] for group in run.optimizer.param_groups]
+        assert rates == 2 * [RATE] + 2 * [RATE * RELEASED_PACE if released else RATE]
     assert _differ(_networks(alg), _networks(again)) == set()
     assert _differ(alg.symmetry.state_dict(), again.symmetry.state_dict()) == set()
+
+
+def test_a_released_memory_is_not_held_again(steps):
+    """Its door would stand still as it is, half learned. A policy that only drives loads all the same."""
+    released = _algorithm(steps, released=True)
+    _window(released, steps)
+    held = _go_on(_algorithm(steps), released.save())
+    held.eval_mode()
+    with pytest.raises(ValueError, match="--release_store"):
+        held.train_mode()
+    _go_on(_algorithm(steps, released=True), released.save()).train_mode()

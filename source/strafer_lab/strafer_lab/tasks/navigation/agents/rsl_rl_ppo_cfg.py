@@ -44,7 +44,12 @@ class StorePpoCfg(RslRlPpoAlgorithmCfg):
 
     store_weight: float = 0.25
     """How much the memory's lesson counts beside PPO's loss. Held, the memory learns from nothing else, and the
-    optimizer evens out how large a gradient is, so the weight hardly matters."""
+    optimizer evens out how large a gradient is, so the weight hardly matters. Released, it sets how much of the lesson
+    is left beside the reward, whose pull on the memory grows as the door opens: in the log ``store_gradient`` and
+    ``store_gradient_policy``."""
+
+    store_released: bool = False
+    """Whether the memory's answer may enter the driving. ``--release_store`` of the training script sets it."""
 
 
 # =============================================================================

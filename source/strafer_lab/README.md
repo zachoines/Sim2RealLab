@@ -473,7 +473,16 @@ cd ~/Workspace/Sim2RealLab
 ../IsaacLab/isaaclab.sh -p source/strafer_lab/scripts/train_strafer_navigation.py \
     --env Isaac-Strafer-Nav-RLNoCam-v0 \
     --resume logs/rsl_rl/strafer_navigation/run_XXXXX/model_500.pt
+
+# Release the depth policy's memory: go on from a checkpoint, and let the policy use it
+../IsaacLab/isaaclab.sh -p source/strafer_lab/scripts/train_strafer_navigation.py \
+    --env Isaac-Strafer-Nav-RLDepth-Subgoal-Robust-v0 --num_envs 96 --headless \
+    --resume logs/rsl_rl/strafer_navigation/run_XXXXX/model_2000.pt --release_store
 ```
+
+The depth policy has a memory of past camera views (`view_store.py`). Training holds it at first: the memory learns from a lesson of its own, which asks it what stands around the robot, and the policy drives as one without a memory. `--release_store` goes on from a checkpoint and lets the policy use the memory's answer. The first commands stay the same. From the first update on the reward teaches the policy how much of the answer to use, and the memory learns at a tenth of the policy's rate. A released run needs the option again at every resume, and without it the script refuses to train.
+
+In the log, `Loss/store` is the memory's lesson and `Loss/store_surface` its second part alone. `Loss/store_older_skill` tells how well the memory knows what the camera showed before the steps of the update: 1 is exact, 0 is no better than always saying the average. `Loss/store_gradient` and `Loss/store_gradient_policy` are how hard the lesson and the reward pull on the memory. `Loss/length_store` is how much the answer adds to the policy's last layers, beside `Loss/length_unit` for the recurrent unit. It is 0 while the memory is held. Above 0 it shows that the memory has been released, not that it helps: chance alone opens it a part of the way.
 
 Windows equivalents use `.\IsaacLab\isaaclab.bat` and the `C:\Workspace` paths. Checkpoints land in `logs/rsl_rl/strafer_navigation/run_<timestamp>/`, beside the run's `train_manifest.json`. TensorBoard:
 

@@ -149,6 +149,17 @@ $ISAACLAB -p source/strafer_lab/scripts/train_strafer_navigation.py \
     --headless --video --video_length 300 --video_interval 30000
 ```
 
+# Release the depth policy's memory of past camera views:
+Without `--release_store` the memory only learns. A released run needs it again
+at every resume.
+```bash
+$ISAACLAB -p source/strafer_lab/scripts/train_strafer_navigation.py \
+    --env Isaac-Strafer-Nav-RLDepth-Subgoal-Robust-v0 \
+    --num_envs 96 --max_iterations 500 \
+    --resume logs/rsl_rl/strafer_navigation/run_<timestamp>/model_<step>.pt \
+    --release_store --headless
+```
+
 # Headed inference rollout from a trained checkpoint
 Loads model_*.pt and steps the env in inference mode so you can watch the
 policy in the Kit viewport. Use the Play variant (8 envs by default).

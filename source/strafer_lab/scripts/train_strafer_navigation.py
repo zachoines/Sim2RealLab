@@ -168,6 +168,11 @@ def main():
         "--resume", type=str, default=None, help="Path to checkpoint to resume from"
     )
     parser.add_argument(
+        "--release_store", action="store_true",
+        help="Let the depth policy drive with its memory of past camera views, which without this only learns. For a "
+             "run that goes on from a checkpoint (--resume), and again each time that run is resumed",
+    )
+    parser.add_argument(
         "--env",
         type=str,
         default="Isaac-Strafer-Nav-RLDepth-Real-v0",
@@ -253,6 +258,8 @@ def main():
         agent_cfg.max_iterations = args.max_iterations
     if args.num_steps is not None:
         agent_cfg.num_steps_per_env = args.num_steps
+    if args.release_store:
+        agent_cfg.algorithm.store_released = True
     match_agent_to_env(agent_cfg, env_cfg)
 
     # The runner is constructed from this dict.

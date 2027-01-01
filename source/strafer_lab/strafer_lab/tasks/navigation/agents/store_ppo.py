@@ -8,8 +8,9 @@ A small head hears what the questions were made from and the memory's answer to 
 surface is in every direction around the robot, also where the camera no longer looks. Where it is wrong, the memory is
 corrected: what it writes into a view, what it asks, and its labels and contents. Nothing else of the policy is.
 
-The memory is held: it learns from its lesson, and the door that its answer would come in by stays at zero, so the
-policy drives as one without a memory.
+At first the memory is held: it learns from its lesson, and the door that its answer would come in by stays at zero, so
+the policy drives as one without a memory. Once it is released, the door learns from the reward, and through the door
+the reward teaches the memory too.
 """
 
 import math
@@ -25,6 +26,7 @@ from .surroundings_ppo import GROUP, SurroundingsLoss, SurroundingsPPO
 from .view_store import POINTS, STRIPS
 
 WALK_M = 0.02
+RELEASED_PACE = 0.1  # of the policy's learning rate: at the full one a released memory loses some of what it knows
 
 
 def along_strips(direction, place, distance):
@@ -79,7 +81,7 @@ class StoreLoss(SurroundingsLoss):
 
 
 class StorePPO(SurroundingsPPO):
-    def __init__(self, actor, critic, storage, *, store_weight, max_grad_norm, **kwargs):
+    def __init__(self, actor, critic, storage, *, store_weight, store_released, max_grad_norm, **kwargs):
         # PPO shortens the whole actor's gradient as one, so a long one of the memory's would shorten the driving's too.
         # It is given no limit, and ``shorten`` has one for each part.
         super().__init__(actor, critic, storage, max_grad_norm=math.inf, **kwargs)
@@ -87,20 +89,33 @@ class StorePPO(SurroundingsPPO):
         driving = [p for name, p in actor.named_parameters() if not name.startswith("store.")]
         self.parts, self.limit = (driving, store, list(critic.parameters())), max_grad_norm
         self.optimizer.register_step_pre_hook(self.shorten)
+        # The memory is a group of its own, for a learning rate of its own. The group of its head comes after it.
+        self.optimizer.param_groups[0]["params"] = driving + list(critic.parameters())
+        self.optimizer.add_param_group({"params": store})
         self.add_loss("store", StoreLoss(actor.store, store_weight))
         # Frozen, not fed zeros: Adam would count those, and its first steps after a release would be several times as
         # long as the learning rate.
-        actor.mlp[0].door.requires_grad_(False)
+        actor.mlp[0].door.requires_grad_(store_released)
+        self.released = store_released
 
     def shorten(self, *_):
         for part in self.parts:
             nn.utils.clip_grad_norm_(part, self.limit)
+
+    def train_mode(self):
+        # Not in ``load``: play, evaluation and export read a released memory with the settings of a held one.
+        if self.actor.mlp[0].door.weight.any() and not self.released:
+            raise ValueError("this checkpoint's memory has been released: go on training it with --release_store")
+        super().train_mode()
 
     def update(self):
         # An update makes the views again, but only the drive knows which of them the memory held at each step. The tags
         # that the rollout saved with its state tell.
         obs, memory = self.storage.observations, self.storage.saved_hidden_state_a[1]
         obs["view_tags"] = memory[..., self.actor.store.size :].transpose(1, 2)
+        # At every update, because a loaded checkpoint and the training script each write one rate into all groups.
+        for group in self.optimizer.param_groups[2:]:
+            group["lr"] = self.learning_rate * (RELEASED_PACE if self.released else 1.0)
         losses = super().update()
         del obs["view_tags"]
         return losses

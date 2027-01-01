@@ -122,7 +122,7 @@ def _step(store, memory, motion):
     """One step with random inputs: what it was given, with its answer, and the memory after it."""
     robots = len(memory)
     given = {"state": torch.randn(robots, STATE), "view": torch.randn(robots, store.size),
-             "place": HERE.expand(robots, 4), "motion": motion, "memory": memory}
+             "taken_from": HERE.expand(robots, 4), "motion": motion, "memory": memory}
     answer, after = store.step(**given)
     return given | {"answer": answer}, after
 
@@ -140,7 +140,7 @@ def test_the_empty_places_fill_first_and_then_the_view_looked_at_least_leaves():
     for k in range(places + 10):  # every step goes far enough for its view to be kept
         given, after = _step(store, memory, torch.tensor([0.3, 0.0, 0.0]).expand(robots, 3))
         views, tags = memory[..., : store.size], moved(memory[..., store.size :], given["motion"])
-        share = store.read(given["state"], given["view"], given["place"], views, tags)[1]
+        share = store.read(given["state"], given["view"], given["taken_from"], views, tags)[1]
         place = share.argmin(-1) if k >= places else torch.full((robots,), k)
         changed = (after[..., : store.size] != views).any(-1)
         assert torch.equal(changed, torch.nn.functional.one_hot(place, places).bool())
@@ -167,8 +167,9 @@ def _drive(store, steps=48, robots=3, places=6):
 def _update(store, drive, dones):
     """The answers of ``window`` over the pieces that an update cuts the drive into, put back in the drive's order."""
     pieces, masks = split_and_pad_trajectories(drive, dones)
-    tags, first = moved(pieces["memory"][..., store.size :], pieces["motion"]), pieces["memory"][0, ..., : store.size]
-    return unpad_trajectories(store.window(pieces["state"], pieces["view"], pieces["place"], tags, first), masks)
+    given = [pieces[name] for name in ("state", "view", "taken_from", "motion")]
+    answer = store.window(*given, pieces["memory"][0], pieces["memory"][..., store.size :])
+    return unpad_trajectories(answer, masks)
 
 
 def test_an_update_reads_what_the_drive_read():

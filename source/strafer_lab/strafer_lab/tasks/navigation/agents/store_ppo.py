@@ -29,16 +29,16 @@ WALK_M = 0.02
 RELEASED_PACE = 0.1  # of the policy's learning rate: at the full one a released memory loses some of what it knows
 
 
-def along_strips(direction, place, distance):
+def along_strips(direction, taken_from, distance):
     """How far (m) the strips of a picture look from the lens before they meet a surface, ``DEPTH_MAX`` at most.
 
-    ``direction`` holds the strips' sines and cosines, and ``place`` (..., 4) is where the picture was taken from, as
-    seen from the robot now. ``distance`` (..., N_SECTORS) is the truth, counted from the robot's middle. So every strip
-    is walked along until it is as far from the middle as the truth says for the direction that it has reached."""
+    ``direction`` holds the strips' sines and cosines, and ``taken_from`` (..., 4) tells where the picture was taken,
+    as seen from the robot now. ``distance`` (..., N_SECTORS) is the truth, counted from the robot's middle. So every
+    strip is walked along until it is as far from the middle as the truth says for the direction that it has reached."""
     way = torch.arange(0, DEPTH_MAX, WALK_M, device=distance.device)
     sn, cs = direction[..., None].unbind()
     px, py = CAMERA_OFFSET_X + cs * way, CAMERA_OFFSET_Y + sn * way
-    x, y, sn, cs = place[..., None, None].unbind(-3)
+    x, y, sn, cs = taken_from[..., None, None].unbind(-3)
     x, y = x + cs * px - sn * py, y + sn * px + cs * py
     sector = (torch.atan2(y, x) * N_SECTORS / (2 * math.pi)).floor().long() % N_SECTORS
     met = x.hypot(y) >= distance.gather(-1, sector.flatten(-2)).view_as(x)
@@ -56,23 +56,23 @@ class StoreLoss(SurroundingsLoss):
         self.register_buffer("sum_more", torch.zeros(3), persistent=False)
 
     def forward(self, actor, batch):
-        state, answer, view, place = actor.for_lesson
+        state, answer, view, taken_from = actor.for_lesson
         truth = unpad_trajectories(batch.observations[GROUP], batch.masks)
-        surface = self.surface(actor.store.strips.direction, view, place, truth[..., :N_SECTORS])
+        surface = self.surface(actor.store.strips.direction, view, taken_from, truth[..., :N_SECTORS])
         with torch.no_grad():
             first = actor.mlp[0]
             given = nn.functional.linear(actor.rnn_output, first.layer.weight), first.door(answer)
             self.sum_more += torch.stack([surface, *(vector.norm(dim=-1).mean() for vector in given)])
         return self.error(torch.cat([state, answer], -1), truth, len(batch.masks)) + surface
 
-    def surface(self, direction, view, place, distance):
+    def surface(self, direction, view, taken_from, distance):
         """How far point 1 of every strip lies from the surface, along the strip (m) and beside it (m squared)."""
         points = view.unflatten(-1, (STRIPS, -1))
         x, y = points[..., 0] - CAMERA_OFFSET_X, points[..., POINTS] - CAMERA_OFFSET_Y
         sn, cs = direction
         ahead, left = cs * x + sn * y, cs * y - sn * x
         # Not squared beyond 10 cm: a strip that looks just past an edge can be metres off.
-        along = nn.functional.smooth_l1_loss(ahead, along_strips(direction, place, distance), beta=0.1)
+        along = nn.functional.smooth_l1_loss(ahead, along_strips(direction, taken_from, distance), beta=0.1)
         return along + left.square().mean()
 
     def take_log(self, name):

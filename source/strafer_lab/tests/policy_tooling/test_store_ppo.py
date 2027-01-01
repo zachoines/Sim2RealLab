@@ -15,7 +15,7 @@ import torch
 from rsl_rl.storage import RolloutStorage
 
 import train_strafer_navigation as train_script
-from strafer_lab.tasks.navigation.agents.store_policy import StorePolicy, motion_of, picture_place
+from strafer_lab.tasks.navigation.agents.store_policy import StorePolicy, motion_of, picture_taken_from
 from strafer_lab.tasks.navigation.agents.store_ppo import RELEASED_PACE, StoreLoss, StorePPO, along_strips
 from strafer_lab.tasks.navigation.agents.surroundings_ppo import SurroundingsLoss
 from strafer_lab.tasks.navigation.agents.view_store import POINTS, STRIPS, Strips, ViewStore
@@ -63,7 +63,7 @@ def _whole_update(alg):
 
 def test_the_lesson_compares_what_belongs_to_one_robot_and_step(steps):
     """Over a window that begins with full memories and has resets. Both parts are given what the drive had at each of
-    its steps: the state, the answer, the view, the place of its picture, and the truth."""
+    its steps: the state, the answer, the view, where its picture was taken from, and the truth."""
     alg = _algorithm(steps)
     alg.actor.obs_normalization = False  # else each step of a drive sees another normalizer, and the update the last
     _collect(alg, steps)
@@ -87,9 +87,9 @@ def test_the_lesson_compares_what_belongs_to_one_robot_and_step(steps):
     loss.error, loss.surface = error, surface
     _whole_update(alg)
     obs = alg.storage.observations
-    truth, place = obs["surroundings"], picture_place(motion_of(obs["policy"]))
+    truth, taken_from = obs["surroundings"], picture_taken_from(motion_of(obs["policy"]))
     for key, own in {"first part": (torch.cat([state, answer], -1), truth),
-                     "second part": (view, place, truth[..., :N_SECTORS])}.items():
+                     "second part": (view, taken_from, truth[..., :N_SECTORS])}.items():
         for given, driven in zip(compared[key], own, strict=True):
             torch.testing.assert_close(given, driven, atol=1e-4, rtol=1e-4)
 
@@ -111,7 +111,7 @@ def test_the_lesson_teaches_all_of_the_memory_and_nothing_else(steps):
 
 
 def _seen_from(x, y, turn):
-    """The place of a picture whose lens stood at x, y, as seen from the robot now."""
+    """Where a picture was taken from whose lens stood at x, y, as seen from the robot now."""
     sn, cs = torch.sin(turn), torch.cos(turn)
     return torch.stack([x - cs * CAMERA_OFFSET_X + sn * CAMERA_OFFSET_Y,
                         y - sn * CAMERA_OFFSET_X - cs * CAMERA_OFFSET_Y, sn, cs], -1)
@@ -137,12 +137,12 @@ def test_a_strip_looks_as_far_as_the_surface():
 @pytest.mark.parametrize("ahead, left, cost", [(0, 0, 0.0), (0.05, 0, 0.0125), (0.3, 0, 0.25), (0, 0.3, 0.09)])
 def test_point_1_of_every_strip_is_held_to_the_surface(ahead, left, cost):
     """The other points and the free numbers are left alone."""
-    loss, place = StoreLoss(ViewStore(8), 1.0), _seen_from(*torch.tensor([0.1, -0.2, 0.7]))
+    loss, taken_from = StoreLoss(ViewStore(8), 1.0), _seen_from(*torch.tensor([0.1, -0.2, 0.7]))
     direction, distance = Strips().direction, torch.linspace(1.0, 2.0, N_SECTORS)
-    far, (sn, cs) = along_strips(direction, place, distance) + ahead, direction
+    far, (sn, cs) = along_strips(direction, taken_from, distance) + ahead, direction
     view = torch.randn(STRIPS, 12)
     view[:, 0], view[:, POINTS] = CAMERA_OFFSET_X + cs * far - sn * left, CAMERA_OFFSET_Y + sn * far + cs * left
-    assert loss.surface(direction, view.flatten(), place, distance).item() == pytest.approx(cost, abs=1e-5)
+    assert loss.surface(direction, view.flatten(), taken_from, distance).item() == pytest.approx(cost, abs=1e-5)
 
 
 @pytest.mark.parametrize("released", [False, True])

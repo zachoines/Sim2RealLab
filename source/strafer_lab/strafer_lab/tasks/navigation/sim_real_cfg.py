@@ -39,7 +39,7 @@ from strafer_shared.constants import (
     DEPTH_NEARFIELD_FILL,
     DEPTH_TIMEOUT_S,
     MAX_WHEEL_ANGULAR_VEL,
-    OBS_TIMEOUT_S,
+    OBS_TIMEOUT_S, PICTURE_AGE_STEPS,
     POLICY_PERIOD_S,
     SUBGOAL_REPLAN_PERIOD_S,
 )
@@ -772,8 +772,8 @@ def create_robust_training_contract() -> SimRealContractCfg:
             # Per-sensor latency (aggressive values for robustness)
             imu_latency_steps=1,  # Add slight delay to IMU
             encoder_latency_steps=1,  # Add slight delay to encoders
-            depth_latency_steps=2,  # Higher camera delay (~66ms)
-            depth_latency_steps_range=(1, 3),  # mean-preserving spread of the above
+            depth_latency_steps=PICTURE_AGE_STEPS,  # Higher camera delay (~66ms)
+            depth_latency_steps_range=(PICTURE_AGE_STEPS - 1, PICTURE_AGE_STEPS + 1),  # mean-preserving spread of it
             rgb_latency_steps=2,  # Higher camera delay (~66ms)
             # Held to the realistic tier alongside the depth-stream hold: the
             # two compose on the same episode, so widening one is widening the

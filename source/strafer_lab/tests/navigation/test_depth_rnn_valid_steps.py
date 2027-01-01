@@ -109,9 +109,9 @@ def _obs(generator: torch.Generator) -> TensorDict:
     return TensorDict({"policy": group(), "critic": group()}, batch_size=[_NUM_ENVS])
 
 
-def _model(obs: TensorDict, obs_set: str) -> StraferDepthRNNModel:
+def _model(obs: TensorDict, obs_set: str, cls: type = StraferDepthRNNModel) -> StraferDepthRNNModel:
     is_actor = obs_set == "actor"
-    return StraferDepthRNNModel(
+    return cls(
         obs,
         {"actor": ["policy"], "critic": ["critic"]},
         obs_set,

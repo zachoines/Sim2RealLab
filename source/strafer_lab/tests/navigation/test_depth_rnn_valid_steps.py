@@ -45,6 +45,7 @@ from strafer_lab.tasks.navigation.agents import depth_rnn_model
 from strafer_lab.tasks.navigation.agents.depth_encoders import DeFMDepthEncoder
 from strafer_lab.tasks.navigation.agents.depth_rnn_model import StraferDepthRNNModel
 from strafer_lab.tasks.navigation.agents.distributions import BetaDistributionCfg
+from strafer_lab.tasks.navigation.agents.view_store import MAPS
 
 _DEPTH_DIM = depth_rnn_model._DEFAULT_DEPTH_OBS_DIM
 _SCALAR_DIM = 19
@@ -69,9 +70,12 @@ class _StandInBackbone(nn.Module):
         self.norm = nn.GroupNorm(4, channels)
         self.out_norm = nn.LayerNorm(channels)
 
-    def forward(self, x: torch.Tensor) -> dict[str, torch.Tensor]:
+    def forward_no_bifpn(self, x: torch.Tensor) -> dict[str, torch.Tensor | dict[str, torch.Tensor]]:
         x = F.silu(self.norm(self.conv(x)))
-        return {"global_backbone": self.out_norm(x.mean(dim=(2, 3)))}
+        maps = {name: F.interpolate(x.repeat(1, n // x.shape[1], 1, 1), size=s) for name, (n, s, _) in MAPS.items()}
+        return {"global_backbone": self.out_norm(x.mean(dim=(2, 3))), "dense_feats": maps}
+
+    forward = forward_no_bifpn
 
 
 def _stand_in_preprocess(x, target_size, cnn_padding, device):
@@ -105,9 +109,9 @@ def _obs(generator: torch.Generator) -> TensorDict:
     return TensorDict({"policy": group(), "critic": group()}, batch_size=[_NUM_ENVS])
 
 
-def _model(obs: TensorDict, obs_set: str) -> StraferDepthRNNModel:
+def _model(obs: TensorDict, obs_set: str, cls: type = StraferDepthRNNModel) -> StraferDepthRNNModel:
     is_actor = obs_set == "actor"
-    return StraferDepthRNNModel(
+    return cls(
         obs,
         {"actor": ["policy"], "critic": ["critic"]},
         obs_set,

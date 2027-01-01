@@ -38,7 +38,7 @@ def _gn(module: nn.Module) -> nn.Module:
 
 
 class _EfficientNetB0Backbone(nn.Module):
-    """DeFM-shaped: torchvision's EfficientNet-B0 stages behind a feature extractor, the pooled last stage out."""
+    """DeFM-shaped: torchvision's EfficientNet-B0 stages behind a feature extractor, the last stage and its pool out."""
 
     def __init__(self) -> None:
         super().__init__()
@@ -49,8 +49,11 @@ class _EfficientNetB0Backbone(nn.Module):
         self.backbone = create_feature_extractor(_gn(efficientnet_b0(weights=None)), return_nodes={"features.6": "c5"})
         self.global_pool = nn.AdaptiveAvgPool2d(1)
 
-    def forward(self, x: torch.Tensor) -> dict[str, torch.Tensor]:
-        return {"global_backbone": self.global_pool(self.backbone(x)["c5"]).flatten(1)}
+    def forward_no_bifpn(self, x: torch.Tensor) -> dict[str, torch.Tensor | dict[str, torch.Tensor]]:
+        last = self.backbone(x)["c5"]
+        return {"global_backbone": self.global_pool(last).flatten(1), "dense_feats": {"P5": last}}
+
+    forward = forward_no_bifpn
 
 
 def _preprocess(x, target_size, cnn_padding, device):
@@ -104,6 +107,15 @@ def test_two_training_mode_forwards_are_equal(hub):
     x = _batch()
     torch.manual_seed(4)
     assert torch.equal(encoder(x), encoder(x))
+
+
+def test_the_embedding_and_the_maps_come_from_one_pass(hub):
+    encoder, x, passes = DeFMDepthEncoder(output_dim=16), _batch(), []
+    encoder.backbone.backbone.register_forward_hook(lambda *_: passes.append(1))
+    embedding, maps = encoder.with_maps(x)
+    assert len(passes) == 1
+    assert torch.equal(embedding, encoder(x))
+    torch.testing.assert_close(encoder.projection(maps["P5"].mean((2, 3))), embedding)
 
 
 def _modules_in_train_mode(module: nn.Module) -> list[str]:

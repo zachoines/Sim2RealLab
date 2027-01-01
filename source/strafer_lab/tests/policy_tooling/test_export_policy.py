@@ -712,7 +712,9 @@ class _StubDeFMBackbone(nn.Module):
         c = a + b
         fused = self.fusion([a, b, c])
         pooled = fused.mean(dim=(2, 3))
-        return {"global_backbone": pooled}
+        return {"global_backbone": pooled, "dense_feats": {}}
+
+    forward_no_bifpn = forward
 
 
 def _make_stub_defm_encoder(

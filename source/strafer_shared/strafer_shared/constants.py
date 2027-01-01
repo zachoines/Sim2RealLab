@@ -90,6 +90,12 @@ MAX_ANGULAR_VEL = MAX_LINEAR_VEL / K  # ~4.19 rad/s
 
 WHEEL_AXIS_SIGNS = (-1.0, 1.0, -1.0, 1.0)
 
+# How far the robot goes for each metre that its wheels read: mecanum rollers
+# slip, most of all sideways. Fitted to the simulated robot; the real robot's are
+# not measured.
+WHEEL_TRAVEL_AHEAD = 0.868
+WHEEL_TRAVEL_SIDEWAYS = 0.545
+
 # The frame a policy's wheel observations are in, recorded in the training run's
 # manifest as "wheel_frame" (where every leg of its resume chain trained in it)
 # and copied from it into the export sidecar. "motor": positive forward on every
@@ -287,6 +293,12 @@ NAV_REVERSE_VEL = round(NAV_LINEAR_VEL * NAV_REVERSE_SCALE, 4)
 POLICY_SIM_DT = 1.0 / 120.0
 POLICY_DECIMATION = 4
 POLICY_PERIOD_S = POLICY_SIM_DT * POLICY_DECIMATION  # 1/30 s = 30 Hz
+
+# How old a depth picture is, in policy steps, when it reaches the policy. Design,
+# not measured on the robot. The simulator's robust tier delays the pictures by
+# it, give or take one step, and a policy that remembers past views works out
+# with it where a picture was taken from.
+PICTURE_AGE_STEPS = 2
 
 # =============================================================================
 # Command watchdog

@@ -103,5 +103,7 @@ class StorePolicy(StraferDepthRNNModel):
         # The cut. What is taught through the answer teaches the memory, and not the recurrent unit or the encoder.
         state = torch.cat([output, now], -1).detach()
         first = memory.transpose(0, 1)[..., : self.store.size]
-        answer = self.store.window(state, view, picture_place(motion), moved(tags, motion), first)
-        return unpad_trajectories(output, masks), unpad_trajectories(answer, masks)
+        place = picture_place(motion)
+        answer = self.store.window(state, view, place, moved(tags, motion), first)
+        self.for_lesson = [unpad_trajectories(z, masks) for z in (state, answer, view, place)]
+        return unpad_trajectories(output, masks), self.for_lesson[1]

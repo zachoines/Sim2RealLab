@@ -1146,6 +1146,15 @@ def reset_between_arms(env, policy, torch) -> None:
     policy.reset()
 
 
+def recurrent_states(policy) -> tuple:
+    """The policy's recurrent states, each (layers, envs, size): none before the
+    first step, and a pair where the policy has a memory beside its GRU."""
+    state = policy.get_hidden_state()
+    if state is None:
+        return ()
+    return state if isinstance(state, tuple) else (state,)
+
+
 def resolve_drift_sources(
     *,
     env_drifts: bool,
@@ -1241,7 +1250,6 @@ def _run_arm(
     termination_manager = env.unwrapped.termination_manager
     active_terms = set(termination_manager.active_terms)
     cursor = command_term.path_cursor
-    rnn = getattr(policy, "rnn", None)
 
     episodes: list[dict] = []
     offsets: list[float] = []
@@ -1320,21 +1328,13 @@ def _run_arm(
             policy_obs = dict(obs)
             policy_obs["policy"] = policy_flat
 
-            hidden_before = None
-            if rnn is not None and rnn.hidden_state is not None:
-                if isinstance(rnn.hidden_state, tuple):
-                    raise SystemExit(
-                        "the held-tick restore supports a single hidden-state "
-                        "tensor (GRU); this actor carries a tuple (LSTM), whose "
-                        "cell state would be restored inconsistently"
-                    )
-                hidden_before = rnn.hidden_state.clone()
+            states_before = [state.clone() for state in recurrent_states(policy)]
 
             actions = policy(policy_obs)
 
             if held_idx.numel():
-                if hidden_before is not None:
-                    rnn.hidden_state[:, held_idx, :] = hidden_before[:, held_idx, :]
+                for state, before in zip(recurrent_states(policy), states_before):
+                    state[:, held_idx, :] = before[:, held_idx, :]
                 actions[held_idx] = prev_actions[held_idx]
 
             if fresh_idx.numel():

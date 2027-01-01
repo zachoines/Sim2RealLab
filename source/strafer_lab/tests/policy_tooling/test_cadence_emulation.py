@@ -861,10 +861,11 @@ class _FakePolicy:
 
     training = False
 
-    def __init__(self, num_envs, torch):
+    def __init__(self, num_envs, torch, layers=(1,)):
         self._torch = torch
         self.num_envs = num_envs
-        self.rnn = type("RNN", (), {"hidden_state": None})()
+        self.layers = layers  # of each recurrent state
+        self.states = None
         self.calls = 0
         self.reset_calls = 0
         self.seen_depth = []
@@ -874,17 +875,24 @@ class _FakePolicy:
         assert flat.shape == (self.num_envs, _VARIANT.obs_dim), flat.shape
         self.calls += 1
         self.seen_depth.append(flat[:, _DEPTH_SPAN].clone())
-        if self.rnn.hidden_state is None:
-            self.rnn.hidden_state = self._torch.zeros(1, self.num_envs, 8)
-        self.rnn.hidden_state = self.rnn.hidden_state + 1.0
+        if self.states is None:
+            self.states = [self._torch.zeros(n, self.num_envs, 8) for n in self.layers]
+        self.states = [state + 1.0 for state in self.states]
         return self._torch.tanh(flat[:, 0:3] * 0.5)
+
+    def get_hidden_state(self):
+        """As rsl_rl's models give it: nothing yet, one tensor or a pair."""
+        if self.states is None:
+            return None
+        return self.states[0] if len(self.states) == 1 else tuple(self.states)
 
     def reset(self, dones=None):
         self.reset_calls += 1
         if dones is None:
-            self.rnn.hidden_state = None
-        elif self.rnn.hidden_state is not None:
-            self.rnn.hidden_state[..., dones == 1, :] = 0.0
+            self.states = None
+            return
+        for state in self.states:
+            state[..., dones == 1, :] = 0.0
 
 
 def _drive_arm(
@@ -990,10 +998,11 @@ class TestRunArm:
         assert policy.calls == len(env.issued)
         assert all(block.shape[0] == env.num_envs for block in policy.seen_depth)
 
-    def test_held_rows_do_not_advance_the_hidden_state(self):
+    @pytest.mark.parametrize("layers", [(1,), (1, 32)], ids=["a GRU", "a GRU and a memory"])
+    def test_held_rows_do_not_advance_the_hidden_state(self, layers):
         torch = pytest.importorskip("torch")
         env = _FakeEnv(6, np.random.default_rng(9), torch)
-        policy = _FakePolicy(6, torch)
+        policy = _FakePolicy(6, torch, layers)
         profile = ece.PRESET_PROFILES["degraded"]
         sampler = ece.ScheduleSampler(profile, 6, np.random.default_rng(10))
         seen = []
@@ -1001,8 +1010,8 @@ class TestRunArm:
 
         def recording_next():
             kinds = original_next()
-            state = policy.rnn.hidden_state
-            seen.append((kinds.copy(), None if state is None else state.clone()))
+            states = policy.states
+            seen.append((kinds.copy(), None if states is None else torch.cat(states)))
             return kinds
 
         sampler.next = recording_next
@@ -1013,26 +1022,27 @@ class TestRunArm:
             episode_budget=10, step_budget=1000, min_command=0.05, tick_hz=30.0,
         )
         # The mock adds 1.0 per call, so a held row's column must be unchanged
-        # between consecutive pre-call snapshots (barring an episode reset).
+        # between consecutive pre-call snapshots, and every other one 1.0 higher
+        # (barring an episode reset).
         checked = 0
         for tick in range(1, len(seen)):
             kinds, before = seen[tick - 1]
             _, after = seen[tick]
             if before is None or after is None:
                 continue
-            for env_index in np.flatnonzero(kinds == ece.TICK_HELD):
+            for env_index, held in enumerate(kinds == ece.TICK_HELD):
                 if float(after[0, env_index, 0]) == 0.0:
                     continue  # zeroed by the episode-boundary reset
-                assert torch_equal(after[:, env_index, :], before[:, env_index, :]), (
-                    f"tick {tick - 1} env {env_index} was held; its recurrent "
-                    f"state must not have advanced"
+                assert torch_equal(after[:, env_index, :], before[:, env_index, :] + float(not held)), (
+                    f"tick {tick - 1} env {env_index}: its recurrent states "
+                    f"must advance, and must not where it was held"
                 )
-                checked += 1
+                checked += held
         assert checked > 20, f"only {checked} held rows exercised"
 
     def test_fresh_rows_do_advance_the_hidden_state(self):
         _, _, policy, _ = _drive_arm("clean", episodes=5)
-        assert policy.rnn.hidden_state is not None
+        assert policy.get_hidden_state() is not None
 
     def test_direction_offset_is_collected_only_on_inferring_ticks(self):
         result, _, _, kinds = _drive_arm("degraded")

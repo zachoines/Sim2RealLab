@@ -8,8 +8,6 @@ beside the unit's numbers. It comes in through one layer of weights, the door, w
 exactly as one without a memory. Shapes are written as in ``view_store``.
 """
 
-from itertools import accumulate
-
 import torch
 from rsl_rl.utils import unpad_trajectories
 from torch import nn
@@ -22,21 +20,20 @@ from strafer_shared.policy_interface import PolicyVariant
 from .depth_rnn_model import StraferDepthRNNModel
 from .view_store import TAG, ViewStore
 
-_FIELDS = PolicyVariant.DEPTH_SUBGOAL.fields
-STARTS = dict(zip((f.key for f in _FIELDS), accumulate((f.dims for f in _FIELDS), initial=0)))  # where an input begins
+INPUTS = [field.key for field in PolicyVariant.DEPTH_SUBGOAL.fields for _ in range(field.dims)]  # what each number is
 
 
 def motion_of(inputs):
     """The robot's motion in this step (ahead m, left m, turn rad), as its wheels and its gyro tell it."""
-    speed, gyro = STARTS["body_velocity_xy"], STARTS["imu_gyro"]
+    speed, gyro = INPUTS.index("body_velocity_xy"), INPUTS.index("imu_gyro")
     ahead = inputs[..., speed] / BODY_VEL_SCALE * WHEEL_TRAVEL_AHEAD
     left = inputs[..., speed + 1] / BODY_VEL_SCALE * WHEEL_TRAVEL_SIDEWAYS
     return torch.stack([ahead, left, inputs[..., gyro + 2] / IMU_GYRO_SCALE], -1) * POLICY_PERIOD_S
 
 
-def picture_place(motion):
-    """Where the newest picture was taken from (x, y, sine, cosine), as seen from the robot now: the robot has driven on
-    since, and its motion in this step stands for that in each of them."""
+def picture_taken_from(motion):
+    """Where the newest picture was taken from (x, y, sine, cosine), as seen from the robot now. The picture is
+    ``PICTURE_AGE_STEPS`` old, and the robot's motion in this step stands for its motion in each of those steps."""
     x, y, turn = (-PICTURE_AGE_STEPS * motion).unbind(-1)
     return torch.stack([x, y, torch.sin(turn), torch.cos(turn)], -1)
 
@@ -90,7 +87,7 @@ class StorePolicy(StraferDepthRNNModel):
         now, view = self.sense(inputs)
         output, unit = self.rnn.rnn(now[None], unit)
         state, motion = torch.cat([output[0], now], -1), motion_of(inputs)
-        answer, memory = self.store.step(state, view, picture_place(motion), motion, memory.transpose(0, 1))
+        answer, memory = self.store.step(state, view, picture_taken_from(motion), motion, memory.transpose(0, 1))
         self.rnn.hidden_state = unit, memory.transpose(0, 1)
         return output[0], answer
 
@@ -102,5 +99,5 @@ class StorePolicy(StraferDepthRNNModel):
         output, motion = self.rnn.rnn(now, unit)[0], motion_of(inputs)
         # The cut. What is taught through the answer teaches the memory, and not the recurrent unit or the encoder.
         state = torch.cat([output, now], -1).detach()
-        answer = self.store.window(state, view, picture_place(motion), motion, memory.transpose(0, 1), tags)
+        answer = self.store.window(state, view, picture_taken_from(motion), motion, memory.transpose(0, 1), tags)
         return unpad_trajectories(output, masks), unpad_trajectories(answer, masks)

@@ -33,6 +33,7 @@ from isaaclab_tasks.utils import parse_env_cfg
 from isaaclab_tasks.utils.parse_cfg import load_cfg_from_registry
 from rsl_rl.runners import OnPolicyRunner
 from strafer_lab.tasks.navigation.agents import depth_rnn_model
+from strafer_lab.tasks.navigation.agents.store_policy import StorePolicy
 
 DEPTH_ENV = "Isaac-Strafer-Nav-RLDepth-Real-v0"
 NOCAM_ENV = "Isaac-Strafer-Nav-RLNoCam-v0"
@@ -103,11 +104,12 @@ def test_the_shipped_depth_config_gives_both_networks_the_encoder(stand_in_defm)
         assert network.depth_encoder.projection.out_features == 128
 
 
-def test_the_shipped_depth_config_teaches_the_distances_around_the_robot(stand_in_defm):
-    """With a weight, and the head at the networks' learning rate."""
+def test_the_shipped_depth_config_teaches_the_recurrent_unit_and_a_held_memory(stand_in_defm):
+    """Each with a weight, and both heads and the memory at the networks' learning rate."""
     alg = OnPolicyRunner(_depth_env(), _runner_dict(_agent_cfg(DEPTH_ENV)), log_dir=None, device="cpu").alg
-    assert alg.symmetry["distances"].weight > 0
-    assert len(alg.optimizer.param_groups) == 2 and len({group["lr"] for group in alg.optimizer.param_groups}) == 1
+    assert isinstance(alg.actor, StorePolicy) and not alg.actor.mlp[0].door.weight.requires_grad
+    assert alg.symmetry["distances"].weight > 0 and alg.symmetry["store"].weight > 0
+    assert len(alg.optimizer.param_groups) == 4 and len({group["lr"] for group in alg.optimizer.param_groups}) == 1
 
 
 @pytest.mark.parametrize("env_id", [NOCAM_ENV, NOCAM_GRU_ENV])
@@ -156,6 +158,16 @@ def test_the_logged_config_carries_the_runs_seed(stand_in_defm):
 
     # Logger.init_logging_writer passes this dict to a LogWriter's store_config.
     assert runner.logger.cfg["seed"] == 1234
+
+
+# -- --release_store ---------------------------------------------------------------------------------------------
+
+
+def test_the_runner_releases_the_memory(stand_in_defm):
+    agent_cfg = _agent_cfg(DEPTH_ENV)
+    agent_cfg.algorithm.store_released = True
+    alg = OnPolicyRunner(_depth_env(), _runner_dict(agent_cfg), log_dir=None, device="cpu").alg
+    assert alg.actor.mlp[0].door.weight.requires_grad
 
 
 # -- clip_actions ------------------------------------------------------------------------------------------------
@@ -271,6 +283,13 @@ def test_main_takes_the_device_and_seed_before_the_runner_dict_and_the_environme
     }
 
     assert list(steps.values()) == sorted(steps.values()), steps
+
+
+def test_main_releases_the_memory_on_its_option_alone():
+    (release,) = [node for node in ast.walk(_main()) if isinstance(node, ast.If)
+                  and ast.unparse(node.body) == "agent_cfg.algorithm.store_released = True"]
+    assert ast.unparse(release.test) == "args.release_store"
+    assert release.lineno < _calls("handle_deprecated_rsl_rl_cfg")[0].lineno
 
 
 def test_main_builds_the_runner_from_the_overridden_dict_on_the_agent_device():

@@ -139,15 +139,7 @@ class SurroundingsPPO(PPO):
         return super().save() | {name: loss.head.state_dict() for name, loss in self.symmetry.items()}
 
     def load(self, loaded_dict, load_cfg, strict):
-        """A checkpoint from before the head loads as it is, with its optimizer's history. The head then starts new, and
-        its parameters, the optimizer's second group, stand aside meanwhile."""
-        aside = []
-        if "distances" not in loaded_dict:
-            print("[INFO] the checkpoint tells no distances: that head starts untrained")
-            loaded_dict = loaded_dict | {"distances": self.symmetry["distances"].head.state_dict()}
-            aside = [self.optimizer.param_groups.pop(1)]
         iteration = super().load(loaded_dict, load_cfg, strict)
-        self.optimizer.param_groups[1:1] = aside
         for name, loss in self.symmetry.items():
             loss.head.load_state_dict(loaded_dict[name])
         return iteration

@@ -33,6 +33,7 @@ from isaaclab_tasks.utils import parse_env_cfg
 from isaaclab_tasks.utils.parse_cfg import load_cfg_from_registry
 from rsl_rl.runners import OnPolicyRunner
 from strafer_lab.tasks.navigation.agents import depth_rnn_model
+from strafer_lab.tasks.navigation.agents.store_policy import StorePolicy
 
 DEPTH_ENV = "Isaac-Strafer-Nav-RLDepth-Real-v0"
 NOCAM_ENV = "Isaac-Strafer-Nav-RLNoCam-v0"
@@ -103,11 +104,12 @@ def test_the_shipped_depth_config_gives_both_networks_the_encoder(stand_in_defm)
         assert network.depth_encoder.projection.out_features == 128
 
 
-def test_the_shipped_depth_config_teaches_the_distances_around_the_robot(stand_in_defm):
-    """With a weight, and the head at the networks' learning rate."""
+def test_the_shipped_depth_config_teaches_the_recurrent_unit_and_a_held_memory(stand_in_defm):
+    """Each with a weight, and both heads at the networks' learning rate."""
     alg = OnPolicyRunner(_depth_env(), _runner_dict(_agent_cfg(DEPTH_ENV)), log_dir=None, device="cpu").alg
-    assert alg.symmetry["distances"].weight > 0
-    assert len(alg.optimizer.param_groups) == 2 and len({group["lr"] for group in alg.optimizer.param_groups}) == 1
+    assert isinstance(alg.actor, StorePolicy) and not alg.actor.mlp[0].door.weight.requires_grad
+    assert alg.symmetry["distances"].weight > 0 and alg.symmetry["store"].weight > 0
+    assert len(alg.optimizer.param_groups) == 3 and len({group["lr"] for group in alg.optimizer.param_groups}) == 1
 
 
 @pytest.mark.parametrize("env_id", [NOCAM_ENV, NOCAM_GRU_ENV])

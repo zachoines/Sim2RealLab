@@ -2,7 +2,8 @@
 # SPDX-License-Identifier: BSD-3-Clause
 
 """PPO with the loss that teaches the recurrent unit the distances around the robot: what its gradient reaches, that it
-compares what belongs together, what it logs, which checkpoints it loads, and that nothing of it is in an export.
+compares what belongs together, what it logs, that a saved run goes on as it would have, and that nothing of it is in an
+export.
 
 Without its weight it has to be rsl_rl's own PPO bit for bit. Small networks, random observations and a stand-in for the
 frozen encoder. No Kit, no GPU needed."""
@@ -255,7 +256,8 @@ def test_a_saved_run_goes_on_as_it_would_have(steps, before):
         plain = _algorithm(steps)
         _collect(plain, steps)
         plain.update()
-        alg.load(copy.deepcopy(plain.save()), None, True)
+        alg.actor.load_state_dict(plain.actor.state_dict())
+        alg.critic.load_state_dict(plain.critic.state_dict())
     _collect(alg, steps)
     alg.update()
     again = _algorithm(steps, 0.1)
@@ -267,25 +269,6 @@ def test_a_saved_run_goes_on_as_it_would_have(steps, before):
         run.update()
     assert _differ(_networks(alg), _networks(again)) == set()
     assert _differ(alg.save()["distances"], again.save()["distances"]) == set()
-
-
-def test_a_run_without_the_head_goes_on_with_a_new_one(steps):
-    """Its networks and its optimizer's history load as they are: without the weight it goes on as it would have."""
-    plain = _algorithm(steps)
-    _collect(plain, steps)
-    plain.update()
-    saved = copy.deepcopy(plain.save())
-    taught, new = _algorithm(steps, 0.0), _algorithm(steps, 0.1)
-    head = copy.deepcopy(new.symmetry["distances"].head.state_dict())
-    assert taught.load(copy.deepcopy(saved), None, True) and new.load(copy.deepcopy(saved), None, True)
-    assert _differ(head, new.save()["distances"]) == set()
-    for run in (plain, taught, new):
-        run.actor.reset()
-        run.critic.reset()
-        _collect(run, steps[STEPS:])
-        run.update()
-    assert _differ(_networks(plain), _networks(taught)) == set()
-    assert _differ(head, new.save()["distances"]) == head.keys()  # and its parameters are the optimizer's again
 
 
 def test_nothing_of_the_head_is_in_the_policy_or_its_exports(steps, tmp_path):

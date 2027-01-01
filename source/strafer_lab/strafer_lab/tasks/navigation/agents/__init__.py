@@ -3,9 +3,10 @@
 This module provides RL algorithm configurations for training:
 - RSL-RL (PPO) with standard MLP, RNN, or depth-RNN network
 
-The depth runner uses ``StraferDepthRNNModel`` (extends rsl_rl's RNNModel
-with integrated depth encoding) and ``AffineBetaDistribution`` for bounded
-``[-1, 1]`` actions.  Both are resolved automatically by rsl_rl's
+The depth runner's critic is a ``StraferDepthRNNModel`` (extends rsl_rl's
+RNNModel with integrated depth encoding), its actor a ``StorePolicy`` (that
+model with a memory of past camera views), and ``AffineBetaDistribution`` gives
+bounded ``[-1, 1]`` actions.  All are resolved automatically by rsl_rl's
 ``resolve_callable()`` from the config's ``class_name`` field — no manual
 registration is needed.
 

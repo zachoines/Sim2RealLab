@@ -64,8 +64,9 @@ The runner cfg pairs with the observation profile: a depth-image obs uses the
 depth runner, a proprioceptive obs the MLP runner.
 
 The `-RLDepth-` variants carry a third observation group, `surroundings`: the
-simulator's truth about what stands around the robot. A loss of the depth
-runner teaches the policy's recurrent unit by it. No network reads it.
+simulator's truth about what stands around the robot. Two losses of the depth
+runner teach by it: one the policy's recurrent unit, the other its memory of
+past camera views. No network reads it.
 
 ## The two invariants
 

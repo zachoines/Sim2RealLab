@@ -4,8 +4,9 @@ Three config tiers:
   - STRAFER_PPO_RUNNER_CFG: Standard MLP for NoCam variants (fast iteration)
   - STRAFER_PPO_RECURRENT_RUNNER_CFG: GRU actor-critic for the NoCam
     rolling-subgoal task (corner anticipation)
-  - STRAFER_PPO_DEPTH_RUNNER_CFG: depth encoder, GRU and MLP for Depth variants, with a loss
-    that teaches the GRU the distances around the robot
+  - STRAFER_PPO_DEPTH_RUNNER_CFG: depth encoder, GRU, memory of past camera views and MLP
+    for Depth variants, with a loss that teaches the GRU the distances around the robot,
+    and one that teaches the memory
 
 All use asymmetric actor-critic: the actor sees noisy policy observations
 while the critic additionally receives privileged ground truth state.
@@ -28,8 +29,8 @@ from .distributions import BetaDistributionCfg
 
 
 @configclass
-class SurroundingsPpoCfg(RslRlPpoAlgorithmCfg):
-    class_name: str = "strafer_lab.tasks.navigation.agents.surroundings_ppo:SurroundingsPPO"
+class StorePpoCfg(RslRlPpoAlgorithmCfg):
+    class_name: str = "strafer_lab.tasks.navigation.agents.store_ppo:StorePPO"
 
     distances_weight: float = 1.4
     """How much the loss that teaches the recurrent unit counts beside PPO's. With less the unit learns slower. More
@@ -40,6 +41,10 @@ class SurroundingsPpoCfg(RslRlPpoAlgorithmCfg):
     a third of ``max_grad_norm`` on it fills that limit alone, and the policy's last layers learn slower in the first
     updates. An untrained head says 1 m whatever the rooms are, so in much larger ones this gradient is larger too, and
     the weight has to be measured there."""
+
+    store_weight: float = 0.25
+    """How much the memory's lesson counts beside PPO's loss. Held, the memory learns from nothing else, and the
+    optimizer evens out how large a gradient is, so the weight hardly matters."""
 
 
 # =============================================================================
@@ -143,7 +148,9 @@ STRAFER_PPO_RECURRENT_RUNNER_CFG = RslRlOnPolicyRunnerCfg(
 
 
 # =============================================================================
-# Depth: encoder, GRU and MLP (3619-dim obs = 19 scalar + 3600 = 80x45 depth pixels)
+# Depth: encoder, GRU, memory of past camera views and MLP (3619-dim obs = 19 scalar + 3600 = 80x45 depth pixels)
+#
+# The memory is the actor's alone: it lets the policy act on what has left the picture.
 #
 # GRU enables online system identification — the policy can infer latent
 # dynamics (friction, motor delay, payload) from temporal context, improving
@@ -170,7 +177,7 @@ STRAFER_PPO_DEPTH_RUNNER_CFG = RslRlOnPolicyRunnerCfg(
     empirical_normalization=False,
     obs_groups={"actor": ["policy"], "critic": ["critic"]},
     actor=RslRlRNNModelCfg(
-        class_name="strafer_lab.tasks.navigation.agents.depth_rnn_model:StraferDepthRNNModel",
+        class_name="strafer_lab.tasks.navigation.agents.store_policy:StorePolicy",
         hidden_dims=[256, 128],
         activation="elu",
         obs_normalization=True,
@@ -191,7 +198,7 @@ STRAFER_PPO_DEPTH_RUNNER_CFG = RslRlOnPolicyRunnerCfg(
         rnn_hidden_dim=128,
         rnn_num_layers=1,
     ),
-    algorithm=SurroundingsPpoCfg(
+    algorithm=StorePpoCfg(
         value_loss_coef=1.0,
         use_clipped_value_loss=True,
         clip_param=0.2,

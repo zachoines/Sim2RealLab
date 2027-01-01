@@ -7,6 +7,9 @@ the memory: its lesson.
 A small head hears what the questions were made from and the memory's answer to them, and tells how far the nearest
 surface is in every direction around the robot, also where the camera no longer looks. Where it is wrong, the memory is
 corrected: what it writes into a view, what it asks, and its labels and contents. Nothing else of the policy is.
+
+The memory is held: it learns from its lesson, and the door that its answer would come in by stays at zero, so the
+policy drives as one without a memory.
 """
 
 import math
@@ -76,9 +79,22 @@ class StoreLoss(SurroundingsLoss):
 
 
 class StorePPO(SurroundingsPPO):
-    def __init__(self, actor, critic, storage, *, store_weight, **kwargs):
-        super().__init__(actor, critic, storage, **kwargs)
+    def __init__(self, actor, critic, storage, *, store_weight, max_grad_norm, **kwargs):
+        # PPO shortens the whole actor's gradient as one, so a long one of the memory's would shorten the driving's too.
+        # It is given no limit, and ``shorten`` has one for each part.
+        super().__init__(actor, critic, storage, max_grad_norm=math.inf, **kwargs)
+        store = list(actor.store.parameters())
+        driving = [p for name, p in actor.named_parameters() if not name.startswith("store.")]
+        self.parts, self.limit = (driving, store, list(critic.parameters())), max_grad_norm
+        self.optimizer.register_step_pre_hook(self.shorten)
         self.add_loss("store", StoreLoss(actor.store, store_weight))
+        # Frozen, not fed zeros: Adam would count those, and its first steps after a release would be several times as
+        # long as the learning rate.
+        actor.mlp[0].door.requires_grad_(False)
+
+    def shorten(self, *_):
+        for part in self.parts:
+            nn.utils.clip_grad_norm_(part, self.limit)
 
     def update(self):
         # An update makes the views again, but only the drive knows which of them the memory held at each step. The tags

@@ -13,7 +13,7 @@ from rsl_rl.utils import split_and_pad_trajectories, unpad_trajectories
 from tensordict import TensorDict
 
 from strafer_lab.tasks.navigation.agents.view_store import (
-    FREE, MAPS, POINTS, STRIPS, TAG, WIDTH, ViewStore, moved, polar, slot, tag,
+    FREE, MAPS, POINTS, STRIPS, TAG, WIDTH, ViewStore, moved, tag,
 )
 from strafer_lab.tasks.navigation.d555_cfg import D555_CAMERA_OFFSET, D555_CAMERA_ROT_ROS
 from strafer_lab.tasks.navigation.mdp.d555_sensor import at_the_units_centre
@@ -27,12 +27,12 @@ def _store():
     return ViewStore(STATE).requires_grad_(False)
 
 
-def _place(x, y, degrees):
+def _at(x, y, degrees):
     turn = math.radians(degrees)
     return torch.tensor([[x, y, math.sin(turn), math.cos(turn)]])
 
 
-HERE = _place(0.0, 0.0, 0.0)
+HERE = _at(0.0, 0.0, 0.0)
 
 
 def _maps():
@@ -40,20 +40,22 @@ def _maps():
 
 
 def test_a_view_lies_where_the_drive_left_it():
-    """By hand: a view has a corner 0.9 m ahead and 0.3 m to the left. The robot drives 0.5 m. In the next step it
+    """By hand: a view has a corner 1.1 m ahead and 0.3 m to the left. The robot drives 0.5 m. In the next step it
     drives 0.5 m more, slides 0.1 m to the left and turns left by 90 degrees. Now the corner is 0.2 m ahead and 0.1 m
-    to the left."""
+    to the right."""
     tags = moved(moved(tag(HERE), torch.tensor([0.5, 0.0, 0.0])), torch.tensor([0.5, 0.1, math.pi / 2]))
     torch.testing.assert_close(tags, torch.tensor([[-0.1, 1.0, -1.0, 0.0, 2.0, 1.0]]))
 
     store, told = _store(), []
     store.labels.register_forward_pre_hook(lambda _, inputs: told.append(inputs[0]))
-    view = torch.tensor([0.9] * POINTS + [0.3] * POINTS + [0.0] * FREE).repeat(STRIPS)[None]
+    view = torch.tensor([1.1] * POINTS + [0.3] * POINTS + [0.0] * FREE).repeat(STRIPS)[None]
     store.read(torch.zeros(1, STATE), view, HERE, view[None], tags[None])
-    corner = polar(torch.full((POINTS,), 0.2), torch.full((POINTS,), 0.1))
-    taken = torch.tensor([-0.1 / 2, 1.0 / 2, math.log1p(2 * POLICY_PERIOD_S)])
-    want = torch.cat([corner, torch.zeros(FREE), taken]).expand(STRIPS, -1)
-    torch.testing.assert_close(told[0][0, 0], want, atol=1e-5, rtol=0.0)
+    far, bearing = math.hypot(0.2, 0.1), math.atan2(-0.1, 0.2)
+    corner = [0.2 / 2, -0.1 / 2, 1 / (far + 0.3), math.log(far + 0.1)]
+    corner += [wave(times * bearing) for times in (1, 2, 4) for wave in (math.cos, math.sin)]
+    taken = [-0.1 / 2, 1.0 / 2, math.log1p(2 * POLICY_PERIOD_S)]
+    want = torch.tensor([number for number in corner for _ in range(POINTS)] + [0.0] * FREE + taken).expand(STRIPS, -1)
+    torch.testing.assert_close(told[0][0, 0], want, atol=5e-3, rtol=0.0)  # the 1e-4 under polar's root
 
 
 def test_a_strip_looks_where_the_simulators_camera_looks():
@@ -110,12 +112,21 @@ def test_a_question_finds_the_view_that_fits_it_or_the_blank():
             assert not answer.any() and share.max() < 1e-6
 
 
-@pytest.mark.parametrize("x, degrees, kept", [(0.19, 0, False), (0.21, 0, True), (0.0, -14, False), (0.0, 16, True)])
-def test_a_view_is_kept_once_the_robot_has_gone_or_turned_far_enough(x, degrees, kept):
-    place = _place(x, 0.0, degrees)
-    tags = torch.cat([tag(place), tag(HERE), torch.zeros(1, TAG)])
+@pytest.mark.parametrize("x, y, degrees, kept", [
+    (0.19, 0.0, 0, False), (0.21, 0.0, 0, True), (0.0, 0.21, 0, True), (0.0, 0.0, -14, False), (0.0, 0.0, 16, True),
+])
+def test_a_view_is_kept_once_the_robot_has_gone_or_turned_far_enough(x, y, degrees, kept):
+    """The last kept view was taken 1 m behind the robot, with the camera turned by 40 degrees, and the newest one
+    ``x``, ``y`` and ``degrees`` from there."""
+    store, newest = _store(), tag(_at(x - 1.0, y + 0.5, degrees + 40))
+    tags = torch.cat([newest, tag(_at(-1.0, 0.5, 40)), torch.zeros(1, TAG)])
     tags[:, 4] = torch.tensor([9.0, 4.0, 0.0])  # the second is the last one kept: where the older one is does not count
-    assert slot(tags, place[0], torch.zeros(3)).tolist() == [False, False, kept]
+    memory = torch.cat([torch.zeros(3, store.size), tags], -1)[None]
+    _, after = store.step(torch.zeros(1, STATE), torch.ones(1, store.size), newest[:, :4], torch.zeros(1, 3), memory)
+    tags[:, 4] += 1
+    if kept:
+        tags[2] = newest
+    torch.testing.assert_close(after[0, :, store.size :], tags)
 
 
 def _step(store, memory, motion):

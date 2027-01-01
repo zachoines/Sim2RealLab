@@ -134,6 +134,11 @@ class DeFMDepthEncoder(nn.Module):
             self.backbone.eval()
 
     def forward(self, depth_flat: torch.Tensor) -> torch.Tensor:
+        return self.with_maps(depth_flat)[0]
+
+    def with_maps(self, depth_flat: torch.Tensor) -> tuple[torch.Tensor, dict[str, torch.Tensor]]:
+        """The embedding and, from the same pass of the backbone, its maps at 1/8, 1/16 and 1/32 of the input's size.
+        They still say where in the picture a thing stood, which the embedding averages away."""
         # Obs-normalized [0, 1] -> metric meters (see class docstring).
         x = (depth_flat / DEPTH_SCALE).view(-1, 1, DEPTH_HEIGHT, DEPTH_WIDTH)
         x = self._preprocess(
@@ -143,6 +148,5 @@ class DeFMDepthEncoder(nn.Module):
             device=depth_flat.device,
         )
         with torch.no_grad():
-            out = self.backbone(x)
-            features = out["global_backbone"]
-        return self.projection(features)
+            out = self.backbone.forward_no_bifpn(x)
+        return self.projection(out["global_backbone"]), out["dense_feats"]

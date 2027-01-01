@@ -9,7 +9,7 @@ the robot's motion moves the tags, by plain arithmetic. At every step the policy
 each view offers a label and a content, and an answer is the contents, mixed by how well their labels fit the question.
 Books call this attention, and the questions, labels and contents queries, keys and values.
 
-Places are in metres, x ahead and y to the left. Directions are the sine and cosine of a turn to the left. Shapes: B
+Lengths are in metres, x ahead and y to the left. Directions are the sine and cosine of a turn to the left. Shapes: B
 robots, V views in the memory of each, T steps.
 """
 
@@ -23,7 +23,9 @@ from strafer_shared.constants import (
     POLICY_PERIOD_S,
 )
 
-TAG = 6  # numbers of a tag: x, y, sine, cosine, age in steps, in use (1, or 0 for an empty place of the memory)
+# The numbers of a tag: x, y, sine, cosine, age in steps, in use. In use is 1, or 0 for an empty place of the memory:
+# its other numbers then mean nothing.
+TAG = 6
 STRIPS = 14  # of a view, as many as the encoder's middle map has columns
 POINTS, FREE = 4, 4
 PER_STRIP = POINTS, POINTS, FREE  # the x of every point, the y of every point, the free numbers
@@ -34,9 +36,9 @@ PARTS = 4  # these are cut into, each part with its own shares: one question can
 KEEP_M, KEEP_RAD = 0.20, math.radians(15)  # from one kept view to the next: 32 of them reach back 6 m or a full turn
 
 
-def tag(place):
-    """The tag of a view that arrives now, taken from ``place`` (x, y, sine, cosine)."""
-    return torch.cat([place, place.new_tensor([0.0, 1.0]).expand(*place.shape[:-1], 2)], -1)
+def tag(taken_from):
+    """The tag of a view that arrives now. ``taken_from`` is x, y, sine, cosine."""
+    return torch.cat([taken_from, taken_from.new_tensor([0.0, 1.0]).expand(*taken_from.shape[:-1], 2)], -1)
 
 
 def moved(tags, motion):
@@ -47,12 +49,12 @@ def moved(tags, motion):
     return torch.stack([c * x + s * y, c * y - s * x, sn * c - cs * s, cs * c + sn * s, age + 1, used], -1)
 
 
-def slot(tags, place, share):
+def slot(tags, taken_from, share):
     """Where the newest view goes in the memory, True at one of the V places: the first empty one or, if all are taken,
-    the view with the least ``share`` of this step's attention. True nowhere while the robot is still close to where the
-    last kept view was taken: a robot that waits would fill its memory with one picture."""
+    that of the view with the least ``share`` of this step's attention. True nowhere if the newest view was taken close
+    to where the last kept one was: a robot that waits would fill its memory with one picture."""
     x, y, sn, cs, age, used = tags.unbind(-1)
-    new_x, new_y, new_sn, new_cs = place[..., None, :].unbind(-1)
+    new_x, new_y, new_sn, new_cs = taken_from[..., None, :].unbind(-1)
     squared_way = (x - new_x) ** 2 + (y - new_y) ** 2
     cosine_of_turn = cs * new_cs + sn * new_sn
     close = (used > 0) & (squared_way < KEEP_M**2) & (cosine_of_turn > math.cos(KEEP_RAD))
@@ -110,21 +112,22 @@ class ViewStore(nn.Module):
         super().__init__()
         self.strips = Strips()
         told = 10 * POINTS + FREE + 3  # as ``read`` puts them together
+        # A strip's label and, behind it, its content.
         self.labels = nn.Sequential(nn.Linear(told, 2 * WIDTH), nn.ELU(), nn.Linear(2 * WIDTH, 2 * WIDTH))
         self.blank = nn.Parameter(torch.zeros(2 * WIDTH))  # a label and a content too, for what no view answers
         self.questions = nn.Linear(state_size, QUESTIONS * WIDTH)
 
-    def read(self, state, view, place, views, tags):
+    def read(self, state, view, taken_from, views, tags):
         """The answer (..., answer_size) to the questions made from the policy's ``state``, and the share of the
-        attention that each kept view got, (..., V). Read are the newest ``view`` (..., size), taken from ``place``, and
-        the kept ``views`` (..., V, size) with their ``tags``."""
-        views, tags = torch.cat([views, view[..., None, :]], -2), torch.cat([tags, tag(place)[..., None, :]], -2)
+        attention that each kept view got, (..., V). Read are the newest ``view`` (..., size), ``taken_from`` as seen
+        from the robot now, and the kept ``views`` (..., V, size) with their ``tags``."""
+        views, tags = torch.cat([views, view[..., None, :]], -2), torch.cat([tags, tag(taken_from)[..., None, :]], -2)
         # What every strip offers: its points as they lie from the robot now, the free numbers, where from and how old.
         x, y, sn, cs, age, _ = (z[..., None, None] for z in tags.unbind(-1))
         px, py, free = views.unflatten(-1, (STRIPS, -1)).split(PER_STRIP, -1)
         points = polar(x + cs * px - sn * py, y + sn * px + cs * py)
-        taken = torch.cat([x / 2, y / 2, torch.log1p(age * POLICY_PERIOD_S)], -1).expand(*free.shape[:-1], 3)
-        offers = self.labels(torch.cat([points, free, taken], -1)).flatten(-3, -2)
+        where_and_when = torch.cat([x / 2, y / 2, torch.log1p(age * POLICY_PERIOD_S)], -1).expand(*free.shape[:-1], 3)
+        offers = self.labels(torch.cat([points, free, where_and_when], -1)).flatten(-3, -2)
         label, content = torch.cat([offers, self.blank.expand(*offers.shape[:-2], 1, -1)], -2).chunk(2, -1)
         # Every question's shares of all strips and the blank, for each part. An empty place of the memory gets none.
         question = self.questions(state).unflatten(-1, (QUESTIONS, WIDTH))
@@ -135,21 +138,21 @@ class ViewStore(nn.Module):
         of_views = shares[..., :-1].unflatten(-1, (-1, STRIPS)).sum(-1).mean((-2, -3))
         return (shares @ content).transpose(-2, -3).flatten(-3), of_views[..., :-1]
 
-    def step(self, state, view, place, motion, memory):
+    def step(self, state, view, taken_from, motion, memory):
         """One step of the drive: the answer, and the ``memory`` (B, V, size + TAG) after it. ``view`` is the newest
-        picture's, taken from ``place`` as seen from the robot now, and ``motion`` the robot's since the step before."""
+        picture's, ``taken_from`` as seen from the robot now, and ``motion`` the robot's since the step before."""
         views, tags = memory[..., : self.size], moved(memory[..., self.size :], motion)
-        answer, share = self.read(state, view, place, views, tags)
-        newest = torch.cat([view, tag(place)], -1)[:, None]
-        return answer, torch.where(slot(tags, place, share)[..., None], newest, torch.cat([views, tags], -1))
+        answer, share = self.read(state, view, taken_from, views, tags)
+        newest = torch.cat([view, tag(taken_from)], -1)[:, None]
+        return answer, torch.where(slot(tags, taken_from, share)[..., None], newest, torch.cat([views, tags], -1))
 
-    def window(self, state, view, place, tags, first):
-        """The answers (T, B, answer_size) for all steps of an update at once, each from the views that the memory held
-        at that step of the drive. ``view`` (T, B, size) are the views of these steps, made again with gradient;
-        ``tags`` (T, B, V, TAG) are those that ``step`` read, and ``first`` (B, V, size) the views held as these steps
-        began."""
+    def window(self, state, view, taken_from, motion, memory, tags):
+        """The answers (T, B, answer_size) for all steps of an update at once, each from the views that were in the
+        memory at that step of the drive. ``view`` (T, B, size) are the views of these steps, made again with gradient.
+        ``memory`` is the one from before the first step, and ``tags`` (T, B, V, TAG) are its tags before each step."""
+        tags, before = moved(tags, motion), memory[..., : self.size]
         steps, robots = (torch.arange(n, device=view.device) for n in view.shape[:2])
-        # A view's age tells at which of these steps it arrived. Below 0 is before them: then ``first`` still has it.
+        # A view's age tells at which of these steps it arrived. Below 0 is before them: then ``memory`` has it.
         arrived = steps[:, None, None] - tags[..., 4].long()
-        views = torch.where((arrived >= 0)[..., None], view[arrived.clamp(min=0), robots[:, None]], first)
-        return self.read(state, view, place, views, tags)[0]
+        views = torch.where((arrived >= 0)[..., None], view[arrived.clamp(min=0), robots[:, None]], before)
+        return self.read(state, view, taken_from, views, tags)[0]

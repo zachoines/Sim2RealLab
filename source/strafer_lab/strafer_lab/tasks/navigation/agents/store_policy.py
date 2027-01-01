@@ -20,7 +20,7 @@ from strafer_shared.constants import (
 from strafer_shared.policy_interface import PolicyVariant
 
 from .depth_rnn_model import StraferDepthRNNModel
-from .view_store import TAG, ViewStore, moved
+from .view_store import TAG, ViewStore
 
 _FIELDS = PolicyVariant.DEPTH_SUBGOAL.fields
 STARTS = dict(zip((f.key for f in _FIELDS), accumulate((f.dims for f in _FIELDS), initial=0)))  # where an input begins
@@ -102,6 +102,5 @@ class StorePolicy(StraferDepthRNNModel):
         output, motion = self.rnn.rnn(now, unit)[0], motion_of(inputs)
         # The cut. What is taught through the answer teaches the memory, and not the recurrent unit or the encoder.
         state = torch.cat([output, now], -1).detach()
-        first = memory.transpose(0, 1)[..., : self.store.size]
-        answer = self.store.window(state, view, picture_place(motion), moved(tags, motion), first)
+        answer = self.store.window(state, view, picture_place(motion), motion, memory.transpose(0, 1), tags)
         return unpad_trajectories(output, masks), unpad_trajectories(answer, masks)
